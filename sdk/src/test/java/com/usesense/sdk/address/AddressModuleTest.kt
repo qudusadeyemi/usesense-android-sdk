@@ -143,6 +143,22 @@ class AddressModuleTest {
         assertEquals(id, AddressStore(app, FakeBox()).bindingId())
     }
 
+    @Test
+    fun `the binding id is kept out of Auto Backup, in noBackupFilesDir, and an old backed-up one is dropped (A10)`() {
+        val prefs = app.getSharedPreferences(AddressStore.PREFS, Context.MODE_PRIVATE)
+        prefs.edit().putString("binding", "android:restored-from-another-phone").commit()
+        val id = store.bindingId()
+        assertFalse("not the id restored from a backup", id == "android:restored-from-another-phone")
+        assertFalse("nothing in the backed-up preferences", prefs.contains("binding"))
+        assertTrue(prefs.all.values.none { it == id })
+        val file = java.io.File(app.noBackupFilesDir, AddressStore.BINDING_FILE)
+        assertEquals(id, file.readText())
+        assertEquals(id, AddressStore(app, FakeBox()).bindingId())
+        store.clearAll()
+        assertFalse("cleared with the module", file.exists())
+        assertFalse(id == store.bindingId())
+    }
+
     // ── Client (API-20, 16.4) ────────────────────────────────────────────────
 
     @Test

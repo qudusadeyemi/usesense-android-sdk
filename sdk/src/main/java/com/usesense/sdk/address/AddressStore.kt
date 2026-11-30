@@ -75,6 +75,13 @@ internal class AddressStore(
 ) {
     private val prefs: SharedPreferences = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    /**
+     * The binding id lives here, outside Auto Backup and device-to-device
+     * transfer (noBackupFilesDir): a phone restored from this one's backup
+     * makes its own id instead of presenting this install's.
+     */
+    private val bindingFile = java.io.File(context.applicationContext.noBackupFilesDir, BINDING_FILE)
+
     /** The held token, or null when there is none, it cannot be read, or it has expired. */
     fun token(nowMs: Long = System.currentTimeMillis()): AddressToken? {
         memoryToken?.let { t -> if (t.isExpired(nowMs)) memoryToken = null else return t }
@@ -112,9 +119,11 @@ internal class AddressStore(
      * [clearAll]. Repeating an exchange with it returns the same token.
      */
     fun bindingId(): String {
-        prefs.getString(KEY_BINDING, null)?.takeIf { BINDING.matches(it) }?.let { return it }
+        // An id an earlier version kept in the (backed up) preferences is dropped, not moved.
+        if (prefs.contains(KEY_BINDING)) prefs.edit().remove(KEY_BINDING).apply()
+        runCatching { bindingFile.readText().trim() }.getOrNull()?.takeIf { BINDING.matches(it) }?.let { return it }
         val id = "android:" + java.util.UUID.randomUUID().toString()
-        prefs.edit().putString(KEY_BINDING, id).apply()
+        runCatching { bindingFile.writeText(id) }
         return id
     }
 
@@ -153,6 +162,7 @@ internal class AddressStore(
     fun clearAll() {
         memoryToken = null
         prefs.edit().clear().apply()
+        runCatching { bindingFile.delete() }
     }
 
     companion object {
@@ -167,6 +177,7 @@ internal class AddressStore(
         private const val KEY_SCHEDULED = "scheduled"
         private const val KEY_WITHDRAWN = "withdrawn"
         private const val KEY_BINDING = "binding"
+        const val BINDING_FILE = "com.usesense.address.binding"
         val BINDING = Regex("^[A-Za-z0-9._:-]{8,128}$")
     }
 }
