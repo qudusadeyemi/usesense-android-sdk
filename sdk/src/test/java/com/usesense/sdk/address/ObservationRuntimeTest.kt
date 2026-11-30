@@ -761,16 +761,38 @@ class ObservationRuntimeTest {
     }
 
     @Test
-    fun `409 idempotency_conflict resends the bursts under a fresh batch id`() = runBlocking {
+    fun `409 idempotency_conflict drops that batch, its readings counted in the next dropped`() = runBlocking {
         queuedAndUpload(MockResponse().setResponseCode(409).setBody("""{"error":"x","code":"idempotency_conflict"}"""))
         assertNull(ObservationQueue.shared(app).pendingBatch(W))
-        assertEquals(1, ObservationQueue.shared(app).depth(W))
+        assertEquals("not resent", 0, ObservationQueue.shared(app).depth(W))
         now += 11_000L
+        platform.fixes = listOf(fix(1_000))
+        AddressObservation.takeBurst(app, W, "periodic")
         server.enqueue(envelope())
         AddressObservation.upload(app, W)
-        val again = body(server.takeRequest())
-        assertEquals(1, again.getJSONArray("bursts").length())
+        val next = body(server.takeRequest())
+        assertEquals(1, next.getJSONArray("bursts").length())
+        assertEquals(1, next.getJSONObject("dropped").getInt("readings"))
+    }
+
+    @Test
+    fun `400 on a burst_id drops the batch like any 400`() = runBlocking {
+        queuedAndUpload(MockResponse().setResponseCode(400).setBody("""{"error":"x","code":"invalid_request","field":"bursts[0].burst_id"}"""))
         assertEquals(0, ObservationQueue.shared(app).depth(W))
+        assertNull(ObservationQueue.shared(app).pendingBatch(W))
+    }
+
+    @Test
+    fun `503 unavailable retries the same batch after retry_after, not the backoff, and collection goes on`() = runBlocking {
+        queuedAndUpload(MockResponse().setResponseCode(503).setBody("""{"error":"x","code":"unavailable","retry_after":30}"""))
+        val first = ObservationQueue.shared(app).pendingBatch(W)!!
+        assertEquals(W to 30_000L, scheduler.uploads.last())
+        assertEquals("not counted as a failure", 0, ObservationStore(app).int(ObservationStore.UPLOAD_FAILURES, W))
+        assertTrue(ObservationStore(app).window(W)!!.collecting)
+        now += 31_000L
+        server.enqueue(envelope())
+        AddressObservation.upload(app, W)
+        assertEquals("the same batch_id", first.batchId, body(server.takeRequest()).getString("batch_id"))
     }
 
     @Test

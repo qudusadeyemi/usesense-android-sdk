@@ -35,8 +35,11 @@ internal class ObservationApi(
         /** 413 `payload_too_large`. */
         object TooLarge : Answer()
 
-        /** 409 `idempotency_conflict`: the batch_id is taken (another window); resend under a fresh id. */
+        /** 409 `idempotency_conflict`: the batch_id is taken (another window, organisation or environment); drop that batch. */
         object Conflict : Answer()
+
+        /** 503 `unavailable`: nothing was stored; send the same batch again after [retryAfterSeconds]. */
+        data class Unavailable(val retryAfterSeconds: Long) : Answer()
 
         /** 429 `rate_limited`. */
         data class RateLimited(val retryAfterSeconds: Long) : Answer()
@@ -81,6 +84,10 @@ internal class ObservationApi(
                 it.code == 400 -> Answer.Invalid(body?.optStringOrNull("field"))
                 it.code == 413 -> Answer.TooLarge
                 it.code == 409 && code == "idempotency_conflict" -> Answer.Conflict
+                it.code == 503 && code == "unavailable" -> Answer.Unavailable(
+                    body?.optLong("retry_after", 0L)?.takeIf { s -> s > 0 }
+                        ?: it.header("Retry-After")?.toLongOrNull() ?: 60L,
+                )
                 it.code == 429 -> Answer.RateLimited(
                     body?.optLong("retry_after", 0L)?.takeIf { s -> s > 0 }
                         ?: it.header("Retry-After")?.toLongOrNull() ?: 60L,

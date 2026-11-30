@@ -460,9 +460,10 @@ internal object AddressObservation {
      * waiting for an acknowledgement first (same id, same bytes), else a new
      * one from the oldest bursts. Applies the envelope, or the error rules:
      * 401 keeps the queue and holds uploads until a new token, 410 stops and
-     * deletes the window's queue, 400 drops the batch into `dropped`, 413
-     * returns its bursts to be sent in smaller batches, 429 and failures wait
-     * (backoff 1 minute to 1 hour).
+     * deletes the window's queue, 400 and 409 drop the batch into `dropped`,
+     * 413 returns its bursts to be sent in smaller batches, 429 and 503 wait
+     * `retry_after` (503 resends the same batch), failures wait (backoff 1
+     * minute to 1 hour).
      */
     suspend fun upload(context: Context, windowId: String) = uploadLock.withLock { uploadLocked(context, windowId) }
 
@@ -533,9 +534,15 @@ internal object AddressObservation {
                 if (q.hasWork(windowId)) scheduler.enqueueUpload(windowId, w.upload.minIntervalSeconds * 1000L)
             }
             ObservationApi.Answer.Conflict -> {
-                // The bursts go back to the queue and leave in a new batch with a fresh batch_id.
-                q.unbatch(batch, now)
-                scheduler.enqueueUpload(windowId, w.upload.minIntervalSeconds * 1000L)
+                // Contract section 4: the batch_id belongs elsewhere; that batch is dropped (its readings counted).
+                q.reject(batch, now)
+                if (q.hasWork(windowId)) scheduler.enqueueUpload(windowId, w.upload.minIntervalSeconds * 1000L)
+            }
+            is ObservationApi.Answer.Unavailable -> {
+                // Nothing stored: the same batch (same batch_id) after retry_after; collection goes on.
+                val delay = answer.retryAfterSeconds * 1000L
+                obs.putLong(ObservationStore.NEXT_UPLOAD, now + delay, windowId)
+                scheduler.enqueueUpload(windowId, delay)
             }
             ObservationApi.Answer.TooLarge -> {
                 q.unbatch(batch, now)
@@ -613,6 +620,8 @@ internal object AddressObservation {
                 true
             }
             is ObservationApi.Answer.RateLimited, is ObservationApi.Answer.Invalid, ObservationApi.Answer.TooLarge, ObservationApi.Answer.Conflict -> true
+            // Nothing stored: tried again later (WorkManager's backoff).
+            is ObservationApi.Answer.Unavailable -> false
             is ObservationApi.Answer.Failed -> reason == "launch" || reason == "cant_change"
         }
     }
