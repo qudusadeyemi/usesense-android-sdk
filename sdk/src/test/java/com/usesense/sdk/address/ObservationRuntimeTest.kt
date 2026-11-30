@@ -50,10 +50,17 @@ internal class FakePlatform : ObservationPlatform {
     var highAccuracy: Boolean? = null
     var permissions: (() -> JSONObject)? = null
 
-    override fun registerGeofence(windowId: String, g: ObservationGeofence, expiresAtMs: Long): Boolean {
-        geofences[windowId] = g
-        return true
+    var geofenceSucceeds = true
+    var geofenceCalls = 0
+    var locationOn = true
+
+    override fun registerGeofence(windowId: String, g: ObservationGeofence, expiresAtMs: Long, onResult: (Boolean) -> Unit) {
+        geofenceCalls++
+        if (geofenceSucceeds) geofences[windowId] = g
+        onResult(geofenceSucceeds)
     }
+
+    override fun locationEnabled() = locationOn
 
     override fun removeGeofences(windowId: String) {
         geofences.remove(windowId)
@@ -348,6 +355,42 @@ class ObservationRuntimeTest {
         assertEquals("no platform or scheduler call without a kept window", 0, touched)
         assertFalse("the queue file is not even opened", app.getDatabasePath(ObservationQueue.DB_NAME).exists())
         assertTrue(scheduler.heartbeats.isEmpty())
+    }
+
+    @Test
+    fun `a geofence Play services refuses is not stamped, and the next periodic job registers it again`() = runBlocking {
+        platform.geofenceSucceeds = false
+        AddressObservation.begin(app, window(), setupTest = false)
+        assertEquals("not stamped on failure", 0L, ObservationStore(app).long(ObservationStore.GEOFENCE_AT, W))
+        assertEquals(1, platform.geofenceCalls)
+        now += 15 * 60_000L
+        AddressObservation.onPeriodic(app, W)
+        assertEquals("the floor tries again", 2, platform.geofenceCalls)
+        platform.geofenceSucceeds = true
+        now += 15 * 60_000L
+        AddressObservation.onPeriodic(app, W)
+        assertEquals(3, platform.geofenceCalls)
+        assertEquals("stamped only once it succeeded", now, ObservationStore(app).long(ObservationStore.GEOFENCE_AT, W))
+        now += 15 * 60_000L
+        AddressObservation.onPeriodic(app, W)
+        assertEquals("a fresh stamp is not registered again", 3, platform.geofenceCalls)
+        // A forced registration that fails clears the stamp, so the floor does not wait 6 hours to retry.
+        platform.geofenceSucceeds = false
+        AddressObservation.applyEnvelope(app, W, ObservationEnvelope.decode(JSONObject().put("command", "retune").put("retune", JSONObject().put("geofence", JSONObject().put("centre", JSONObject().put("lat", 6.7).put("lng", 3.4)).put("radius_m", 150).put("outer_radius_m", 500)))))
+        assertEquals(0L, ObservationStore(app).long(ObservationStore.GEOFENCE_AT, W))
+    }
+
+    @Test
+    fun `location coming back on registers the geofence again at once`() {
+        AddressObservation.begin(app, window(), setupTest = false)
+        assertEquals(1, platform.geofenceCalls)
+        platform.locationOn = false
+        ObservationBootReceiver().onReceive(app, Intent(android.location.LocationManager.PROVIDERS_CHANGED_ACTION))
+        assertEquals("location off: nothing to register", 1, platform.geofenceCalls)
+        platform.locationOn = true
+        ObservationBootReceiver().onReceive(app, Intent(android.location.LocationManager.PROVIDERS_CHANGED_ACTION))
+        assertEquals("location back: registered again although the stamp is fresh", 2, platform.geofenceCalls)
+        assertNotNull(platform.geofences[W])
     }
 
     // ── Bursts and the queue ─────────────────────────────────────────────────

@@ -103,7 +103,11 @@ internal object AddressObservation {
         }
         w.geofence?.let { g ->
             if (force || now - obs.long(ObservationStore.GEOFENCE_AT, w.windowId) >= GEOFENCE_REFRESH_MS) {
-                if (platform.registerGeofence(w.windowId, g, w.collectUntilMs)) obs.putLong(ObservationStore.GEOFENCE_AT, now, w.windowId)
+                // Stamped only when Play services added it (its Task succeeded). A failure clears the stamp, so
+                // the next periodic job (or location coming back on) registers it again rather than in 6 hours.
+                platform.registerGeofence(w.windowId, g, w.collectUntilMs) { ok ->
+                    obs.putLong(ObservationStore.GEOFENCE_AT, if (ok) now else 0L, w.windowId)
+                }
             }
         }
         val inPeriod = ObservationGate.inPeriod(w, now)
@@ -285,6 +289,22 @@ internal object AddressObservation {
             if (!w.activityConsent || !ObservationGate.inPeriod(w, now)) continue
             register(context, w, now)
             if (changed) schedulerFactory(context).enqueueBurst(w.windowId, "activity_change")
+        }
+    }
+
+    /**
+     * Location services came back on (PROVIDERS_CHANGED): geofences are
+     * dropped while location is off, so each window still collecting
+     * registers its geofence again now, not at its next 6-hourly refresh.
+     */
+    fun locationRestored(context: Context) {
+        if (!ObservationStore.inUse(context)) return
+        val obs = store(context)
+        val now = clock()
+        for (w in obs.windows()) {
+            if (!w.collecting || !w.isPassive || !ObservationGate.inCollection(w, now)) continue
+            obs.putLong(ObservationStore.GEOFENCE_AT, 0L, w.windowId)
+            register(context, w, now)
         }
     }
 

@@ -3,6 +3,7 @@ package com.usesense.sdk.address
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.location.LocationManager
 import android.os.Build
 import android.util.Log
 import androidx.work.BackoffPolicy
@@ -200,7 +201,8 @@ internal class ObservationReceiver : BroadcastReceiver() {
 /**
  * BOOT_COMPLETED and an app update: geofences, location updates and
  * activity transitions do not survive either, so they are registered again
- * (8.5). Not exported; the system still delivers these broadcasts to it.
+ * (8.5). PROVIDERS_CHANGED with location back on: the geofence, which
+ * location turned off dropped, is registered again at once. Not exported; the system still delivers these broadcasts to it.
  * In an app that does not observe (no window kept) it returns at once,
  * touching neither the Keystore, the queue nor Play services.
  */
@@ -208,6 +210,22 @@ internal class ObservationBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (!ObservationStore.inUse(context)) return
         when (intent.action) {
+            LocationManager.PROVIDERS_CHANGED_ACTION -> {
+                val app = context.applicationContext
+                if (!AddressObservation.platformFactory(app).locationEnabled()) return
+                if (!runAsync) {
+                    AddressObservation.locationRestored(app)
+                    return
+                }
+                val pending = goAsync()
+                Thread {
+                    try {
+                        runCatching { AddressObservation.locationRestored(app) }
+                    } finally {
+                        pending.finish()
+                    }
+                }.start()
+            }
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, ACTION_QUICKBOOT -> {
                 val app = context.applicationContext
                 if (!runAsync) {

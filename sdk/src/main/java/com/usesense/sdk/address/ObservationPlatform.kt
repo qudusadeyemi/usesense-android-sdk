@@ -56,8 +56,15 @@ import kotlin.coroutines.resume
  * registered, so "no registration survives a stop" is checked on the JVM.
  */
 internal interface ObservationPlatform {
-    /** A geofence (inner and outer ring) for [windowId], replacing any earlier one. False when it could not be added. */
-    fun registerGeofence(windowId: String, g: ObservationGeofence, expiresAtMs: Long): Boolean
+    /**
+     * A geofence (inner and outer ring) for [windowId], replacing any earlier
+     * one. [onResult] hears whether Play services added it (its Task
+     * succeeded), once, on any thread; false when it could not be added.
+     */
+    fun registerGeofence(windowId: String, g: ObservationGeofence, expiresAtMs: Long, onResult: (Boolean) -> Unit)
+
+    /** True when location services are on (a geofence can be registered). */
+    fun locationEnabled(): Boolean
 
     fun removeGeofences(windowId: String)
 
@@ -201,8 +208,8 @@ internal class AndroidObservationPlatform(context: Context) : ObservationPlatfor
     }
 
     @SuppressLint("MissingPermission")
-    override fun registerGeofence(windowId: String, g: ObservationGeofence, expiresAtMs: Long): Boolean {
-        if (!has(Manifest.permission.ACCESS_FINE_LOCATION)) return false
+    override fun registerGeofence(windowId: String, g: ObservationGeofence, expiresAtMs: Long, onResult: (Boolean) -> Unit) {
+        if (!has(Manifest.permission.ACCESS_FINE_LOCATION)) return onResult(false)
         val left = (expiresAtMs - System.currentTimeMillis()).coerceAtLeast(60_000L)
         fun fence(id: String, r: Float) = Geofence.Builder()
             .setRequestId(id)
@@ -217,11 +224,14 @@ internal class AndroidObservationPlatform(context: Context) : ObservationPlatfor
             if (g.outerRadiusM > g.radiusM) add(fence(ObservationReceiver.fenceId(windowId, inner = false), g.outerRadiusM))
         }
         val request = GeofencingRequest.Builder().setInitialTrigger(0).addGeofences(fences).build()
-        return runCatching {
+        val task = runCatching {
             LocationServices.getGeofencingClient(app).addGeofences(request, pending(ObservationReceiver.ACTION_GEOFENCE, 7101))
-            true
-        }.getOrDefault(false)
+        }.getOrNull() ?: return onResult(false)
+        task.addOnCompleteListener { t -> onResult(t.isSuccessful) }
     }
+
+    override fun locationEnabled(): Boolean =
+        runCatching { (app.getSystemService(Context.LOCATION_SERVICE) as? LocationManager)?.isLocationEnabled }.getOrNull() ?: false
 
     override fun removeGeofences(windowId: String) {
         runCatching {
