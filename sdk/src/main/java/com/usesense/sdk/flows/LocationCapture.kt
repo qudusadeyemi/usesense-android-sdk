@@ -47,6 +47,86 @@ data class LocationFix(
     val attested: Boolean = false,
 )
 
+/** One platform reading inside a burst, before it is reduced to a [LocationFix]. */
+data class LocationReading(
+    val latitude: Double,
+    val longitude: Double,
+    /** Horizontal accuracy in metres, when the device reported one. */
+    val accuracyM: Float? = null,
+    /** The platform flagged the reading as coming from a mock provider. */
+    val mock: Boolean = false,
+    /** How old the reading was when it reached us, in milliseconds. */
+    val ageMs: Long = 0L,
+)
+
+/**
+ * The location burst: a few readings over a bounded wait, reduced on the
+ * device to the single fix the frozen wire shape carries.
+ *
+ * A burst is up to [MAX_FIXES] readings (HaA spec 8.4). Sampling ends early
+ * once the best reading meets the step's accuracy target, which stays
+ * advisory: when the wait runs out the best reading so far is submitted with
+ * the accuracy it really has.
+ */
+object LocationBurst {
+    const val MAX_FIXES = 5
+
+    /** Readings older than this when they arrive are dropped (HaA spec SDK-13). */
+    const val MAX_AGE_MS = 60_000L
+
+    const val DEFAULT_MAX_WAIT_MS = 20_000
+    private const val MIN_WAIT_MS = 1_000
+    private const val MAX_WAIT_MS = 60_000
+
+    /** A reading counts when its coordinates are usable and it is fresh. */
+    @JvmStatic
+    fun accepts(reading: LocationReading): Boolean =
+        LocationCapture.isUsableFix(reading.latitude, reading.longitude) && reading.ageMs <= MAX_AGE_MS
+
+    /**
+     * The fix a burst submits: the reading with the smallest accuracy radius,
+     * the later one on a tie. A reading without an accuracy ranks last.
+     *
+     * `attested` is false when any reading in the burst was mocked, not only
+     * the one chosen: a burst that saw a mock provider must not present its
+     * best reading as clean.
+     */
+    @JvmStatic
+    fun reduce(readings: List<LocationReading>): LocationFix? {
+        val usable = readings.filter(::accepts)
+        var best: LocationReading? = null
+        for (r in usable) {
+            if (best == null || radius(r) <= radius(best)) best = r
+        }
+        val chosen = best ?: return null
+        return LocationFix(
+            latitude = chosen.latitude,
+            longitude = chosen.longitude,
+            accuracyM = chosen.accuracyM,
+            attested = usable.none { it.mock },
+        )
+    }
+
+    /** True once no further reading is needed. */
+    @JvmStatic
+    fun isComplete(readings: List<LocationReading>, accuracyTargetM: Double?): Boolean {
+        val usable = readings.filter(::accepts)
+        if (usable.size >= MAX_FIXES) return true
+        if (accuracyTargetM == null || accuracyTargetM.isNaN() || accuracyTargetM <= 0.0) return false
+        return usable.any { radius(it) <= accuracyTargetM }
+    }
+
+    /** The wait the step asked for, kept inside sane bounds. */
+    @JvmStatic
+    fun waitMs(requested: Int): Int =
+        if (requested <= 0) DEFAULT_MAX_WAIT_MS else requested.coerceIn(MIN_WAIT_MS, MAX_WAIT_MS)
+
+    private fun radius(r: LocationReading): Double {
+        val a = r.accuracyM
+        return if (a == null || a.isNaN() || a < 0f) Double.POSITIVE_INFINITY else a.toDouble()
+    }
+}
+
 /**
  * What the surface knows about the position, for the status line.
  *

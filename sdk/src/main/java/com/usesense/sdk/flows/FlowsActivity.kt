@@ -537,7 +537,7 @@ internal class FlowsActivity : ComponentActivity() {
 
     private fun startLocationAcquisition() {
         val spec = locationSpec ?: return
-        locationFixer?.start(spec.maxWaitMs) { fix, state ->
+        locationFixer?.start(spec.maxWaitMs, spec.accuracyTargetM) { fix, state ->
             locationFix = fix
             showLocationState(fix, state)
         }

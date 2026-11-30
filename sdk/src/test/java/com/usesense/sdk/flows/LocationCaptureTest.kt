@@ -132,6 +132,75 @@ class LocationCaptureTest {
         assertTrue(LocationCapture.statusText(LocationCaptureState.READY, 137f)!!.contains("137 m"))
     }
 
+    // ── Burst reduction ──────────────────────────────────────────────────────
+
+    private fun reading(accuracy: Float?, lat: Double = 6.4281, mock: Boolean = false, ageMs: Long = 0L) =
+        LocationReading(latitude = lat, longitude = 3.4219, accuracyM = accuracy, mock = mock, ageMs = ageMs)
+
+    @Test
+    fun `a burst reduces to its most accurate reading`() {
+        val fix = LocationBurst.reduce(listOf(reading(60f), reading(18f, lat = 6.43), reading(35f)))!!
+        assertEquals(18f, fix.accuracyM)
+        assertEquals(6.43, fix.latitude, 0.0)
+        assertTrue(fix.attested)
+    }
+
+    @Test
+    fun `on a tie the later reading wins`() {
+        val fix = LocationBurst.reduce(listOf(reading(20f, lat = 6.41), reading(20f, lat = 6.42)))!!
+        assertEquals(6.42, fix.latitude, 0.0)
+    }
+
+    @Test
+    fun `a reading without an accuracy ranks last but still counts`() {
+        assertEquals(40f, LocationBurst.reduce(listOf(reading(null), reading(40f)))!!.accuracyM)
+        val only = LocationBurst.reduce(listOf(reading(null)))!!
+        assertNull(only.accuracyM)
+        assertNull(LocationCapture.buildInputs(only, emptyMap(), null)["accuracy_m"])
+    }
+
+    @Test
+    fun `an empty burst and a burst of unusable readings have no fix`() {
+        assertNull(LocationBurst.reduce(emptyList()))
+        assertNull(LocationBurst.reduce(listOf(LocationReading(0.0, 0.0, 5f), reading(5f, ageMs = 60_001L))))
+    }
+
+    @Test
+    fun `readings older than sixty seconds are discarded`() {
+        assertTrue(LocationBurst.accepts(reading(10f, ageMs = 60_000L)))
+        assertFalse(LocationBurst.accepts(reading(10f, ageMs = 60_001L)))
+        assertEquals(30f, LocationBurst.reduce(listOf(reading(5f, ageMs = 90_000L), reading(30f)))!!.accuracyM)
+    }
+
+    @Test
+    fun `one mocked reading makes the whole burst unattested`() {
+        val fix = LocationBurst.reduce(listOf(reading(50f, mock = true), reading(10f)))!!
+        assertEquals(10f, fix.accuracyM)
+        assertFalse(fix.attested)
+    }
+
+    @Test
+    fun `a burst is complete at five readings or at the accuracy target`() {
+        val four = List(4) { reading(80f) }
+        assertFalse(LocationBurst.isComplete(four, accuracyTargetM = null))
+        assertTrue(LocationBurst.isComplete(four + reading(80f), accuracyTargetM = null))
+        assertFalse(LocationBurst.isComplete(four, accuracyTargetM = 50.0))
+        assertTrue(LocationBurst.isComplete(listOf(reading(50f)), accuracyTargetM = 50.0))
+        assertFalse(LocationBurst.isComplete(listOf(reading(null)), accuracyTargetM = 150.0))
+        // Unusable readings do not count towards the five.
+        assertFalse(LocationBurst.isComplete(List(5) { LocationReading(0.0, 0.0, 5f) }, accuracyTargetM = null))
+    }
+
+    @Test
+    fun `the wait is the step's, inside sane bounds`() {
+        assertEquals(20_000, LocationBurst.waitMs(20_000))
+        assertEquals(25_000, LocationBurst.waitMs(25_000))
+        assertEquals(20_000, LocationBurst.waitMs(0))
+        assertEquals(20_000, LocationBurst.waitMs(-5))
+        assertEquals(1_000, LocationBurst.waitMs(10))
+        assertEquals(60_000, LocationBurst.waitMs(600_000))
+    }
+
     // ── Permission answers ───────────────────────────────────────────────────
 
     @Test

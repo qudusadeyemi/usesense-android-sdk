@@ -9,10 +9,16 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 
 /**
- * Acquires a single position fix for address capture, then stops.
+ * Takes one location burst for a location step, then stops.
+ *
+ * A burst is up to five readings inside the step's wait budget, reduced to
+ * the single best fix by [LocationBurst]. The caller hears about every
+ * improvement, so the person can continue with the best fix so far at any
+ * moment instead of waiting for the burst to end.
  *
  * Uses the platform LocationManager rather than the fused provider from Google
  * Play services, deliberately. play-services-location is not currently a
@@ -38,6 +44,7 @@ internal class LocationFixer(private val context: Context) {
     private var finished = false
     private var callback: ((LocationFix?, LocationCaptureState) -> Unit)? = null
     private val listening = LinkedHashSet<String>()
+    private val readings = ArrayList<LocationReading>()
 
     /**
      * What the app holds right now. A refusal reads as [LocationGrant.DENIED]:
@@ -54,10 +61,14 @@ internal class LocationFixer(private val context: Context) {
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
     /**
-     * Starts acquisition. [timeoutMs] bounds the whole attempt so a subject on
-     * a device that never resolves a fix is not held indefinitely.
+     * Starts the burst. [maxWaitMs] bounds the whole attempt so a subject on a
+     * device that never resolves a fix is not held indefinitely.
+     * [accuracyTargetM] ends it early once met; it is never a requirement.
+     *
+     * [onResult] runs on the main thread: once per improvement with the best
+     * fix so far, or once with no fix and the reason there is none.
      */
-    fun start(timeoutMs: Int, onResult: (LocationFix?, LocationCaptureState) -> Unit) {
+    fun start(maxWaitMs: Int, accuracyTargetM: Double?, onResult: (LocationFix?, LocationCaptureState) -> Unit) {
         callback = onResult
 
         val grant = currentGrant()
@@ -83,10 +94,13 @@ internal class LocationFixer(private val context: Context) {
         val found = if (grant == LocationGrant.APPROXIMATE) LocationCaptureState.APPROXIMATE else LocationCaptureState.READY
         val l = object : LocationListener {
             override fun onLocationChanged(location: Location) {
-                // A reading the device got wrong (zeroes, out of range) is not
-                // a fix: keep listening until a usable one or the timeout.
-                val fix = fixFrom(location) ?: return
-                finish(fix, found)
+                // A reading the device got wrong (zeroes, out of range) or one
+                // that is stale is not part of the burst: keep listening.
+                val reading = readingFrom(location)
+                if (finished || !LocationBurst.accepts(reading)) return
+                readings.add(reading)
+                deliver(LocationBurst.reduce(readings), found)
+                if (LocationBurst.isComplete(readings, accuracyTargetM)) stop()
             }
 
             // Required on API 28 and 29; removed in later platform versions.
@@ -95,7 +109,7 @@ internal class LocationFixer(private val context: Context) {
 
             override fun onProviderDisabled(provider: String) {
                 listening.remove(provider)
-                if (listening.isEmpty()) finish(null, LocationCaptureState.UNAVAILABLE)
+                if (listening.isEmpty()) endOfWait()
             }
 
             override fun onProviderEnabled(provider: String) = Unit
@@ -122,13 +136,20 @@ internal class LocationFixer(private val context: Context) {
             return
         }
 
-        val work = Runnable { finish(null, LocationCaptureState.UNAVAILABLE) }
+        val work = Runnable { endOfWait() }
         timeout = work
-        handler.postDelayed(work, timeoutMs.toLong())
+        handler.postDelayed(work, LocationBurst.waitMs(maxWaitMs).toLong())
     }
 
+    /** Stops listening and reports nothing further. */
     fun cancel() {
-        finish(null, LocationCaptureState.UNAVAILABLE)
+        callback = null
+        stop()
+    }
+
+    /** The wait ran out, or every provider went away: keep what we have. */
+    private fun endOfWait() {
+        if (readings.isEmpty()) finish(null, LocationCaptureState.UNAVAILABLE) else stop()
     }
 
     companion object {
@@ -156,32 +177,44 @@ internal class LocationFixer(private val context: Context) {
         }
 
     /**
-     * Turns a platform reading into a fix.
+     * Turns a platform reading into a burst reading.
      *
-     * A mocked location is submitted with `attested = false` rather than
-     * rejected. It records a weaker evidence class, and rejecting it outright
-     * would push honest subjects on rooted or unusual handsets off the ladder
-     * entirely, which the capture strategy explicitly forbids.
+     * A mocked location is kept and flagged rather than rejected: the fix is
+     * submitted with `attested = false`. It records a weaker evidence class,
+     * and rejecting it outright would push honest subjects on rooted or
+     * unusual handsets off the ladder entirely, which the capture strategy
+     * explicitly forbids.
      */
-    private fun fixFrom(location: Location): LocationFix? {
-        if (!LocationCapture.isUsableFix(location.latitude, location.longitude)) return null
+    private fun readingFrom(location: Location): LocationReading {
         val mocked = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             location.isMock
         } else {
             @Suppress("DEPRECATION")
             location.isFromMockProvider
         }
-        val accuracy = if (location.hasAccuracy()) location.accuracy else null
-        return LocationFix(
+        val ageNanos = SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos
+        return LocationReading(
             latitude = location.latitude,
             longitude = location.longitude,
-            accuracyM = accuracy,
-            attested = !mocked,
+            accuracyM = if (location.hasAccuracy()) location.accuracy else null,
+            mock = mocked,
+            ageMs = ageNanos / 1_000_000L,
         )
     }
 
+    private fun deliver(fix: LocationFix?, state: LocationCaptureState) {
+        val done = callback ?: return
+        handler.post { if (callback === done) done(fix, state) }
+    }
+
+    /** Ends the attempt with no fix and says why. */
     private fun finish(fix: LocationFix?, state: LocationCaptureState) {
         if (finished) return
+        deliver(fix, state)
+        stop()
+    }
+
+    private fun stop() {
         finished = true
         timeout?.let(handler::removeCallbacks)
         timeout = null
@@ -191,8 +224,5 @@ internal class LocationFixer(private val context: Context) {
         }
         listener = null
         listening.clear()
-        val done = callback
-        callback = null
-        handler.post { done?.invoke(fix, state) }
     }
 }
