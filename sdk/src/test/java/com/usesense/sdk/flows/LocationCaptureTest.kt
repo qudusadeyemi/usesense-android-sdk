@@ -94,6 +94,65 @@ class LocationCaptureTest {
         assertEquals("at_the_door", out["rung"])
     }
 
+    // ── The frozen wire shape ────────────────────────────────────────────────
+
+    private fun keysOf(json: JSONObject): Set<String> = json.keys().asSequence().toSet()
+
+    @Test
+    fun `the advance inputs are exactly the frozen shape`() {
+        // location-capture-contract.md section 2, as the old branch sent it:
+        // decimal degrees, whole metres, a boolean, the rung's wire string,
+        // the descriptors flat beside them. No timestamp, provider, altitude
+        // or mock field exists on this kind; a mocked fix is attested=false.
+        val inputs = LocationCapture.encodeInputs(lagos, descriptors, CaptureRung.AT_THE_DOOR, "doc_1")
+        val expected = JSONObject(
+            """
+            {
+              "street_name": "Adeola Odeku Street",
+              "locality": "Victoria Island",
+              "frontage_document_id": "doc_1",
+              "latitude": 6.4281,
+              "longitude": 3.4219,
+              "accuracy_m": 24,
+              "attested": true,
+              "rung": "at_the_door"
+            }
+            """.trimIndent()
+        )
+        assertEquals(keysOf(expected), keysOf(inputs))
+        for (key in keysOf(expected)) assertEquals(key, expected.get(key).toString(), inputs.get(key).toString())
+        assertTrue(inputs.get("latitude") is Double)
+        assertTrue(inputs.get("longitude") is Double)
+        assertTrue(inputs.get("accuracy_m") is Int)
+        assertTrue(inputs.get("attested") is Boolean)
+    }
+
+    @Test
+    fun `with no fix the inputs are the descriptors and the lower rung only`() {
+        val inputs = LocationCapture.encodeInputs(null, descriptors, CaptureRung.AT_THE_DOOR)
+        assertEquals(setOf("street_name", "locality", "rung"), keysOf(inputs))
+        assertEquals("spoken_description", inputs.getString("rung"))
+    }
+
+    @Test
+    fun `a burst with no descriptor fields sends the position alone`() {
+        // The here-now burst (HaA spec AC-19): no typed fields at all.
+        val inputs = LocationCapture.encodeInputs(lagos.copy(accuracyM = null), emptyMap(), null)
+        assertEquals(setOf("latitude", "longitude", "attested", "rung"), keysOf(inputs))
+    }
+
+    @Test
+    fun `every rung keeps its wire string`() {
+        assertEquals(
+            listOf(
+                "validated_autocomplete", "at_the_door", "passive_inference", "walk_trace",
+                "spoken_description", "neighbour_match", "agent_visit",
+            ),
+            CaptureRung.entries.map { it.wire },
+        )
+        for (rung in CaptureRung.entries) assertEquals(rung, CaptureRung.fromWire(rung.wire))
+    }
+
     // ── No position is not a failure ─────────────────────────────────────────
 
     @Test

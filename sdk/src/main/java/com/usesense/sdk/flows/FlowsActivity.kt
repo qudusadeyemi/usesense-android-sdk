@@ -790,10 +790,7 @@ internal class FlowsActivity : ComponentActivity() {
         // and holding them for the location provider is the blocking behaviour
         // this surface exists to avoid. A fix that arrives later simply misses
         // this submit, and the record can be upgraded afterwards.
-        val inputs = JSONObject()
-        for ((k, v) in LocationCapture.buildInputs(locationFix, descriptors, spec.rung, frontageDocumentId)) {
-            inputs.put(k, v)
-        }
+        val inputs = LocationCapture.encodeInputs(locationFix, descriptors, spec.rung, frontageDocumentId)
 
         lifecycleScope.launch {
             advance(inputs)

@@ -38,7 +38,7 @@ enum class CaptureRung(val wire: String) {
 }
 
 /** A position fix as the device reports it. */
-data class LocationFix(
+internal data class LocationFix(
     val latitude: Double,
     val longitude: Double,
     /** Horizontal accuracy in metres, when the device reported one. */
@@ -48,7 +48,7 @@ data class LocationFix(
 )
 
 /** One platform reading inside a burst, before it is reduced to a [LocationFix]. */
-data class LocationReading(
+internal data class LocationReading(
     val latitude: Double,
     val longitude: Double,
     /** Horizontal accuracy in metres, when the device reported one. */
@@ -68,7 +68,7 @@ data class LocationReading(
  * advisory: when the wait runs out the best reading so far is submitted with
  * the accuracy it really has.
  */
-object LocationBurst {
+internal object LocationBurst {
     const val MAX_FIXES = 5
 
     /** Readings older than this when they arrive are dropped (HaA spec SDK-13). */
@@ -137,10 +137,10 @@ object LocationBurst {
  * a refusal the system will not prompt for again, so only Settings can
  * change it. No state stops the person from continuing.
  */
-enum class LocationCaptureState { IDLE, RATIONALE, ACQUIRING, READY, APPROXIMATE, DENIED, BLOCKED, UNAVAILABLE }
+internal enum class LocationCaptureState { IDLE, RATIONALE, ACQUIRING, READY, APPROXIMATE, DENIED, BLOCKED, UNAVAILABLE }
 
 /** The one thing the person can do about the current state, if anything. */
-enum class LocationAction(val label: String) {
+internal enum class LocationAction(val label: String) {
     /** Show the system location prompt. */
     ASK("Share my location"),
 
@@ -161,7 +161,7 @@ enum class LocationAction(val label: String) {
  * grant of the coarse permission alone is an ordinary answer. It still yields
  * a position, so it must never be read as a refusal.
  */
-enum class LocationGrant {
+internal enum class LocationGrant {
     /** Fine location granted. */
     PRECISE,
 
@@ -178,7 +178,7 @@ enum class LocationGrant {
     val canLocate: Boolean get() = this == PRECISE || this == APPROXIMATE
 }
 
-object LocationPermissions {
+internal object LocationPermissions {
     const val GPS = "gps"
     const val NETWORK = "network"
     const val FUSED = "fused"
@@ -222,7 +222,7 @@ object LocationPermissions {
     }
 }
 
-object LocationCapture {
+internal object LocationCapture {
 
     /**
      * The capability string that tells the server this client renders the
@@ -300,6 +300,25 @@ object LocationCapture {
         out["attested"] = fix.attested
         out["rung"] = (requestedRung ?: CaptureRung.AT_THE_DOOR).wire
         return out
+    }
+
+    /**
+     * [buildInputs] as the JSON object sent under `inputs` on advance. The
+     * only keys this client ever adds to the descriptors are `latitude`,
+     * `longitude`, `accuracy_m`, `attested`, `rung` and
+     * `frontage_document_id`. The shape is frozen: nothing may be added,
+     * renamed or retyped here.
+     */
+    @JvmStatic
+    fun encodeInputs(
+        fix: LocationFix?,
+        descriptors: Map<String, Any>,
+        requestedRung: CaptureRung?,
+        frontageDocumentId: String? = null,
+    ): org.json.JSONObject {
+        val inputs = org.json.JSONObject()
+        for ((k, v) in buildInputs(fix, descriptors, requestedRung, frontageDocumentId)) inputs.put(k, v)
+        return inputs
     }
 
     /** The surface state for the answer to a location prompt, before any reading. */

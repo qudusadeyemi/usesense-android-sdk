@@ -7,4 +7,4 @@ import androidx.core.content.FileProvider
  * FileProvider the host app declares. It only serves the capture directory in
  * usesense_file_paths.xml, and only to the camera app a capture is handed to.
  */
-class UseSenseFileProvider : FileProvider()
+internal class UseSenseFileProvider : FileProvider()
