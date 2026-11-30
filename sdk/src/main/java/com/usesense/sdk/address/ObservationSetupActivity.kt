@@ -323,12 +323,15 @@ internal class ObservationSetupActivity : ComponentActivity() {
                 }
                 return@launch
             }
-            val window = applyAnswer(answer, test)
+            // Off the main thread: sealing the token and window (Keystore), the queue, Play services registrations.
+            val activityGranted = activityConsented && granted(activityPermission())
+            val window = withContext(Dispatchers.IO) { runCatching { applyAnswer(answer, test, activityGranted) }.getOrNull() }
             ui.busy = false
             if (window == null) {
                 ui.error = "Something went wrong setting up. Please try again."
                 return@launch
             }
+            windowId = window.windowId
             route = window.route
             walkthrough = window.walkthrough
             restricted = window.isPassive && SetupFlow.batteryRestricted(factsNow.power, window.walkthrough != null)
@@ -342,18 +345,17 @@ internal class ObservationSetupActivity : ComponentActivity() {
      * on the passive route the wake-ups, the floor and the setup test.
      * Registers the device key with the window so batches can be signed.
      */
-    private fun applyAnswer(answer: JSONObject, setupTestPlanned: Boolean): ObservationWindow? {
+    private fun applyAnswer(answer: JSONObject, setupTestPlanned: Boolean, activityGranted: Boolean): ObservationWindow? {
         val api = pending.apiBaseUrl
         val window = ObservationWindow.fromSetup(
-            answer, api, activityConsented && granted(activityPermission()), pending.config.profile,
+            answer, api, activityGranted, pending.config.profile,
             unannouncedSlotStart = slotStart,
             unannouncedSlotHours = pending.config.unannouncedSlotHours ?: UnannouncedCheckIn.DEFAULT_SLOT_HOURS,
         ) ?: return null
         val token = answer.optStringOrNull("observation_token") ?: return null
-        val addressStore = AddressStore(this)
+        val addressStore = AddressStore(applicationContext)
         val held = AddressToken(token, window.windowId, null, answer.optStringOrNull("token_expires_at")?.let(::parseIso) ?: 0L, api, AddressToken.OBSERVATION)
         addressStore.saveToken(held)
-        windowId = window.windowId
         val now = System.currentTimeMillis()
         runCatching { AddressNotifications.schedule(applicationContext, addressStore, LocalPrompt.decodeList(answer, now, window.windowId), now) }
         AddressObservation.begin(applicationContext, window, setupTest = setupTestPlanned && window.isPassive)

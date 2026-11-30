@@ -57,13 +57,21 @@ internal class FakePlatform : ObservationPlatform {
 
     override fun registerGeofence(windowId: String, g: ObservationGeofence, expiresAtMs: Long, onResult: (Boolean) -> Unit) {
         geofenceCalls++
+        note("registerGeofence")
         if (geofenceSucceeds) geofences[windowId] = g
         onResult(geofenceSucceeds)
     }
 
     override fun locationEnabled() = locationOn
 
+    /** Calls made on the main thread (they must not be: Keystore, SQLite and Play services work, minor 8). */
+    val onMain = java.util.concurrent.CopyOnWriteArrayList<String>()
+    private fun note(call: String) {
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) onMain += call
+    }
+
     override fun removeGeofences(windowId: String) {
+        note("removeGeofences")
         geofences.remove(windowId)
     }
 
@@ -181,7 +189,7 @@ class ObservationRuntimeTest {
         }
         AddressObservation.deviceKeyId = { _, _ -> "kid-1" }
         AddressObservation.integrityToken = { _, _ -> "pi-token" }
-        ObservationBootReceiver.runAsync = false
+        OffMain.enabled = false
         AddressStore(app).saveToken(AddressToken("obs_secret", W, null, 0L, server.url("/").toString().trimEnd('/'), AddressToken.OBSERVATION))
     }
 
@@ -194,6 +202,7 @@ class ObservationRuntimeTest {
         AddressObservation.platformFactory = { AndroidObservationPlatform(it) }
         AddressObservation.schedulerFactory = { WorkObservationScheduler(it) }
         AddressObservation.clock = { System.currentTimeMillis() }
+        OffMain.enabled = true
     }
 
     private fun window(collecting: Boolean = true, activity: Boolean = true, from: Long = now - 3_600_000L, until: Long = now + 3 * 86_400_000L) = ObservationWindow(
@@ -394,6 +403,37 @@ class ObservationRuntimeTest {
         ObservationBootReceiver().onReceive(app, Intent(android.location.LocationManager.PROVIDERS_CHANGED_ACTION))
         assertEquals("location back: registered again although the stamp is fresh", 2, platform.geofenceCalls)
         assertNotNull(platform.geofences[W])
+    }
+
+    @Test
+    fun `a Play services wake-up is handled off the main thread`() {
+        AddressObservation.begin(app, window(), setupTest = false)
+        val ran = java.util.concurrent.CountDownLatch(1)
+        var onMainThread: Boolean? = null
+        AddressObservation.schedulerFactory = {
+            onMainThread = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+            ran.countDown()
+            scheduler
+        }
+        OffMain.enabled = true
+        // An empty fused delivery: the receiver still checks whether a burst is due (it is: none was taken).
+        app.sendBroadcast(Intent(app, ObservationReceiver::class.java).setAction(ObservationReceiver.ACTION_LOCATION))
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertTrue("the wake-up ran", ran.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(false, onMainThread)
+    }
+
+    @Test
+    fun `UseSenseAddress stop does its Keystore, SQLite and Play services work off the main thread`() {
+        AddressObservation.begin(app, window(), setupTest = false)
+        platform.onMain.clear()
+        server.enqueue(MockResponse().setResponseCode(204))
+        UseSenseAddress.stop(app)
+        val until = System.currentTimeMillis() + 5_000
+        while (W in platform.geofences && System.currentTimeMillis() < until) Thread.sleep(10)
+        assertTrue("stopped", platform.nothingRegistered(W))
+        assertTrue("on main: ${platform.onMain}", platform.onMain.isEmpty())
+        assertEquals("/v1/address/windows/$W/stop", server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS)?.path)
     }
 
     // ── Bursts and the queue ─────────────────────────────────────────────────

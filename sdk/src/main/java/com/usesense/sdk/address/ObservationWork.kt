@@ -25,6 +25,7 @@ import com.google.android.gms.location.DetectedActivity
 import com.google.android.gms.location.Geofence
 import com.google.android.gms.location.GeofencingEvent
 import com.google.android.gms.location.LocationResult
+import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 
 /** The scheduled work of one window. The real one is WorkManager; every job carries the window's tag. */
@@ -118,6 +119,34 @@ internal class WorkObservationScheduler(context: Context) : ObservationScheduler
     }
 }
 
+/**
+ * Broadcast work off the main thread (minor 8): the window list is sealed
+ * with the Keystore, the queue is SQLite, and registrations call Play
+ * services. goAsync keeps the process for it (a few hundred ms at most).
+ */
+internal object OffMain {
+    /** Tests run receivers inline. */
+    @Volatile internal var enabled = true
+
+    val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+
+    fun run(receiver: BroadcastReceiver, block: () -> Unit) {
+        if (!enabled) {
+            runCatching(block)
+            return
+        }
+        // Null when the receiver is called directly rather than by the system.
+        val pending: BroadcastReceiver.PendingResult? = receiver.goAsync()
+        scope.launch {
+            try {
+                runCatching(block)
+            } finally {
+                pending?.finish()
+            }
+        }
+    }
+}
+
 /** Runs one job of [ObservationScheduler]: a burst, an upload, a heartbeat or the periodic floor. */
 internal class ObservationWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
@@ -159,6 +188,10 @@ internal class ObservationWorker(context: Context, params: WorkerParameters) : C
 internal class ObservationReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.applicationContext
+        OffMain.run(this) { handle(app, intent) }
+    }
+
+    private fun handle(app: Context, intent: Intent) {
         when (intent.action) {
             ACTION_GEOFENCE -> {
                 val event = runCatching { GeofencingEvent.fromIntent(intent) }.getOrNull() ?: return
@@ -227,35 +260,13 @@ internal class ObservationBootReceiver : BroadcastReceiver() {
         when (intent.action) {
             LocationManager.PROVIDERS_CHANGED_ACTION -> {
                 val app = context.applicationContext
-                if (!AddressObservation.platformFactory(app).locationEnabled()) return
-                if (!runAsync) {
-                    AddressObservation.locationRestored(app)
-                    return
+                OffMain.run(this) {
+                    if (AddressObservation.platformFactory(app).locationEnabled()) AddressObservation.locationRestored(app)
                 }
-                val pending = goAsync()
-                Thread {
-                    try {
-                        runCatching { AddressObservation.locationRestored(app) }
-                    } finally {
-                        pending.finish()
-                    }
-                }.start()
             }
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, ACTION_QUICKBOOT -> {
                 val app = context.applicationContext
-                if (!runAsync) {
-                    AddressObservation.restoreAll(app, reason = "boot")
-                    return
-                }
-                // Off the main thread; goAsync keeps the process for it (a few hundred ms at most).
-                val pending = goAsync()
-                Thread {
-                    try {
-                        runCatching { AddressObservation.restoreAll(app, reason = "boot") }
-                    } finally {
-                        pending.finish()
-                    }
-                }.start()
+                OffMain.run(this) { AddressObservation.restoreAll(app, reason = "boot") }
             }
         }
     }
@@ -263,8 +274,5 @@ internal class ObservationBootReceiver : BroadcastReceiver() {
     companion object {
         /** Some makers (HTC, a few Chinese ROMs) send this instead of BOOT_COMPLETED. */
         const val ACTION_QUICKBOOT = "android.intent.action.QUICKBOOT_POWERON"
-
-        /** Tests run it inline. */
-        @Volatile internal var runAsync = true
     }
 }

@@ -151,15 +151,19 @@ object UseSenseAddress {
      * initiated: collection stops at once on the phone (every registration
      * and job, its notifications), what is queued is uploaded, and the
      * server is told (`POST /v1/address/windows/:id/stop`, the window ends
-     * `cancelled`). The token is kept so a late upload still works.
+     * `cancelled`). The token is kept so a late upload still works. Returns
+     * at once: the work (the sealed token, the queue, Play services) runs off
+     * the calling thread, so it is safe on the main thread.
      */
     @JvmStatic
     fun stop(context: Context) {
         val app = context.applicationContext
-        val token = AddressStore(app).token() ?: return
-        val w = token.windowId ?: return
-        AddressObservation.stop(app, w, "customer", uploadAfter = true)
-        stopScope.launch { runCatching { AddressClient(token.apiBaseUrl).stop(token) } }
+        stopScope.launch {
+            val token = runCatching { AddressStore(app).token() }.getOrNull() ?: return@launch
+            val w = token.windowId ?: return@launch
+            runCatching { AddressObservation.stop(app, w, "customer", uploadAfter = true) }
+            runCatching { AddressClient(token.apiBaseUrl).stop(token) }
+        }
     }
 
     private val stopScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)

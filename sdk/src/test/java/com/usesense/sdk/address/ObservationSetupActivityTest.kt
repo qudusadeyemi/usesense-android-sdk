@@ -221,6 +221,7 @@ class ObservationSetupActivityTest {
         assertTrue(w.activityConsent)
         assertNotNull(platform.geofences[w.windowId])
         assertTrue(platform.activityRegistered)
+        assertTrue("the setup answer is applied off the main thread: ${platform.onMain}", platform.onMain.isEmpty())
         assertEquals(listOf(w.windowId to "setup_test"), scheduler.bursts)
         a.call("advance")
         assertEquals(Activity.RESULT_OK, shadowOf(a).resultCode)
