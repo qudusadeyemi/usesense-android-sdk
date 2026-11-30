@@ -208,7 +208,7 @@ internal data class LocalPrompt(
                 var due = o.optStringOrNull("due_at")?.let(::parseIso) ?: 0L
                 if (due == 0L && template == FIRST_EVENING) {
                     val date = o.optStringOrNull("first_period_date") ?: body.optStringOrNull("first_period_date")
-                    val zone = o.optStringOrNull("timezone") ?: body.optStringOrNull("timezone")
+                    val zone = o.optStringOrNull("time_zone") ?: o.optStringOrNull("timezone") ?: body.optStringOrNull("time_zone") ?: body.optStringOrNull("timezone")
                     val profile = o.optStringOrNull("profile") ?: body.optStringOrNull("profile") ?: "home"
                     if (date == null || zone == null) continue
                     due = firstEveningAt(date, zone, profile, nowMs) ?: continue
@@ -222,7 +222,8 @@ internal data class LocalPrompt(
                     expiresAtMs = o.optStringOrNull("expires_at")?.let(::parseIso) ?: 0L,
                     action = o.optJSONArray("actions")?.optJSONObject(0)?.optStringOrNull("id"),
                     windowId = o.optStringOrNull("window_id") ?: windowId,
-                    timeZone = o.optStringOrNull("time_zone") ?: o.optStringOrNull("timezone") ?: body.optStringOrNull("timezone"),
+                    // The Place's zone: the prompt's own, else the answer's (setup: `time_zone`, contract section 3).
+                    timeZone = o.optStringOrNull("time_zone") ?: o.optStringOrNull("timezone") ?: body.optStringOrNull("time_zone") ?: body.optStringOrNull("timezone"),
                 )
             }
             return out

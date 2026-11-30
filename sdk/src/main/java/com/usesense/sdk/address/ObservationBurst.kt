@@ -38,14 +38,20 @@ internal object RadioHash {
         return "wifi|$b"
     }
 
+    /** The `rat` values the contract allows (section 4). */
+    val RATS = setOf("gsm", "wcdma", "lte", "nr")
+
     /**
      * `"cell|" + rat + "|" + mcc + "|" + mnc + "|" + area + "|" + cid`,
      * decimal numbers; `area` is the LAC or TAC, empty when unknown (an NR
      * cell's TAC may be). Null for a cell without a known cid, or without a
-     * known MCC and MNC, which is skipped.
+     * known MCC and MNC, which is skipped, and for any technology other
+     * than gsm, wcdma, lte and nr: CDMA cells are never sent.
      */
     @JvmStatic
     fun cellMessage(rat: String, mcc: String?, mnc: String?, area: Long?, cid: Long?): String? {
+        // Only the contract's four technologies: CDMA (and anything else) is never sent.
+        if (rat !in RATS) return null
         if (cid == null || cid < 0) return null
         val m = mcc?.trim()?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) } ?: return null
         val n = mnc?.trim()?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) } ?: return null

@@ -25,6 +25,17 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   `pendingReason == FlowRunResult.AWAITING_OBSERVATION`.
 - `PendingAction` gains `Observation`: an exhaustive `when` over
   `PendingAction` in host code needs a branch for it.
+- The observation action is read in its canonical shape
+  `{kind: "capture", capture: "observation", ...}`.
+- Local times (daily period, check-in slots, the unannounced slot) follow the
+  Place's `time_zone` from setup or a retune; the phone's zone only when none
+  is sent. A shop collects inside each weekday's own hours (`daily_periods`).
+  The battery walkthrough shows the server's wording as is.
+- Unannounced check-in (RE-24, SDK-35): a 3-hour slot picked at setup and sent
+  as `unannounced_slot_start`, a reminder at its start each remaining day, and
+  a 20-minute countdown once the person opens the check-in.
+- `PendingAction.CaptureCheckIn` gains `unannounced`, `expiresAtMs` and
+  `windowId` (defaulted, so existing calls compile).
 
 ### Action required (only if you want location steps)
 

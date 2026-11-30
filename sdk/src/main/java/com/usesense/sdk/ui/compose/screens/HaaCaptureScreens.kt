@@ -59,6 +59,8 @@ internal class CheckInScreenState {
     var resultGood by mutableStateOf(false)
     /** A refused try or a consent that did not save, said on the screen (FS2). */
     var notice by mutableStateOf<String?>(null)
+    /** An unannounced check-in (SDK-35): when its 20-minute countdown ends; null otherwise. */
+    var countdownDeadlineMs by mutableStateOf<Long?>(null)
 }
 
 /**
@@ -93,6 +95,10 @@ internal fun CheckInScreen(
     ) {
         when (state.stage) {
             CheckInScreenState.Stage.INTRO -> {
+                state.countdownDeadlineMs?.let { deadline ->
+                    HaaCountdown(deadline) { com.usesense.sdk.address.UnannouncedCheckIn.clock() }
+                    Spacer(Modifier.height(10.dp))
+                }
                 if (whose.isNotEmpty()) {
                     whose.forEach { HaaBody(it) }
                     Spacer(Modifier.height(10.dp))

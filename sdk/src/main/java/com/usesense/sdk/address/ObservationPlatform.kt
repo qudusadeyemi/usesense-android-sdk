@@ -435,6 +435,8 @@ internal class AndroidObservationPlatform(context: Context) : ObservationPlatfor
         fun toCell(c: CellInfo): ObsCell? {
             fun i(v: Int): Long? = v.takeIf { it != UNAVAILABLE && it >= 0 }?.toLong()
             return when (c) {
+                // Contract section 4: CDMA cells are never sent (RadioHash.cellMessage refuses the rat too).
+                is android.telephony.CellInfoCdma -> null
                 is CellInfoLte -> {
                     val id: CellIdentityLte = c.cellIdentity
                     ObsCell("lte", id.mccString, id.mncString, i(id.tac), i(id.ci), c.cellSignalStrength.dbm.takeIf { it != UNAVAILABLE }, c.isRegistered)
@@ -452,7 +454,7 @@ internal class AndroidObservationPlatform(context: Context) : ObservationPlatfor
                     val nci = id.nci.takeIf { it != Long.MAX_VALUE && it >= 0 }
                     ObsCell("nr", id.mccString, id.mncString, i(id.tac), nci, c.cellSignalStrength.dbm.takeIf { it != UNAVAILABLE }, c.isRegistered)
                 } else {
-                    // CDMA has no MCC, MNC and cell id of the contract's form; it is skipped.
+                    // TD-SCDMA and anything newer: not one of the contract's four rats, skipped.
                     null
                 }
             }

@@ -313,6 +313,12 @@ sealed class PendingAction {
         val subjectRegion: String? = null,
         /** `operator_name`: who asked for the check. */
         val operatorName: String? = null,
+        /** `checkInConfig.unannounced` (RE-24): the 20-minute countdown applies (SDK-35). */
+        val unannounced: Boolean = false,
+        /** `checkInConfig.expires_at`, UTC milliseconds; 0 when not given. */
+        val expiresAtMs: Long = 0L,
+        /** `window_id`: the window the check-in is for. */
+        val windowId: String? = null,
     ) : PendingAction()
 
     /**
@@ -367,6 +373,18 @@ sealed class PendingAction {
             Unsupported(kind = raw.optString("kind", ""), reason = e.message ?: "Unsupported action")
         }
 
+        /**
+         * `{kind: "capture", capture: "observation", step_id, window_id,
+         * fallback, observationConfig}` (haa-phase2-contract.md section 1).
+         * `fallback` is the Phase 1 check_in action the server serves itself
+         * when the route is or becomes check_in, so it is not read here.
+         */
+        private fun observation(raw: JSONObject): Observation = Observation(
+            stepId = raw.optStringOrNull("step_id") ?: raw.optStringOrNull("stepId"),
+            windowId = raw.optStringOrNull("window_id"),
+            config = ObservationActionConfig.decode(raw.optJSONObject("observationConfig")),
+        )
+
         private fun decodeKnown(raw: JSONObject): PendingAction {
             val kind = raw.optString("kind", "")
             return when (kind) {
@@ -406,6 +424,9 @@ sealed class PendingAction {
                             subjectArea = raw.optJSONObject("subject_address")?.optStringOrNull("area"),
                             subjectRegion = raw.optJSONObject("subject_address")?.optStringOrNull("region"),
                             operatorName = raw.optStringOrNull("operator_name"),
+                            unannounced = cfg?.optBoolean("unannounced", false) ?: false,
+                            expiresAtMs = CheckInCapture.isoMs(cfg?.optString("expires_at", "") ?: ""),
+                            windowId = raw.optStringOrNull("window_id"),
                         )
                     }
                     "door" -> {
@@ -426,13 +447,10 @@ sealed class PendingAction {
                         }
                         CaptureIdNumber(idTypes = types)
                     }
+                    // haa-phase2-contract.md section 1: the canonical shape of the observation action.
+                    "observation" -> observation(raw)
                     else -> Unsupported(kind = "capture:$capture", reason = "Unknown capture variant: $capture")
                 }
-                "observation" -> Observation(
-                    stepId = raw.optStringOrNull("step_id") ?: raw.optStringOrNull("stepId"),
-                    windowId = raw.optStringOrNull("window_id"),
-                    config = ObservationActionConfig.decode(raw.optJSONObject("observationConfig")),
-                )
                 "info" -> Info(InfoAction.decode(raw))
                 "redirect_to_consent" -> RedirectToConsent(consentUrl = raw.optString("consentUrl"))
                 "await_review" -> AwaitReview(

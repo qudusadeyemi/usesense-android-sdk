@@ -687,4 +687,47 @@ class FlowsActivityHaaTest {
         assertEquals(1, state.photos.size)
         assertEquals(emptyList<String>(), recorder.events.toList())
     }
+
+    // ── SDK-35: an unannounced check-in in a run ─────────────────────────────
+
+    @Test
+    fun `an unannounced check-in shows a 20-minute countdown from first showing and starts nothing after it (SDK-35)`() {
+        com.usesense.sdk.address.ObservationStore(app).clearAll()
+        val t0 = java.time.Instant.parse("2026-12-02T18:00:00Z").toEpochMilli()
+        var now = t0
+        com.usesense.sdk.address.UnannouncedCheckIn.clock = { now }
+        try {
+            currentView = view(
+                "step_u",
+                """{"kind":"capture","capture":"check_in","toolId":"residency_digital","window_id":"win_u",
+                   "checkInConfig":{"unannounced":true,"expires_at":"2026-12-02T18:10:00Z"}}""",
+            )
+            val activity = launch().get()
+            waitFor("the check-in surface") { activity.read<Any?>("checkInState") != null }
+            val state: com.usesense.sdk.ui.compose.screens.CheckInScreenState = activity.read("checkInState")
+            // Opened 10 minutes before the check-in expires: the countdown stops at the expiry.
+            assertEquals(t0 + 10 * 60_000L, state.countdownDeadlineMs)
+            waitFor("the countdown") { com.usesense.sdk.testing.ComposeSemantics.texts(activity.window.decorView).contains("You have 10:00 to check in.") }
+
+            now = t0 + 10 * 60_000L
+            startCheckInNow(activity)
+            assertEquals(com.usesense.sdk.address.UnannouncedCheckIn.EXPIRED_TEXT, state.notice)
+            assertFalse(state.busy)
+            assertTrue("no consent after the countdown", requests.none { it.second.endsWith("/address/consents") })
+
+            now = t0 + 9 * 60_000L
+            startCheckInNow(activity)
+            waitFor("the consent inside the countdown") { requests.any { it.second.endsWith("/address/consents") } }
+        } finally {
+            com.usesense.sdk.address.UnannouncedCheckIn.clock = { System.currentTimeMillis() }
+        }
+    }
+
+    @Test
+    fun `a check-in that is not unannounced has no countdown`() {
+        currentView = view("step_c", """{"kind":"capture","capture":"check_in","toolId":"residency_digital","checkInConfig":{"unannounced":false}}""")
+        val activity = launch().get()
+        waitFor("the check-in surface") { activity.read<Any?>("checkInState") != null }
+        assertNull(activity.read<com.usesense.sdk.ui.compose.screens.CheckInScreenState>("checkInState").countdownDeadlineMs)
+    }
 }

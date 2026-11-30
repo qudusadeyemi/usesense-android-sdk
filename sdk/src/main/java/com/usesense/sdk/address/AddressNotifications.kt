@@ -40,6 +40,9 @@ internal object AddressNotifications {
     const val EXTRA_ACTION = "usesense.address.action"
     const val EXTRA_NOTIFICATION = "usesense.address.notification_id"
     const val EXTRA_WINDOW = "usesense.address.window_id"
+    /** The prompt's template and expiry, so an opened NT-UNANNOUNCED starts its countdown (SDK-35). */
+    const val EXTRA_TEMPLATE = "usesense.address.template"
+    const val EXTRA_EXPIRES = "usesense.address.expires_at_ms"
     /** Inexact window for an alarm: the system may batch it inside this. */
     private const val WINDOW_MS = 10 * 60_000L
 
@@ -51,9 +54,10 @@ internal object AddressNotifications {
      * Messages the quiet hours do not hold (catalogue.ts quietHours):
      * the unannounced check-in is exempt, and a setup failure is exempt in
      * the hours after setup, which only the server can tell; it is only ever
-     * sent while that holds.
+     * sent while that holds. The device's own reminder at the start of the
+     * unannounced slot is exempt too: the person chose that time (RE-24).
      */
-    val QUIET_EXEMPT = setOf("NT-UNANNOUNCED", "NT-SETUP-FAIL")
+    val QUIET_EXEMPT = setOf("NT-UNANNOUNCED", "NT-SETUP-FAIL", UnannouncedCheckIn.REMINDER_TEMPLATE)
 
     /** True when this app may post: the permission declared (13+), granted, and notifications on. */
     fun canPost(context: Context): Boolean {
@@ -226,6 +230,8 @@ internal object AddressNotifications {
             .putExtra(EXTRA_ACTION, prompt.action)
             .putExtra(EXTRA_NOTIFICATION, prompt.id)
             .putExtra(EXTRA_WINDOW, prompt.windowId)
+            .putExtra(EXTRA_TEMPLATE, prompt.template)
+            .putExtra(EXTRA_EXPIRES, prompt.expiresAtMs)
         val tap = PendingIntent.getActivity(context, prompt.id.hashCode(), open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val builder = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.usesense_ic_notification)

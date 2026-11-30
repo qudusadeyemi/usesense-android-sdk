@@ -26,8 +26,19 @@ data class ObservationActionConfig(
     val headlineKey: String?,
     val bodyKey: String?,
     val stopKey: String?,
-    /** `unannounced_check_in.slot_hours`, or null when there is none. */
+    /**
+     * `unannounced_check_in.slot_hours` (RE-24), or null when the step has
+     * no unannounced check-in. Read from `observationConfig`, else from its
+     * `check_in` config.
+     */
     val unannouncedSlotHours: Int?,
+    /**
+     * Check-in slots in Place time, `[{start, end}]` "HH:MM", when the
+     * action carries them (`unannounced_check_in.check_in_slots`, or
+     * `check_in_slots` on the config or its `check_in`). The unannounced slot
+     * is picked inside them; empty when the server sent none before setup.
+     */
+    val checkInSlots: List<Pair<String, String>> = emptyList(),
 ) {
     /** True when the passive route can be set up at all from this step and app. */
     val passiveOffered: Boolean get() = backgroundReady && "passive" in routes
@@ -41,7 +52,9 @@ data class ObservationActionConfig(
             val bg = texts?.optJSONObject("background_location")
             val act = texts?.optJSONObject("physical_activity")
             val explain = o?.optJSONObject("explain")
-            val unannounced = o?.opt("unannounced_check_in") as? JSONObject
+            val checkIn = o?.optJSONObject("check_in")
+            val unannounced = (o?.opt("unannounced_check_in") as? JSONObject) ?: (checkIn?.opt("unannounced_check_in") as? JSONObject)
+            val slots = unannounced?.optJSONArray("check_in_slots") ?: o?.optJSONArray("check_in_slots") ?: checkIn?.optJSONArray("check_in_slots")
             fun JSONObject?.s(name: String): String? {
                 val obj = this ?: return null
                 if (!obj.has(name) || obj.isNull(name)) return null
@@ -58,7 +71,13 @@ data class ObservationActionConfig(
                 headlineKey = explain.s("headline_key"),
                 bodyKey = explain.s("body_key"),
                 stopKey = explain.s("stop_key"),
-                unannouncedSlotHours = unannounced?.optInt("slot_hours", 3),
+                unannouncedSlotHours = unannounced?.optInt("slot_hours", 3)?.takeIf { it in 1..24 } ?: unannounced?.let { 3 },
+                checkInSlots = (0 until (slots?.length() ?: 0)).mapNotNull { i ->
+                    val r = slots!!.optJSONObject(i) ?: return@mapNotNull null
+                    val start = r.s("start") ?: return@mapNotNull null
+                    val end = r.s("end") ?: return@mapNotNull null
+                    start to end
+                },
             )
         }
     }

@@ -63,7 +63,7 @@ internal object ObservationCapabilities {
 }
 
 /** The stages of setup (spec 8.6), in order. */
-internal enum class SetupStage { EXPLAIN, LOCATION, BACKGROUND, ACTIVITY, NOTIFICATIONS, SUBMIT, BATTERY, TEST, CHECK_IN_ROUTE, DONE }
+internal enum class SetupStage { EXPLAIN, LOCATION, BACKGROUND, ACTIVITY, NOTIFICATIONS, SLOT, SUBMIT, BATTERY, TEST, CHECK_IN_ROUTE, DONE }
 
 /**
  * What decides the next stage. [visited] holds the stages already shown,
@@ -83,6 +83,8 @@ internal data class SetupFacts(
     val route: String? = null,
     /** Battery settings would stop overnight collection (SDK-23). */
     val batteryRestricted: Boolean = false,
+    /** The step has an unannounced check-in (RE-24): the person picks its slot before the setup call. */
+    val unannouncedSlot: Boolean = false,
     val visited: Set<SetupStage> = emptySet(),
 )
 
@@ -116,7 +118,8 @@ internal object SetupFlow {
             SetupStage.LOCATION -> if (g.foregroundGranted && g.precise) afterLocation(g) else afterPermissions(g, passive = false)
             SetupStage.BACKGROUND -> afterPermissions(g, passive = passiveStillPossible(g))
             SetupStage.ACTIVITY -> afterActivity(g)
-            SetupStage.NOTIFICATIONS -> SetupStage.SUBMIT
+            SetupStage.NOTIFICATIONS -> beforeSubmit(g)
+            SetupStage.SLOT -> SetupStage.SUBMIT
             SetupStage.SUBMIT -> when {
                 g.route != ObservationWindow.ROUTE_PASSIVE -> SetupStage.CHECK_IN_ROUTE
                 g.batteryRestricted && SetupStage.BATTERY !in seen -> SetupStage.BATTERY
@@ -143,7 +146,15 @@ internal object SetupFlow {
     }
 
     private fun afterActivity(f: SetupFacts): SetupStage =
-        if (f.notificationsAskable && SetupStage.NOTIFICATIONS !in f.visited) SetupStage.NOTIFICATIONS else SetupStage.SUBMIT
+        if (f.notificationsAskable && SetupStage.NOTIFICATIONS !in f.visited) SetupStage.NOTIFICATIONS else beforeSubmit(f)
+
+    /**
+     * RE-24: the unannounced slot is picked before the setup call, which
+     * carries it (`unannounced_slot_start`). On either route: check-ins
+     * include the unannounced one.
+     */
+    private fun beforeSubmit(f: SetupFacts): SetupStage =
+        if (f.unannouncedSlot && SetupStage.SLOT !in f.visited) SetupStage.SLOT else SetupStage.SUBMIT
 
     /** SDK-23: a restriction that would stop collection overnight, worth the walkthrough. */
     fun batteryRestricted(power: JSONObject, walkthroughOffered: Boolean): Boolean {
@@ -179,6 +190,8 @@ internal object SetupRequest {
         permissions: JSONObject,
         power: JSONObject,
         setupTest: Boolean,
+        /** RE-24: the chosen slot's start, "HH:MM" Place time; omitted when the step has none. */
+        unannouncedSlotStart: String? = null,
     ): JSONObject = JSONObject().apply {
         windowId?.let { put("window_id", it) }
         put("consents", JSONArray(consents.map { it.toJson() }))
@@ -187,6 +200,7 @@ internal object SetupRequest {
         put("permissions", permissions)
         put("power", power)
         put("setup_test", if (setupTest) "scheduled" else "unavailable")
+        unannouncedSlotStart?.let { put("unannounced_slot_start", it) }
     }
 
     /**

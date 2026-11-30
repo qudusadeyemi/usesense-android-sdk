@@ -154,8 +154,23 @@ internal object AddressObservation {
         val scheduler = schedulerFactory(context)
         scheduler.cancelAll(windowId)
         runCatching { AddressNotifications.cancelWindow(context, addressStore(context), windowId) }
+        // On the check_in route the window goes on with check-ins, the unannounced one included (RE-24):
+        // its slot reminders are set again.
+        if (reason == "route_check_in") scheduleSlotReminders(context, windowId)
         if (uploadAfter && runCatching { queue(context).hasWork(windowId) }.getOrDefault(false)) scheduler.enqueueUpload(windowId, 0L)
         Log.i(TAG, "observation stopped ($reason)")
+    }
+
+    /**
+     * RE-24: the reminder at the start of the chosen unannounced slot on
+     * every remaining day, in the Place's zone. Ids carry the date, so a
+     * second call (a retuned zone) replaces each day's.
+     */
+    internal fun scheduleSlotReminders(context: Context, windowId: String) {
+        val w = store(context).window(windowId) ?: return
+        if (w.unannouncedSlotStart == null) return
+        val now = clock()
+        runCatching { AddressNotifications.schedule(context, addressStore(context), UnannouncedCheckIn.reminders(w, now), now) }
     }
 
     /**
@@ -557,7 +572,7 @@ internal object AddressObservation {
 
     /**
      * Applies every field of [env] (contract section 7): retune (cadence,
-     * geofence, collect_until, daily_period, radio, walkthrough), then stop
+     * geofence, collect_until, daily_period, daily_periods, time_zone, radio, walkthrough), then stop
      * or the check_in route (section 9), then prompts, then the integrity
      * nonce.
      */
@@ -568,6 +583,8 @@ internal object AddressObservation {
         env.retune?.let { r ->
             w = obs.update(windowId) { cur -> retuned(cur, r) } ?: w
             if (r.has("geofence")) obs.putLong(ObservationStore.GEOFENCE_AT, 0L, windowId)
+            // The slot's local start moved with the zone (or the window's end): the reminders follow.
+            if (r.optStringOrNull("time_zone") != null || r.has("collect_until")) scheduleSlotReminders(context, windowId)
             obs.putFlag(ObservationStore.PERIOD_REGISTERED, false, windowId)
             if (ObservationGate.pastCollection(w, now)) {
                 stop(context, windowId, "collect_until", uploadAfter = true)
@@ -601,7 +618,11 @@ internal object AddressObservation {
         if (r.has("cadence")) next = next.copy(cadence = Cadence.decode(r.optJSONObject("cadence"), next.cadence))
         if (r.has("geofence")) next = next.copy(geofence = ObservationGeofence.decode(r.optJSONObject("geofence")))
         r.optStringOrNull("collect_until")?.let(::parseIso)?.let { next = next.copy(collectUntilMs = it) }
+        // Contract section 7: a retune may move the Place's zone; the period and slots are read in it from now on.
+        r.optStringOrNull("time_zone")?.let { next = next.copy(timeZone = it) }
         if (r.has("daily_period")) next = next.copy(dailyPeriod = DailyPeriod.decode(r.optJSONObject("daily_period"), next.dailyPeriod?.timeZone))
+        // A shop's hours by weekday (contract section 3); an explicit null clears them.
+        if (r.has("daily_periods")) next = next.copy(dailyPeriods = DailyPeriods.decode(r.optJSONObject("daily_periods")))
         r.optJSONObject("radio")?.let { radio ->
             next = next.copy(
                 radioWifi = if (radio.has("wifi")) radio.optBoolean("wifi") else next.radioWifi,

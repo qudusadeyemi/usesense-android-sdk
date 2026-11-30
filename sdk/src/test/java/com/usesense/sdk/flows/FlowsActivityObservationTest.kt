@@ -43,7 +43,7 @@ class FlowsActivityObservationTest {
 
     private val observationView = """
         {"flowRun":{"id":"fr_1","state":"in_progress","outcome":null,"cursorStepId":"step_o","environment":"sandbox",
-          "pendingAction":{"kind":"observation","step_id":"step_o","window_id":"c0000000-0000-4000-8000-000000000001",
+          "pendingAction":{"kind":"capture","capture":"observation","step_id":"step_o","window_id":"c0000000-0000-4000-8000-000000000001",
             "observationConfig":{"profile":"home","routes":["passive","check_in"],"background_ready":true,
               "consent_texts":{"background_location":{"text_version":"bg.v1","screen_id":"s1"}},
               "explain":{"headline_key":"h","body_key":"b","stop_key":"s"},"unannounced_check_in":false,"check_in":{}}}},

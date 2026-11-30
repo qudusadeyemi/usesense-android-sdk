@@ -2109,6 +2109,7 @@ internal class FlowsActivity : ComponentActivity() {
         val state = CheckInScreenState()
         checkInState = state
         checkInKey = key
+        state.countdownDeadlineMs = unannouncedDeadline(action)
         val toolId = action.toolId
         val whose = CheckInCapture.whoseLines(action.subjectArea, action.subjectRegion, action.operatorName)
         val v = ComposeView(this).apply {
@@ -2152,10 +2153,29 @@ internal class FlowsActivity : ComponentActivity() {
         )
     }
 
+    /**
+     * SDK-35: an unannounced check-in's countdown runs 20 minutes from the
+     * first time this phone showed it (kept, so reopening does not restart
+     * it), never past its `expires_at`. Null for any other check-in.
+     */
+    private fun unannouncedDeadline(action: PendingAction.CaptureCheckIn): Long? {
+        if (!action.unannounced) return null
+        val u = com.usesense.sdk.address.UnannouncedCheckIn
+        val opened = u.openedAt(com.usesense.sdk.address.ObservationStore(applicationContext), action.windowId ?: client.runId, action.expiresAtMs, u.clock())
+        return u.deadline(opened, action.expiresAtMs)
+    }
+
     /** After our screen: the consent, then the system location prompt if one is needed. */
     private fun startCheckIn(toolId: String?) {
         val state = checkInState ?: return
         if (state.busy) return
+        // SDK-35: an unannounced check-in starts only inside its countdown.
+        state.countdownDeadlineMs?.let { deadline ->
+            if (!com.usesense.sdk.address.UnannouncedCheckIn.inside(deadline, com.usesense.sdk.address.UnannouncedCheckIn.clock())) {
+                state.notice = com.usesense.sdk.address.UnannouncedCheckIn.EXPIRED_TEXT
+                return
+            }
+        }
         state.busy = true
         state.notice = null
         checkInToolId = toolId

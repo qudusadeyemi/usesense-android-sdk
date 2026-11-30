@@ -305,3 +305,24 @@ internal fun HaaStatus(text: String, good: Boolean = false) {
         Text(text, style = USType.body.copy(fontSize = 13.5.sp), color = colors.mutedForeground)
     }
 }
+
+/**
+ * SDK-35: the unannounced check-in's 20-minute countdown, updated every
+ * second until it runs out. Not a live region: a screen reader reads it when
+ * the person moves to it, not every second.
+ */
+@Composable
+internal fun HaaCountdown(deadlineMs: Long, now: () -> Long) {
+    var t by remember(deadlineMs) { mutableStateOf(now()) }
+    LaunchedEffect(deadlineMs) {
+        while (t < deadlineMs) {
+            kotlinx.coroutines.delay(1_000)
+            t = now()
+        }
+    }
+    Text(
+        com.usesense.sdk.address.UnannouncedCheckIn.text(deadlineMs, t),
+        style = USType.body.copy(fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
+        color = UseSenseTheme.colors.foreground,
+    )
+}

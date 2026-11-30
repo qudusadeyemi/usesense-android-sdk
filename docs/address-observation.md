@@ -146,3 +146,22 @@ design: no wake lock beyond a burst (WorkManager holds one only while a job runs
 window only the geofence is held; Wi-Fi scans are asked for at most every 30 minutes; batches are uploaded together
 about hourly with a network constraint (arrivals and the setup test go at once). The server can retune the cadence
 per device model.
+
+The battery walkthrough (setup, and again on the progress screen while the check needs a fix) shows each step's
+`text` exactly as the server wrote it, in the walkthrough's `locale`; a local general line is used only for a step
+without `text`. A `retune` may replace the walkthrough.
+
+## 8. Place time and the unannounced check-in
+
+All local times the module uses (the nightly period, a shop's opening hours by weekday from `daily_periods`, check-in slots, the unannounced slot and its
+reminders) are in the Place's time zone, the `time_zone` the server sends at setup or in a `retune`, not the
+phone's. Only when the server sends none does the phone's zone stand in.
+
+When the step includes an unannounced check-in (RE-24), setup asks the person, before the setup call, for a 3-hour
+slot when they are usually at the address: the starts offered fit inside the check-in slots the server sent (on the
+hour), else 06:00, 09:00, 12:00, 15:00 and 18:00, with 18:00 (the server's default) preselected. The chosen start is
+sent as `unannounced_slot_start`. The module then sets a reminder at the start of that slot on every remaining day
+(inexact alarms only, never an exact alarm), so the day of the check-in is not revealed. When the person opens the
+unannounced check-in, in a run or from its notification, a 20-minute countdown starts; reopening it does not start
+the 20 minutes again, the countdown never runs past the check-in's own expiry, and a check-in can be started only
+while it runs.

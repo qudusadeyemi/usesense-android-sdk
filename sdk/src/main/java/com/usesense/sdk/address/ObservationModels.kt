@@ -66,10 +66,9 @@ internal data class ObservationGeofence(val lat: Double, val lng: Double, val ra
 
 /**
  * `daily_period` `{start: "HH:MM", end: "HH:MM"}` in the Place's time (the
- * engine's TimeRange; it may cross midnight). The setup answer carries no
- * zone in the contract, so [timeZone] is the one the server sent anywhere
- * (`daily_period.time_zone`, `timezone` or `time_zone` on the answer), else
- * the phone's.
+ * engine's TimeRange; it may cross midnight). The zone it is read in is the
+ * window's `time_zone` (contract section 3, [ObservationWindow.timeZone]);
+ * [timeZone] is kept only for a window stored before that field existed.
  */
 internal data class DailyPeriod(val startMin: Int, val endMin: Int, val timeZone: String?) {
     fun toJson(): JSONObject = JSONObject()
@@ -91,28 +90,99 @@ internal data class DailyPeriod(val startMin: Int, val endMin: Int, val timeZone
     }
 }
 
-/** `walkthrough` (contract section 8): the battery settings to change, from the server. */
-internal data class Walkthrough(val id: String, val manufacturer: String?, val osFamily: String?, val steps: List<Step>) {
-    data class Step(val textKey: String, val intent: StepIntent?)
+/**
+ * `walkthrough` (contract section 8): the battery settings to change, from
+ * the server. Each step's [Step.text] is the server's wording in [locale],
+ * shown as is; [Step.textKey] is for analytics and never shown.
+ */
+internal data class Walkthrough(val id: String, val manufacturer: String?, val osFamily: String?, val steps: List<Step>, val locale: String? = null) {
+    data class Step(val textKey: String, val intent: StepIntent?, val text: String? = null)
 
     data class StepIntent(val action: String, val pkg: String?, val cls: String?, val data: String?)
 
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id).put("manufacturer", manufacturer ?: JSONObject.NULL).put("os_family", osFamily ?: JSONObject.NULL)
+        .put("locale", locale ?: JSONObject.NULL)
+        .put("steps", JSONArray(steps.map { s ->
+            JSONObject().put("text_key", s.textKey).put("text", s.text ?: JSONObject.NULL).put("intent", s.intent?.let { i ->
+                JSONObject().put("action", i.action).put("package", i.pkg ?: JSONObject.NULL).put("class", i.cls ?: JSONObject.NULL).put("data", i.data ?: JSONObject.NULL)
+            } ?: JSONObject.NULL)
+        }))
+
     companion object {
+        /** A step needs words: the server's `text`, or a `text_key` the local generic line covers. */
         fun decode(o: JSONObject?): Walkthrough? {
             if (o == null) return null
             val arr = o.optJSONArray("steps") ?: return null
             val steps = (0 until arr.length()).mapNotNull { i ->
                 val s = arr.optJSONObject(i) ?: return@mapNotNull null
-                val key = s.optStringOrNull("text_key") ?: return@mapNotNull null
+                val key = s.optStringOrNull("text_key")
+                val text = s.optStringOrNull("text")?.takeIf { it.isNotBlank() }
+                if (key == null && text == null) return@mapNotNull null
                 val io = s.optJSONObject("intent")
                 val intent = io?.optStringOrNull("action")?.let { StepIntent(it, io.optStringOrNull("package"), io.optStringOrNull("class"), io.optStringOrNull("data")) }
-                Walkthrough.Step(key, intent)
+                Walkthrough.Step(key ?: "", intent, text)
             }
             if (steps.isEmpty()) return null
-            return Walkthrough(o.optString("id", ""), o.optStringOrNull("manufacturer"), o.optStringOrNull("os_family"), steps)
+            return Walkthrough(o.optString("id", ""), o.optStringOrNull("manufacturer"), o.optStringOrNull("os_family"), steps, o.optStringOrNull("locale"))
         }
     }
 }
+
+/**
+ * `check_in_slots` (contract section 3): the check-in slots in Place time,
+ * `[{start: "HH:MM", end: "HH:MM"}]`; a slot may cross midnight.
+ */
+internal data class TimeRange(val startMin: Int, val endMin: Int) {
+    /** Minutes from start to end, across midnight; a range whose ends meet is a whole day. */
+    val lengthMin: Int get() = ((endMin - startMin + 1440) % 1440).let { if (it == 0) 1440 else it }
+
+    fun toJson(): JSONObject = JSONObject().put("start", DailyPeriod.hhmm(startMin)).put("end", DailyPeriod.hhmm(endMin))
+
+    companion object {
+        fun decode(o: JSONObject?): TimeRange? {
+            val s = DailyPeriod.minutes(o?.optStringOrNull("start")) ?: return null
+            val e = DailyPeriod.minutes(o?.optStringOrNull("end")) ?: return null
+            return TimeRange(s, e)
+        }
+
+        fun decodeList(arr: JSONArray?): List<TimeRange> =
+            (0 until (arr?.length() ?: 0)).mapNotNull { decode(arr!!.optJSONObject(it)) }
+
+        fun toJsonArray(list: List<TimeRange>): JSONArray = JSONArray(list.map { it.toJson() })
+    }
+}
+
+/**
+ * `daily_periods` (contract section 3, shop only): per weekday `mon` to
+ * `sun`, a list of `{start, end}` in Place time; an empty list is a closed
+ * day, and an end at or before its start runs past midnight. A weekday the
+ * server left out is absent from [days], and that day falls back to
+ * `daily_period` (never "closed" by omission).
+ */
+internal data class DailyPeriods(val days: Map<java.time.DayOfWeek, List<TimeRange>>) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        for ((d, ranges) in days) put(KEYS[d.value - 1], TimeRange.toJsonArray(ranges))
+    }
+
+    companion object {
+        val KEYS = listOf("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+        /** Null for null or for an object with no weekday key in it. */
+        fun decode(o: JSONObject?): DailyPeriods? {
+            if (o == null) return null
+            val days = LinkedHashMap<java.time.DayOfWeek, List<TimeRange>>()
+            KEYS.forEachIndexed { i, k ->
+                val arr = o.optJSONArray(k) ?: return@forEachIndexed
+                days[java.time.DayOfWeek.of(i + 1)] = TimeRange.decodeList(arr)
+            }
+            return if (days.isEmpty()) null else DailyPeriods(days)
+        }
+    }
+}
+
+/** An IANA zone name the phone knows, else null (an unknown name is treated as absent). */
+internal fun zoneOrNull(name: String?): ZoneId? = name?.let { runCatching { ZoneId.of(it) }.getOrNull() }
 
 /** `upload` limits (contract sections 3 and 4). */
 internal data class UploadLimits(val maxReadings: Int = 200, val maxCompressedBytes: Int = 65_536, val minIntervalSeconds: Int = 10) {
@@ -163,8 +233,29 @@ internal data class ObservationWindow(
     val integrityNonce: String? = null,
     val integrityNonceExpiresAtMs: Long = 0L,
     val profile: String? = null,
+    /**
+     * The Place's IANA zone (contract section 3 `time_zone`, or a retune's):
+     * the daily period and the check-in slots are read in it. Null only for
+     * an answer without one, when the phone's zone is the fallback.
+     */
+    val timeZone: String? = null,
+    /** `check_in_slots` in Place time; empty when the server sent none (a shop). */
+    val checkInSlots: List<TimeRange> = emptyList(),
+    /** The 3-hour unannounced slot the person picked at setup (RE-24), "HH:MM" Place time. */
+    val unannouncedSlotStart: String? = null,
+    /** `unannounced_check_in.slot_hours` (3). */
+    val unannouncedSlotHours: Int = UnannouncedCheckIn.DEFAULT_SLOT_HOURS,
+    /** `daily_periods`: a shop's opening hours per weekday; null for a home (contract section 3). */
+    val dailyPeriods: DailyPeriods? = null,
 ) {
     val isPassive: Boolean get() = route == ROUTE_PASSIVE
+
+    /**
+     * The zone the window's local times are in: [timeZone], else the zone a
+     * window stored before that field kept on its period, else the phone's.
+     */
+    fun placeZone(phoneZone: ZoneId = ZoneId.systemDefault()): ZoneId =
+        zoneOrNull(timeZone) ?: zoneOrNull(dailyPeriod?.timeZone) ?: phoneZone
 
     fun toJson(): JSONObject = JSONObject()
         .put("window_id", windowId).put("api", apiBaseUrl).put("route", route).put("state", state ?: JSONObject.NULL)
@@ -175,22 +266,19 @@ internal data class ObservationWindow(
         .put("pepper", pepper ?: JSONObject.NULL).put("pepper_version", pepperVersion)
         .put("radio_wifi", radioWifi).put("radio_cell", radioCell).put("activity_consent", activityConsent)
         .put("upload", upload.toJson())
-        .put("walkthrough", walkthrough?.let { raw -> walkthroughJson(raw) } ?: JSONObject.NULL)
+        .put("walkthrough", walkthrough?.toJson() ?: JSONObject.NULL)
         .put("collecting", collecting).put("health", health ?: JSONObject.NULL).put("stop_reason", stopReason ?: JSONObject.NULL)
         .put("integrity_nonce", integrityNonce ?: JSONObject.NULL).put("integrity_nonce_expires_at_ms", integrityNonceExpiresAtMs)
         .put("profile", profile ?: JSONObject.NULL)
+        .put("time_zone", timeZone ?: JSONObject.NULL)
+        .put("check_in_slots", TimeRange.toJsonArray(checkInSlots))
+        .put("unannounced_slot_start", unannouncedSlotStart ?: JSONObject.NULL)
+        .put("unannounced_slot_hours", unannouncedSlotHours)
+        .put("daily_periods", dailyPeriods?.toJson() ?: JSONObject.NULL)
 
     companion object {
         const val ROUTE_PASSIVE = "passive"
         const val ROUTE_CHECK_IN = "check_in"
-
-        private fun walkthroughJson(w: Walkthrough): JSONObject = JSONObject()
-            .put("id", w.id).put("manufacturer", w.manufacturer ?: JSONObject.NULL).put("os_family", w.osFamily ?: JSONObject.NULL)
-            .put("steps", JSONArray(w.steps.map { s ->
-                JSONObject().put("text_key", s.textKey).put("intent", s.intent?.let { i ->
-                    JSONObject().put("action", i.action).put("package", i.pkg ?: JSONObject.NULL).put("class", i.cls ?: JSONObject.NULL).put("data", i.data ?: JSONObject.NULL)
-                } ?: JSONObject.NULL)
-            }))
 
         fun fromJson(o: JSONObject): ObservationWindow? {
             val id = o.optStringOrNull("window_id") ?: return null
@@ -218,6 +306,11 @@ internal data class ObservationWindow(
                 integrityNonce = o.optStringOrNull("integrity_nonce"),
                 integrityNonceExpiresAtMs = o.optLong("integrity_nonce_expires_at_ms", 0L),
                 profile = o.optStringOrNull("profile"),
+                timeZone = o.optStringOrNull("time_zone"),
+                checkInSlots = TimeRange.decodeList(o.optJSONArray("check_in_slots")),
+                unannouncedSlotStart = o.optStringOrNull("unannounced_slot_start"),
+                unannouncedSlotHours = o.optInt("unannounced_slot_hours", UnannouncedCheckIn.DEFAULT_SLOT_HOURS),
+                dailyPeriods = DailyPeriods.decode(o.optJSONObject("daily_periods")),
             )
         }
 
@@ -226,9 +319,17 @@ internal data class ObservationWindow(
          * the person granted `address.physical_activity` during setup. Null
          * when the answer has no window or no token.
          */
-        fun fromSetup(body: JSONObject, apiBaseUrl: String, activityConsent: Boolean, profile: String?): ObservationWindow? {
+        fun fromSetup(
+            body: JSONObject,
+            apiBaseUrl: String,
+            activityConsent: Boolean,
+            profile: String?,
+            unannouncedSlotStart: String? = null,
+            unannouncedSlotHours: Int = UnannouncedCheckIn.DEFAULT_SLOT_HOURS,
+        ): ObservationWindow? {
             val id = body.optStringOrNull("window_id") ?: return null
-            val zone = body.optStringOrNull("timezone") ?: body.optStringOrNull("time_zone")
+            // Contract section 3: `time_zone`, the Place's IANA zone. `timezone` is an older spelling.
+            val zone = body.optStringOrNull("time_zone") ?: body.optStringOrNull("timezone")
             val radio = body.optJSONObject("radio")
             return ObservationWindow(
                 windowId = id,
@@ -250,6 +351,11 @@ internal data class ObservationWindow(
                 walkthrough = Walkthrough.decode(body.optJSONObject("walkthrough")),
                 collecting = body.optString("route") == ROUTE_PASSIVE,
                 profile = profile,
+                timeZone = zone,
+                checkInSlots = TimeRange.decodeList(body.optJSONArray("check_in_slots")),
+                unannouncedSlotStart = unannouncedSlotStart,
+                unannouncedSlotHours = unannouncedSlotHours,
+                dailyPeriods = DailyPeriods.decode(body.optJSONObject("daily_periods")),
             )
         }
     }
@@ -289,8 +395,10 @@ internal object ObservationGate {
      * the config, at some cost in battery.
      */
     fun inPeriod(w: ObservationWindow, nowMs: Long, phoneZone: ZoneId = ZoneId.systemDefault()): Boolean {
+        w.dailyPeriods?.let { return inDailyPeriods(w, it, nowMs, w.placeZone(phoneZone)) }
         val p = w.dailyPeriod ?: return true
-        val zone = p.timeZone?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: phoneZone
+        // The Place's zone (contract section 3), never the phone's while the server sent one.
+        val zone = w.placeZone(phoneZone)
         val local = ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMs), zone)
         val minute = local.hour * 60 + local.minute
         val margin = w.cadence.periodMarginMinutes.coerceIn(0, 12 * 60)
@@ -299,6 +407,30 @@ internal object ObservationGate {
         if (length >= 1440) return true
         val offset = ((minute - start) % 1440 + 1440) % 1440
         return offset < length
+    }
+
+    /**
+     * A shop's opening hours by weekday (contract section 3, `daily_periods`):
+     * inside when [nowMs] falls in any day's period widened by the margin,
+     * counting yesterday's period that runs past midnight and tomorrow's
+     * whose margin starts before midnight. A closed day has no period. A
+     * weekday the server left out uses `daily_period` (or always inside
+     * without one), so an omission never stops collection.
+     */
+    private fun inDailyPeriods(w: ObservationWindow, periods: DailyPeriods, nowMs: Long, zone: ZoneId): Boolean {
+        val margin = w.cadence.periodMarginMinutes.coerceIn(0, 12 * 60) * 60_000L
+        val today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+        for (offset in -1L..1L) {
+            val date = today.plusDays(offset)
+            val ranges = periods.days[date.dayOfWeek]
+                ?: (w.dailyPeriod?.let { listOf(TimeRange(it.startMin, it.endMin)) } ?: return true)
+            for (r in ranges) {
+                val start = ZonedDateTime.of(date, java.time.LocalTime.of(r.startMin / 60, r.startMin % 60), zone).toInstant().toEpochMilli()
+                val end = start + r.lengthMin * 60_000L
+                if (nowMs >= start - margin && nowMs < end + margin) return true
+            }
+        }
+        return false
     }
 
     /** Periodic bursts: collection on and inside the period. */

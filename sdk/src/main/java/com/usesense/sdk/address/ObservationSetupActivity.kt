@@ -31,6 +31,7 @@ import com.usesense.sdk.flows.HaaRefusal
 import com.usesense.sdk.flows.ObservationActionConfig
 import com.usesense.sdk.ui.compose.UseSenseTheme
 import com.usesense.sdk.ui.compose.screens.HaaBody
+import com.usesense.sdk.ui.compose.screens.HaaChoice
 import com.usesense.sdk.ui.compose.screens.HaaLink
 import com.usesense.sdk.ui.compose.screens.HaaScreen
 import com.usesense.sdk.ui.compose.screens.HaaStatus
@@ -62,6 +63,8 @@ internal class ObservationSetupActivity : ComponentActivity() {
         var busy by mutableStateOf(false)
         var notice by mutableStateOf<String?>(null)
         var error by mutableStateOf<String?>(null)
+        /** The unannounced slot's start the person has selected, minutes of the day (RE-24). */
+        var slot by mutableStateOf<Int?>(null)
     }
 
     private val ui = UiState()
@@ -74,6 +77,8 @@ internal class ObservationSetupActivity : ComponentActivity() {
     private var walkthrough: Walkthrough? = null
     private var windowId: String? = null
     private var restricted = false
+    /** The unannounced slot's start once the person confirmed it, "HH:MM" Place time. */
+    private var slotStart: String? = null
 
     private val obs by lazy { ObservationStore(this) }
 
@@ -129,6 +134,8 @@ internal class ObservationSetupActivity : ComponentActivity() {
         outState.putString("route", route)
         outState.putString("window", windowId)
         outState.putBoolean("restricted", restricted)
+        outState.putString("slot_start", slotStart)
+        ui.slot?.let { outState.putInt("slot", it) }
         outState.putStringArrayList("consents", ArrayList(consents.map { it.toJson().toString() }))
     }
 
@@ -140,6 +147,8 @@ internal class ObservationSetupActivity : ComponentActivity() {
         route = b.getString("route")
         windowId = b.getString("window") ?: windowId
         restricted = b.getBoolean("restricted")
+        slotStart = b.getString("slot_start")
+        if (b.containsKey("slot")) ui.slot = b.getInt("slot")
         b.getStringArrayList("consents")?.forEach { raw ->
             runCatching {
                 val o = JSONObject(raw)
@@ -171,6 +180,7 @@ internal class ObservationSetupActivity : ComponentActivity() {
             notificationsAskable = AddressNotifications.canAsk(this),
             route = route,
             batteryRestricted = restricted,
+            unannouncedSlot = pending.config.unannouncedSlotHours != null,
             visited = visited,
         )
     }
@@ -263,7 +273,7 @@ internal class ObservationSetupActivity : ComponentActivity() {
         lifecycleScope.launch {
             val factsNow = withContext(Dispatchers.IO) { platform.facts(AddressObservation.askedPermissions(applicationContext), AddressObservation.permanentlyDenied(applicationContext)) }
             val caps = ObservationCapabilities.detect(this@ObservationSetupActivity)
-            val body = SetupRequest.build(windowId, consents, SetupRequest.device(this@ObservationSetupActivity), caps, factsNow.permissions, factsNow.power, test)
+            val body = SetupRequest.build(windowId, consents, SetupRequest.device(this@ObservationSetupActivity), caps, factsNow.permissions, factsNow.power, test, slotStart)
             val answer = try {
                 withContext(Dispatchers.IO) { pending.client.observationSetup(body, AddressObservation.appId(applicationContext)) }
             } catch (e: FlowError) {
@@ -297,7 +307,11 @@ internal class ObservationSetupActivity : ComponentActivity() {
      */
     private fun applyAnswer(answer: JSONObject, setupTestPlanned: Boolean): ObservationWindow? {
         val api = pending.apiBaseUrl
-        val window = ObservationWindow.fromSetup(answer, api, activityConsented && granted(activityPermission()), pending.config.profile) ?: return null
+        val window = ObservationWindow.fromSetup(
+            answer, api, activityConsented && granted(activityPermission()), pending.config.profile,
+            unannouncedSlotStart = slotStart,
+            unannouncedSlotHours = pending.config.unannouncedSlotHours ?: UnannouncedCheckIn.DEFAULT_SLOT_HOURS,
+        ) ?: return null
         val token = answer.optStringOrNull("observation_token") ?: return null
         val addressStore = AddressStore(this)
         val held = AddressToken(token, window.windowId, null, answer.optStringOrNull("token_expires_at")?.let(::parseIso) ?: 0L, api, AddressToken.OBSERVATION)
@@ -306,10 +320,32 @@ internal class ObservationSetupActivity : ComponentActivity() {
         val now = System.currentTimeMillis()
         runCatching { AddressNotifications.schedule(applicationContext, addressStore, LocalPrompt.decodeList(answer, now, window.windowId), now) }
         AddressObservation.begin(applicationContext, window, setupTest = setupTestPlanned && window.isPassive)
+        // RE-24: a reminder at the start of the chosen slot on every remaining day, on either route.
+        runCatching {
+            val t = AddressObservation.clock()
+            AddressNotifications.schedule(applicationContext, addressStore, UnannouncedCheckIn.reminders(window, t), t)
+        }
         AddressDeviceKey.registerAsync(addressStore, AddressDeviceKey.windowScope(window.windowId), { body ->
             AddressClient(api).registerAndroidDeviceKey(held, body)
         })
         return window
+    }
+
+    /** The slot starts offered (RE-24): inside the check-in slots the action sent, else the fixed list. */
+    private fun slotOptions(): List<Int> {
+        val hours = pending.config.unannouncedSlotHours ?: UnannouncedCheckIn.DEFAULT_SLOT_HOURS
+        val slots = pending.config.checkInSlots.mapNotNull { (s, e) ->
+            val a = DailyPeriod.minutes(s) ?: return@mapNotNull null
+            val b = DailyPeriod.minutes(e) ?: return@mapNotNull null
+            TimeRange(a, b)
+        }
+        return UnannouncedCheckIn.slotStarts(slots, hours)
+    }
+
+    private fun confirmSlot() {
+        val picked = ui.slot ?: UnannouncedCheckIn.preselected(slotOptions()) ?: return
+        slotStart = DailyPeriod.hhmm(picked)
+        advance()
     }
 
     private fun activityPermission() = if (Build.VERSION.SDK_INT >= 29) PermissionStates.ACTIVITY else PermissionStates.ACTIVITY_GMS
@@ -401,6 +437,28 @@ internal class ObservationSetupActivity : ComponentActivity() {
             ) {
                 HaaBody("We will tell you if something needs doing, for example if your check stops working or a check-in is due.")
             }
+            SetupStage.SLOT -> {
+                val hours = pending.config.unannouncedSlotHours ?: UnannouncedCheckIn.DEFAULT_SLOT_HOURS
+                val options = slotOptions()
+                val selected = ui.slot ?: UnannouncedCheckIn.preselected(options)
+                HaaScreen(
+                    screenKey = ui.stage,
+                    title = "Choose a time you are usually ${if (home) "at home" else "at your shop"}",
+                    primaryText = "Continue",
+                    onPrimary = { confirmSlot() },
+                ) {
+                    HaaBody(
+                        "Once during your check, we will ask you to check in ${if (home) "at home" else "at your shop"} without warning, " +
+                            "at some point inside the $hours hours you choose here. You will have 20 minutes once you open the request.",
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    HaaBody("Times are local time at the address.")
+                    Spacer(Modifier.height(10.dp))
+                    options.forEach { start ->
+                        HaaChoice(UnannouncedCheckIn.label(start, hours), selected = start == selected, onSelect = { ui.slot = start })
+                    }
+                }
+            }
             SetupStage.SUBMIT -> HaaScreen(screenKey = ui.stage, title = "Setting up your address check", primaryText = null, onPrimary = {}) {
                 HaaStatus("Setting up")
             }
@@ -416,7 +474,7 @@ internal class ObservationSetupActivity : ComponentActivity() {
                 Spacer(Modifier.height(10.dp))
                 val steps = walkthrough?.steps.orEmpty().ifEmpty { listOf(Walkthrough.Step("walkthrough.app_settings", null)) }
                 steps.forEachIndexed { i, step ->
-                    HaaBody("${i + 1}. ${ObservationCopy.walkthroughText(step.textKey)}")
+                    HaaBody("${i + 1}. ${ObservationCopy.stepText(step)}")
                     HaaLink("Open setting") { launchStep(step) }
                     Spacer(Modifier.height(6.dp))
                 }
@@ -500,6 +558,13 @@ internal object ObservationCopy {
         if (home) "We'll ask you to check in at home on three days instead." else "We'll ask you to check in at your shop on three days instead.",
         "Each check-in takes about ten seconds: we read your location once, then take a selfie to confirm it is you. We'll remind you when a check-in is due.",
     )
+
+    /**
+     * A walkthrough step's words (contract section 8): the server's `text`,
+     * in the walkthrough's locale, as is; only without it the local line for
+     * its key. The key itself is never shown.
+     */
+    fun stepText(step: Walkthrough.Step): String = step.text?.takeIf { it.isNotBlank() } ?: walkthroughText(step.textKey)
 
     /** The server's walkthrough keys, worded; an unknown key gets a general line. */
     fun walkthroughText(key: String): String = when {

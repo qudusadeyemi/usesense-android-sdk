@@ -47,7 +47,7 @@ class ObservationSetupActivityTest {
     private fun setupAnswer() = JSONObject("""
         {"window_id":"c0000000-0000-4000-8000-000000000001","observation_token":"obs_new","token_expires_at":"2027-01-01T00:00:00Z",
          "route":"$route","state":"waiting_for_setup","collect_from":"2026-01-01T00:00:00Z","collect_until":"2030-01-01T00:00:00Z",
-         "ends_at":"2030-01-01T00:00:00Z","daily_period":{"start":"21:00","end":"06:00"},"timezone":"Africa/Lagos","check_in_slots":null,
+         "ends_at":"2030-01-01T00:00:00Z","daily_period":{"start":"21:00","end":"06:00"},"time_zone":"Africa/Lagos","check_in_slots":null,
          "geofence":{"centre":{"lat":6.6,"lng":3.3},"radius_m":150,"outer_radius_m":500},
          "cadence":{"moving_seconds":300,"still_seconds":900,"heartbeat_seconds":21600,"wifi_scan_min_seconds":1800,"period_margin_minutes":60},
          "pepper":"sense-pepper-v1","pepper_version":1,"radio":{"wifi":true,"cell":true},"notifications":[],"walkthrough":null,
@@ -100,11 +100,11 @@ class ObservationSetupActivityTest {
         AddressObservation.clock = { System.currentTimeMillis() }
     }
 
-    private fun launch(): ActivityController<ObservationSetupActivity> {
+    private fun launch(unannounced: String = "false"): ActivityController<ObservationSetupActivity> {
         val config = ObservationActionConfig.decode(JSONObject("""
             {"profile":"home","routes":["passive","check_in"],"background_ready":true,
              "consent_texts":{"background_location":{"text_version":"bg.v3","screen_id":"obs.s1"},"physical_activity":{"text_version":"act.v1","screen_id":"obs.s4"}},
-             "explain":{"headline_key":"h","body_key":"b","stop_key":"s"},"unannounced_check_in":false}
+             "explain":{"headline_key":"h","body_key":"b","stop_key":"s"},"unannounced_check_in":$unannounced}
         """.trimIndent()))
         val base = server.url("/").toString().trimEnd('/')
         ObservationSetupActivity.current = ObservationSetupActivity.Pending(FlowsClient("fr_1", "tok", base), base, null, config)
@@ -240,4 +240,48 @@ class ObservationSetupActivityTest {
         assertEquals(0, JSONObject(requests.single { it.first.endsWith("/observation/setup") }.second).getJSONArray("consents").length())
         assertFalse(ObservationStore(app).window("c0000000-0000-4000-8000-000000000001")!!.collecting)
     }
+
+    @Test
+    @Config(sdk = [34])
+    fun `an unannounced check-in's slot is picked before the setup call, sent, and reminded at its start each remaining day (RE-24)`() {
+        route = "check_in"
+        val a = launch("""{"slot_hours":3,"check_in_slots":[{"start":"18:00","end":"23:00"},{"start":"05:00","end":"08:00"}]}""").get()
+        a.call("advance")
+        assertEquals(SetupStage.NOTIFICATIONS, a.stage())
+        a.call("advance")
+        assertEquals("the slot comes before the setup call", SetupStage.SLOT, a.stage())
+        assertTrue("nothing sent yet", requests.none { it.first.endsWith("/observation/setup") })
+        assertEquals(listOf(5 * 60, 18 * 60, 19 * 60, 20 * 60), a.callResult<List<Int>>("slotOptions"))
+        val ui = ObservationSetupActivity::class.java.getDeclaredField("ui").apply { isAccessible = true }.get(a)
+        ui.javaClass.getDeclaredMethod("setSlot", Int::class.javaObjectType).apply { isAccessible = true }.invoke(ui, 19 * 60)
+        a.call("confirmSlot")
+        waitFor("the setup call") { a.stage() == SetupStage.CHECK_IN_ROUTE }
+        val body = JSONObject(requests.single { it.first.endsWith("/observation/setup") }.second)
+        assertEquals("19:00", body.getString("unannounced_slot_start"))
+        val w = ObservationStore(app).window("c0000000-0000-4000-8000-000000000001")!!
+        assertEquals("19:00", w.unannouncedSlotStart)
+        assertEquals("Africa/Lagos", w.timeZone)
+        // Set up at 23:00 on 2 December, Lagos: the first reminder is 19:00 on the 3rd, Place time; inexact alarms only.
+        val reminders = AddressStore(app).scheduled().filter { it.template == UnannouncedCheckIn.REMINDER_TEMPLATE }.sortedBy { it.dueAtMs }
+        assertEquals(java.time.ZonedDateTime.of(2026, 12, 3, 19, 0, 0, 0, java.time.ZoneId.of("Africa/Lagos")).toInstant().toEpochMilli(), reminders.first().dueAtMs)
+        assertEquals(UnannouncedCheckIn.MAX_REMINDER_DAYS, reminders.size)
+        val alarms = shadowOf(app.getSystemService(android.app.AlarmManager::class.java)).scheduledAlarms
+        assertTrue(alarms.isNotEmpty())
+    }
+
+    @Test
+    @Config(sdk = [34])
+    fun `without an unannounced check-in there is no slot stage and no slot is sent`() {
+        route = "check_in"
+        val a = launch().get()
+        a.call("advance")
+        a.call("advance")
+        waitFor("the setup call") { a.stage() == SetupStage.CHECK_IN_ROUTE }
+        assertFalse(JSONObject(requests.single { it.first.endsWith("/observation/setup") }.second).has("unannounced_slot_start"))
+        assertTrue(AddressStore(app).scheduled().none { it.template == UnannouncedCheckIn.REMINDER_TEMPLATE })
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> ObservationSetupActivity.callResult(name: String): T =
+        ObservationSetupActivity::class.java.getDeclaredMethod(name).apply { isAccessible = true }.invoke(this) as T
 }
