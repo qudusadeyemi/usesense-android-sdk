@@ -160,6 +160,7 @@ internal class FlowsActivity : ComponentActivity() {
         options = opts
         callback = cb
         client = FlowsClient(options.flowRunId, options.sdkToken, options.apiBaseUrl)
+        client.capabilities = LocationCapture.runnerCapabilities(LocationFixer.permissionDeclared(this))
 
         installScaffold()
         onBackPressedDispatcher.addCallback(this, leaveUnsupportedStep)

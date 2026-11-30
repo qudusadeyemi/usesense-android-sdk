@@ -208,12 +208,48 @@ class FlowsClientTest {
         client.get()
         client.advance(JSONObject())
 
-        assertEquals("device_signals_v1", seen[0].url.queryParameter("caps"))
+        assertEquals("device_signals_v1,location_v1", seen[0].url.queryParameter("caps"))
         assertEquals("/v1/sdk/flow-runs/fr_1", seen[0].url.encodedPath)
         val sink = okio.Buffer().also { seen[1].body!!.writeTo(it) }
         val client1 = JSONObject(sink.readUtf8()).getJSONObject("client")
         assertEquals("android", client1.getString("sdk"))
         assertEquals("device_signals_v1", client1.getJSONArray("capabilities").getString(0))
+    }
+
+    @Test
+    fun `get and advance declare location_v1 in the query and the body`() {
+        // HaA spec 8.2: the server sends the location kind only to a client
+        // that announced it, in client.capabilities and in ?caps=.
+        val seen = mutableListOf<Request>()
+        val http = mockClient(200, runView(), captured = { seen.add(it) })
+        val client = FlowsClient("fr_1", "t", "https://api.usesense.ai", http)
+
+        client.get()
+        client.advance(JSONObject())
+
+        assertTrue(seen[0].url.queryParameter("caps")!!.split(",").contains("location_v1"))
+        val sink = okio.Buffer().also { seen[1].body!!.writeTo(it) }
+        val declared = JSONObject(sink.readUtf8()).getJSONObject("client").getJSONArray("capabilities")
+        assertEquals(listOf("device_signals_v1", "location_v1"), (0 until declared.length()).map(declared::getString))
+    }
+
+    @Test
+    fun `an app without the location permission does not declare location_v1`() {
+        // The host removed both permissions from its manifest: the runner must
+        // not announce a kind it can never complete with a position.
+        val seen = mutableListOf<Request>()
+        val http = mockClient(200, runView(), captured = { seen.add(it) })
+        val client = FlowsClient("fr_1", "t", "https://api.usesense.ai", http)
+        client.capabilities = LocationCapture.runnerCapabilities(locationPermissionDeclared = false)
+
+        client.get()
+        client.advance(JSONObject())
+
+        assertEquals("device_signals_v1", seen[0].url.queryParameter("caps"))
+        val sink = okio.Buffer().also { seen[1].body!!.writeTo(it) }
+        val declared = JSONObject(sink.readUtf8()).getJSONObject("client").getJSONArray("capabilities")
+        assertEquals(1, declared.length())
+        assertEquals("device_signals_v1", declared.getString(0))
     }
 
     @Test

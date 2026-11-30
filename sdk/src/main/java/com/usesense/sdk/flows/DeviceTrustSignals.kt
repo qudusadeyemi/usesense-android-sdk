@@ -15,8 +15,11 @@ import org.json.JSONObject
 object DeviceTrustSignals {
     const val CAPABILITY = "device_signals_v1"
 
-    /** Capabilities the flow runner declares to the SDK Runner endpoints. */
-    val RUNNER_CAPABILITIES: List<String> = listOf(CAPABILITY)
+    /**
+     * Capabilities the flow runner declares to the SDK Runner endpoints: the
+     * device capture above and the `location` capture kind.
+     */
+    val RUNNER_CAPABILITIES: List<String> = listOf(CAPABILITY, LocationCapture.CAPABILITY)
 
     /**
      * Keys that describe a camera or microphone capture. Nothing was captured,

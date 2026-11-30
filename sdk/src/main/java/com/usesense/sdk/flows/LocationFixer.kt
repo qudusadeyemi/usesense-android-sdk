@@ -105,6 +105,25 @@ internal class LocationFixer(private val context: Context) {
         finish(null, LocationCaptureState.UNAVAILABLE)
     }
 
+    companion object {
+        /**
+         * True when the app's merged manifest declares fine or coarse
+         * location. A host app that does not use location steps can remove
+         * both with tools:node="remove"; the runner then does not announce
+         * the capability.
+         */
+        fun permissionDeclared(context: Context): Boolean {
+            val requested = runCatching {
+                context.packageManager
+                    .getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
+                    .requestedPermissions
+            }.getOrNull() ?: return false
+            return requested.any {
+                it == Manifest.permission.ACCESS_FINE_LOCATION || it == Manifest.permission.ACCESS_COARSE_LOCATION
+            }
+        }
+    }
+
     private fun bestProvider(manager: LocationManager): String? {
         val candidates = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
         return candidates.firstOrNull { p ->

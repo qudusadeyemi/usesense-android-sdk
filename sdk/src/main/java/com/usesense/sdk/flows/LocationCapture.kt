@@ -53,6 +53,27 @@ enum class LocationCaptureState { IDLE, ACQUIRING, READY, DENIED, UNAVAILABLE }
 object LocationCapture {
 
     /**
+     * The capability string that tells the server this client renders the
+     * `location` capture kind. The server sends the kind only to a client that
+     * declares it; without it the location burst is skipped (HaA spec 8.2).
+     */
+    const val CAPABILITY = "location_v1"
+
+    /**
+     * The capabilities a runner declares, given whether the host app's merged
+     * manifest still declares a location permission. An app that removed both
+     * can never be granted one, so it does not announce `location_v1` and the
+     * server skips the location step.
+     */
+    @JvmStatic
+    fun runnerCapabilities(locationPermissionDeclared: Boolean): List<String> =
+        if (locationPermissionDeclared) {
+            DeviceTrustSignals.RUNNER_CAPABILITIES
+        } else {
+            DeviceTrustSignals.RUNNER_CAPABILITIES - CAPABILITY
+        }
+
+    /**
      * A fix is usable only if both coordinates are in range and it is not null
      * island.
      *
