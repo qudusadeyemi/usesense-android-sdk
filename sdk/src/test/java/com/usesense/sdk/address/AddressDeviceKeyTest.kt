@@ -79,6 +79,9 @@ class AddressDeviceKeyTest {
         override fun markDeviceKeyRegistered(keyId: String, scope: String) { registered += "$keyId|$scope" }
         override fun isDeviceKeyRejected(keyId: String) = keyId in rejected
         override fun markDeviceKeyRejected(keyId: String) { rejected += keyId }
+        val refusedFor = mutableSetOf<String>()
+        override fun isDeviceKeyRefusedFor(keyId: String, scope: String) = "$keyId|$scope" in refusedFor
+        override fun markDeviceKeyRefusedFor(keyId: String, scope: String) { refusedFor += "$keyId|$scope" }
     }
 
     private lateinit var key: SoftwareKey
@@ -331,7 +334,7 @@ class AddressDeviceKeyTest {
     }
 
     @Test
-    fun `a 422 is never asked again for this key and check-ins go on unbound`() = runBlocking {
+    fun `a 422 attestation_invalid is never asked again for this key in any scope and check-ins go on unbound`() = runBlocking {
         val server = MockWebServer()
         server.enqueue(MockResponse().setResponseCode(422).setBody("""{"error":"chain","code":"attestation_invalid"}"""))
         server.start()
@@ -347,6 +350,44 @@ class AddressDeviceKeyTest {
         } finally {
             server.shutdown()
         }
+    }
+
+    @Test
+    fun `a 422 app_mismatch is never asked again for that scope, but the key still registers and signs elsewhere`() = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setResponseCode(422).setBody("""{"error":"not the pinned app","code":"app_mismatch"}"""))
+        server.enqueue(MockResponse().setBody("""{"registered":true,"security_level":"tee"}"""))
+        server.start()
+        try {
+            val token = AddressToken("obs_1", "win_1", null, 0, server.url("/").toString())
+            val post: (JSONObject) -> Unit = { AddressClient(token.apiBaseUrl).registerAndroidDeviceKey(token, it) }
+            val other = AddressDeviceKey.windowScope("win_2")
+            assertEquals(AddressDeviceKey.Registration.APP_MISMATCH, AddressDeviceKey.register(registry, scope, post))
+            assertEquals(AddressDeviceKey.Registration.APP_MISMATCH, AddressDeviceKey.register(registry, scope, post))
+            assertEquals("not resent for that scope", 1, server.requestCount)
+            assertTrue(registry.rejected.isEmpty())
+            assertNull(AddressDeviceKey.sign(registry, scope, "d"))
+            assertEquals(AddressDeviceKey.Registration.REGISTERED, AddressDeviceKey.register(registry, other, post))
+            assertEquals(2, server.requestCount)
+            assertNotNull(AddressDeviceKey.sign(registry, other, "d"))
+            assertNull("still not for the refused scope", AddressDeviceKey.sign(registry, scope, "d"))
+            assertEquals(AddressDeviceKey.Registration.APP_MISMATCH, AddressDeviceKey.register(registry, scope, post))
+            assertEquals(2, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `the store keeps app_mismatch per scope and attestation_invalid per key`() {
+        val store = freshStore()
+        store.markDeviceKeyRefusedFor("k1", "window:a")
+        assertTrue(AddressStore(ApplicationProvider.getApplicationContext()).isDeviceKeyRefusedFor("k1", "window:a"))
+        assertFalse(store.isDeviceKeyRefusedFor("k1", "window:b"))
+        assertFalse("a scope refusal is not a key refusal", store.isDeviceKeyRejected("k1"))
+        store.markDeviceKeyRefusedFor("k2", "window:a")
+        assertFalse("a new key starts again", store.isDeviceKeyRefusedFor("k1", "window:a"))
+        store.clearAll()
     }
 
     @Test

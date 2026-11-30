@@ -321,6 +321,14 @@ internal class AddressStore(
         prefs.edit().putStringSet(KEY_DEVICE_REJECTED, prefs.getStringSet(KEY_DEVICE_REJECTED, emptySet()).orEmpty() + keyId).apply()
     }
 
+    override fun isDeviceKeyRefusedFor(keyId: String, scope: String): Boolean =
+        "$keyId|$scope" in prefs.getStringSet(KEY_DEVICE_REFUSED_SCOPES, emptySet()).orEmpty()
+
+    override fun markDeviceKeyRefusedFor(keyId: String, scope: String) {
+        val kept = prefs.getStringSet(KEY_DEVICE_REFUSED_SCOPES, emptySet()).orEmpty().filter { it.startsWith("$keyId|") }.toSet()
+        prefs.edit().putStringSet(KEY_DEVICE_REFUSED_SCOPES, kept + "$keyId|$scope").apply()
+    }
+
     /** Everything the module holds goes. */
     fun clearAll() {
         memoryTokens = null
@@ -349,6 +357,7 @@ internal class AddressStore(
         private const val KEY_BINDING = "binding"
         private const val KEY_DEVICE_REGISTERED = "device_key_registered"
         private const val KEY_DEVICE_REJECTED = "device_key_rejected"
+        private const val KEY_DEVICE_REFUSED_SCOPES = "device_key_refused_scopes"
         const val BINDING_FILE = "com.usesense.address.binding"
         val BINDING = Regex("^[A-Za-z0-9._:-]{8,128}$")
     }

@@ -56,6 +56,11 @@ internal interface DeviceKeyRegistry {
     fun isDeviceKeyRejected(keyId: String): Boolean
 
     fun markDeviceKeyRejected(keyId: String)
+
+    /** True when the server refused the key for [scope] only (`app_mismatch`). */
+    fun isDeviceKeyRefusedFor(keyId: String, scope: String): Boolean
+
+    fun markDeviceKeyRefusedFor(keyId: String, scope: String)
 }
 
 /**
@@ -126,8 +131,11 @@ internal object AddressDeviceKey {
     const val CHALLENGE = "usesense-address-device-key-v1"
     const val SIGNATURE_ALGORITHM = "SHA256withECDSA"
 
-    /** The registration answer that means this key will never verify: not asked again. */
+    /** The registration answer that means this key will never verify: not asked again anywhere. */
     const val ATTESTATION_INVALID = "attestation_invalid"
+
+    /** The attesting app is not this organisation's pinned app: not asked again for that scope only. */
+    const val APP_MISMATCH = "app_mismatch"
 
     /** How long the face capture waits for a registration still running when it starts. */
     const val REGISTRATION_WAIT_MS = 2_000L
@@ -163,8 +171,11 @@ internal object AddressDeviceKey {
     enum class Registration {
         REGISTERED,
 
-        /** 422: the server will never accept this key. Check-ins go on unbound. */
+        /** 422 `attestation_invalid`: the server will never accept this key. Check-ins go on unbound. */
         REJECTED,
+
+        /** 422 `app_mismatch`: not this organisation's pinned app. Other scopes may still register. */
+        APP_MISMATCH,
 
         /** 503, the network, or anything else: asked again at the next check-in. */
         RETRY_LATER,
@@ -199,6 +210,7 @@ internal object AddressDeviceKey {
         val id = keyId(publicKey.encoded)
         if (registry.isDeviceKeyRejected(id)) return Registration.REJECTED
         if (registry.isDeviceKeyRegistered(id, scope)) return Registration.REGISTERED
+        if (registry.isDeviceKeyRefusedFor(id, scope)) return Registration.APP_MISMATCH
         val chain = runCatching { backend.certificateChain() }.getOrDefault(emptyList())
         if (chain.isEmpty()) {
             Log.w(TAG, "device key has no certificate chain")
@@ -214,6 +226,10 @@ internal object AddressDeviceKey {
                 registry.markDeviceKeyRejected(id)
                 Log.w(TAG, "device key refused by the server (attestation_invalid); check-ins go on without it")
                 Registration.REJECTED
+            } else if (e.serverCode == APP_MISMATCH) {
+                registry.markDeviceKeyRefusedFor(id, scope)
+                Log.w(TAG, "device key refused for this organisation (app_mismatch); its check-ins go on without it")
+                Registration.APP_MISMATCH
             } else {
                 Log.w(TAG, "device key registration failed (${e.serverCode ?: e.code.wire}); trying again at the next check-in")
                 Registration.RETRY_LATER
