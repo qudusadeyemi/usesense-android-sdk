@@ -91,6 +91,15 @@ android {
             // Robolectric (the capture Fragment's lifecycle tests) inflates the
             // SDK's real layouts and themes.
             isIncludeAndroidResources = true
+            // mockk's ByteBuddy agent attaches to the test JVM itself; without
+            // this it falls back to an external attach process that often
+            // fails, and every mockk test in that JVM fails with it.
+            all {
+                it.jvmArgs("-Djdk.attach.allowAttachSelf=true")
+                // Gradle's default 512 MiB runs out across ~870 Robolectric
+                // tests (OutOfMemoryError, then mockk state errors).
+                it.maxHeapSize = "2g"
+            }
         }
     }
 }
