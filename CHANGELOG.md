@@ -64,9 +64,10 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - **Address steps** (`address_capture_v1`, always announced by the runner):
   typed address entry with region pickers read under the run, live hints
   when what is typed looks wrong (never a block), shop opening hours, and
-  "Are you there now?", which hands over to the location step. Map search
-  is not offered yet; a step that offers only the map shows the retry
-  screen.
+  "Are you there now?", which hands over to the location step. System
+  back goes one address screen back. Map search is not offered yet; a step
+  that offers only the map goes on through the server's form fallback (the
+  same screens a client without `address_capture_v1` gets).
 - **Check-in steps** (`check_in_v1`, announced when location is declared and
   there is a front camera): a location burst of up to 20 seconds and a
   selfie on the existing face screens (its session started with
@@ -81,26 +82,38 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - **Door photo steps** (`door_photo_v1`, announced when location is declared
   and there is a rear camera): one to three photos (the step's
   `min_photos` and `max_photos`) with the in-app camera,
-  each tied to a location reading, scaled to 960 px with no EXIF, stored
+  each tied to a location reading (its age measured on the monotonic
+  clock), scaled to 960 px with no EXIF, stored
   through the run's document upload as `frontage` documents and deleted
   from the phone once stored. The step then advances with
   `{capability: "photo", photos: [{document_id, captured_at, burst}]}`, the
   same inputs as the iOS and web SDKs, plus `camera_error` when the camera
   could not be used and the person went on without photos.
 - Each of these steps shows our own screen before any system prompt and
-  records the consent for its purpose.
+  records the consent for its purpose, with the locale sent without
+  Unicode extensions. The door screen makes no claim that photos are
+  blurred (copy `door_capture.v2`).
 - **Address module** (`com.usesense.sdk.address.UseSenseAddress`): opens the
   `usesense-address://prompt` link and swaps its one-time code for the
   check's token (kept encrypted with an Android Keystore key), shows the
   check's progress and "What's collected and how to stop", and schedules
   local reminders. The exchange sends `{code, binding}`, a random id kept
-  per install; a link for a window whose observation token is already held
-  is opened without exchanging its code, and an address token from a claim
-  prompt never replaces the window's token. When a check-in is due, the
+  per install outside Auto Backup; a link for a window whose observation
+  token is already held is opened without exchanging its code, tokens are
+  kept one per window, a link for a different check asks before switching
+  (naming the address's area and region and the company, when the server
+  sends them), and an address token from a claim prompt never replaces a
+  window's token. Opening progress fetches the reminders the server holds
+  for the phone; a reminder is shown only while its check runs and never
+  from 21:00 to 07:00 at the address; the SDK posts under its own tag and
+  removes only its own notifications. When a check-in is due, the
   progress screen offers "Check in now": a location burst, a selfie on a
   session from the window's check-in route, and the server's answer in
   words. No background location. The SDK manifest adds two
   activities/receivers that are not exported and no permission.
+- `FlowsClient.initSession(toolId, deviceBinding)` keeps the signature it
+  shipped with (Java and Kotlin binaries compiled against an earlier
+  release still link).
 - Public API: `PendingAction.CaptureAddress`, `CaptureCheckIn`,
   `CaptureDoor` (`toolId`, `minPhotos`, `maxPhotos`), `AddressCaptureConfig`, and `UseSenseAddress` (`handle`,
   `open`, `isActive`, `clear`).
