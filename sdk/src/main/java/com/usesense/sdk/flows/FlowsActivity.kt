@@ -458,8 +458,14 @@ internal class FlowsActivity : ComponentActivity() {
     private val requestLocationPermission = registerForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
-        val granted = grants.values.any { it }
-        if (granted) startLocationAcquisition() else showLocationState(null, LocationCaptureState.DENIED)
+        // Choosing "Approximate" grants coarse and refuses fine. That is a
+        // grant: a position is still taken, at the accuracy the device gives.
+        val grant = LocationPermissions.grant(
+            fineGranted = grants[android.Manifest.permission.ACCESS_FINE_LOCATION] == true,
+            coarseGranted = grants[android.Manifest.permission.ACCESS_COARSE_LOCATION] == true,
+            canAskAgain = true,
+        )
+        if (grant.canLocate) startLocationAcquisition() else showLocationState(null, LocationCaptureState.DENIED)
     }
 
     /**
@@ -517,7 +523,7 @@ internal class FlowsActivity : ComponentActivity() {
 
         val fixer = LocationFixer(this)
         locationFixer = fixer
-        if (fixer.hasPermission()) {
+        if (fixer.currentGrant().canLocate) {
             startLocationAcquisition()
         } else {
             requestLocationPermission.launch(
@@ -539,7 +545,7 @@ internal class FlowsActivity : ComponentActivity() {
 
     private fun showLocationState(fix: LocationFix?, state: LocationCaptureState) {
         formState?.statusLine = LocationCapture.statusText(state, fix?.accuracyM)
-        formState?.statusIsGood = state == LocationCaptureState.READY
+        formState?.statusIsGood = state == LocationCaptureState.READY || state == LocationCaptureState.APPROXIMATE
     }
 
     /** Camera first, since the subject is photographing the dwelling. */

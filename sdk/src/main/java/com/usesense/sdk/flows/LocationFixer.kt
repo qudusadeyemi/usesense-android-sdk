@@ -26,9 +26,9 @@ import androidx.core.content.ContextCompat
  * submit either way: a denied permission still advances the step with the
  * descriptors alone. There is no error to propagate, only a state to report.
  *
- * Foreground only. ACCESS_FINE_LOCATION is the only permission this needs and
- * nothing here asks for ACCESS_BACKGROUND_LOCATION. Passive home inference is
- * a separate, separately consented instrument.
+ * Foreground only. Fine or coarse location is all this needs and nothing here
+ * asks for ACCESS_BACKGROUND_LOCATION. Passive home inference is a separate,
+ * separately consented instrument.
  */
 internal class LocationFixer(private val context: Context) {
 
@@ -37,12 +37,21 @@ internal class LocationFixer(private val context: Context) {
     private var timeout: Runnable? = null
     private var finished = false
     private var callback: ((LocationFix?, LocationCaptureState) -> Unit)? = null
+    private val listening = LinkedHashSet<String>()
 
-    fun hasPermission(): Boolean {
-        val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION)
-        val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION)
-        return fine == PackageManager.PERMISSION_GRANTED || coarse == PackageManager.PERMISSION_GRANTED
-    }
+    /**
+     * What the app holds right now. A refusal reads as [LocationGrant.DENIED]:
+     * whether the system would prompt again is only known to the Activity,
+     * after a prompt returns.
+     */
+    fun currentGrant(): LocationGrant = LocationPermissions.grant(
+        fineGranted = isGranted(Manifest.permission.ACCESS_FINE_LOCATION),
+        coarseGranted = isGranted(Manifest.permission.ACCESS_COARSE_LOCATION),
+        canAskAgain = true,
+    )
+
+    private fun isGranted(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
     /**
      * Starts acquisition. [timeoutMs] bounds the whole attempt so a subject on
@@ -51,7 +60,8 @@ internal class LocationFixer(private val context: Context) {
     fun start(timeoutMs: Int, onResult: (LocationFix?, LocationCaptureState) -> Unit) {
         callback = onResult
 
-        if (!hasPermission()) {
+        val grant = currentGrant()
+        if (!grant.canLocate) {
             finish(null, LocationCaptureState.DENIED)
             return
         }
@@ -62,21 +72,21 @@ internal class LocationFixer(private val context: Context) {
             return
         }
 
-        val provider = bestProvider(manager)
-        if (provider == null) {
-            // Location switched off at the system level, or no provider
-            // enabled. Recoverable: the subject continues with descriptors.
+        val providers = LocationPermissions.providers(grant, enabledProviders(manager), Build.VERSION.SDK_INT)
+        if (providers.isEmpty()) {
+            // Location switched off at the system level, or no provider this
+            // grant may use. Recoverable: the subject continues with descriptors.
             finish(null, LocationCaptureState.UNAVAILABLE)
             return
         }
 
-        val work = Runnable { finish(null, LocationCaptureState.UNAVAILABLE) }
-        timeout = work
-        handler.postDelayed(work, timeoutMs.toLong())
-
+        val found = if (grant == LocationGrant.APPROXIMATE) LocationCaptureState.APPROXIMATE else LocationCaptureState.READY
         val l = object : LocationListener {
             override fun onLocationChanged(location: Location) {
-                finish(fixFrom(location), LocationCaptureState.READY)
+                // A reading the device got wrong (zeroes, out of range) is not
+                // a fix: keep listening until a usable one or the timeout.
+                val fix = fixFrom(location) ?: return
+                finish(fix, found)
             }
 
             // Required on API 28 and 29; removed in later platform versions.
@@ -84,21 +94,37 @@ internal class LocationFixer(private val context: Context) {
             override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) = Unit
 
             override fun onProviderDisabled(provider: String) {
-                finish(null, LocationCaptureState.UNAVAILABLE)
+                listening.remove(provider)
+                if (listening.isEmpty()) finish(null, LocationCaptureState.UNAVAILABLE)
             }
 
             override fun onProviderEnabled(provider: String) = Unit
         }
         listener = l
 
-        try {
-            manager.requestLocationUpdates(provider, 0L, 0f, l, Looper.getMainLooper())
-        } catch (_: SecurityException) {
-            // Permission revoked between the check above and here.
-            finish(null, LocationCaptureState.DENIED)
-        } catch (_: IllegalArgumentException) {
-            finish(null, LocationCaptureState.UNAVAILABLE)
+        for (provider in providers) {
+            try {
+                manager.requestLocationUpdates(provider, 0L, 0f, l, Looper.getMainLooper())
+                listening.add(provider)
+            } catch (_: SecurityException) {
+                // This provider is not open to this grant. Not a refusal by
+                // the person: try the next provider.
+            } catch (_: IllegalArgumentException) {
+                // The provider does not exist on this device.
+            }
         }
+        if (finished) return
+        if (listening.isEmpty()) {
+            // No provider accepted us. Only a permission revoked between the
+            // check above and here is a denial; anything else is unavailable.
+            val state = if (currentGrant().canLocate) LocationCaptureState.UNAVAILABLE else LocationCaptureState.DENIED
+            finish(null, state)
+            return
+        }
+
+        val work = Runnable { finish(null, LocationCaptureState.UNAVAILABLE) }
+        timeout = work
+        handler.postDelayed(work, timeoutMs.toLong())
     }
 
     fun cancel() {
@@ -124,12 +150,10 @@ internal class LocationFixer(private val context: Context) {
         }
     }
 
-    private fun bestProvider(manager: LocationManager): String? {
-        val candidates = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
-        return candidates.firstOrNull { p ->
+    private fun enabledProviders(manager: LocationManager): List<String> =
+        listOf(LocationPermissions.GPS, LocationPermissions.NETWORK, LocationPermissions.FUSED).filter { p ->
             runCatching { manager.isProviderEnabled(p) }.getOrDefault(false)
         }
-    }
 
     /**
      * Turns a platform reading into a fix.
@@ -166,6 +190,7 @@ internal class LocationFixer(private val context: Context) {
             runCatching { manager?.removeUpdates(l) }
         }
         listener = null
+        listening.clear()
         val done = callback
         callback = null
         handler.post { done?.invoke(fix, state) }

@@ -132,6 +132,83 @@ class LocationCaptureTest {
         assertTrue(LocationCapture.statusText(LocationCaptureState.READY, 137f)!!.contains("137 m"))
     }
 
+    // ── Permission answers ───────────────────────────────────────────────────
+
+    @Test
+    fun `an approximate-only grant is a grant, not a denial`() {
+        // HaA spec SDK-4: the approximate-only grant was reported as denied.
+        // Coarse granted with fine refused is what "Approximate" in the
+        // Android 12 prompt produces, and a position is still available.
+        val grant = LocationPermissions.grant(fineGranted = false, coarseGranted = true, canAskAgain = false)
+        assertEquals(LocationGrant.APPROXIMATE, grant)
+        assertTrue(grant.canLocate)
+    }
+
+    @Test
+    fun `maps every permission answer`() {
+        assertEquals(LocationGrant.PRECISE, LocationPermissions.grant(true, true, canAskAgain = false))
+        assertEquals(LocationGrant.PRECISE, LocationPermissions.grant(true, false, canAskAgain = true))
+        assertEquals(LocationGrant.APPROXIMATE, LocationPermissions.grant(false, true, canAskAgain = true))
+        assertEquals(LocationGrant.DENIED, LocationPermissions.grant(false, false, canAskAgain = true))
+        assertEquals(LocationGrant.PERMANENTLY_DENIED, LocationPermissions.grant(false, false, canAskAgain = false))
+        assertFalse(LocationGrant.DENIED.canLocate)
+        assertFalse(LocationGrant.PERMANENTLY_DENIED.canLocate)
+    }
+
+    @Test
+    fun `an approximate grant never asks the GPS provider before Android 12`() {
+        // The mechanism of the defect: below API 31 the GPS provider needs the
+        // fine permission, so asking it with only coarse threw a
+        // SecurityException that was reported as a denial.
+        val enabled = listOf("gps", "network")
+        assertEquals(listOf("network"), LocationPermissions.providers(LocationGrant.APPROXIMATE, enabled, sdkInt = 30))
+        assertEquals(listOf("network"), LocationPermissions.providers(LocationGrant.APPROXIMATE, enabled, sdkInt = 28))
+    }
+
+    @Test
+    fun `an approximate grant may use every provider from Android 12`() {
+        val enabled = listOf("gps", "network", "fused")
+        assertEquals(
+            listOf("network", "fused", "gps"),
+            LocationPermissions.providers(LocationGrant.APPROXIMATE, enabled, sdkInt = 31),
+        )
+    }
+
+    @Test
+    fun `a precise grant listens to GPS and network when they are on`() {
+        assertEquals(
+            listOf("gps", "network"),
+            LocationPermissions.providers(LocationGrant.PRECISE, listOf("network", "gps", "fused"), sdkInt = 34),
+        )
+        assertEquals(listOf("network"), LocationPermissions.providers(LocationGrant.PRECISE, listOf("network"), sdkInt = 34))
+    }
+
+    @Test
+    fun `no provider when location is off or refused`() {
+        assertTrue(LocationPermissions.providers(LocationGrant.PRECISE, emptyList(), sdkInt = 34).isEmpty())
+        assertTrue(LocationPermissions.providers(LocationGrant.DENIED, listOf("gps", "network"), sdkInt = 34).isEmpty())
+        assertTrue(LocationPermissions.providers(LocationGrant.PERMANENTLY_DENIED, listOf("gps"), sdkInt = 34).isEmpty())
+    }
+
+    @Test
+    fun `an approximate fix is submitted with its real accuracy`() {
+        // Reported to the server exactly like any other fix: coordinates plus
+        // the accuracy achieved. Nothing on the frozen wire shape changes.
+        val coarse = LocationFix(latitude = 6.43, longitude = 3.42, accuracyM = 2000f, attested = true)
+        val out = LocationCapture.buildInputs(coarse, descriptors, CaptureRung.AT_THE_DOOR)
+        assertEquals(6.43, out["latitude"])
+        assertEquals(2000, out["accuracy_m"])
+        assertEquals("at_the_door", out["rung"])
+    }
+
+    @Test
+    fun `an approximate fix says so, in kilometres when it is that wide`() {
+        val text = LocationCapture.statusText(LocationCaptureState.APPROXIMATE, 2000f)!!
+        assertTrue(text.startsWith("Approximate location found"))
+        assertTrue(text.contains("2 km"))
+        assertTrue(LocationCapture.statusText(LocationCaptureState.APPROXIMATE, 600f)!!.contains("600 m"))
+    }
+
     // ── Decoding the action ──────────────────────────────────────────────────
 
     @Test

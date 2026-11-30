@@ -47,8 +47,82 @@ data class LocationFix(
     val attested: Boolean = false,
 )
 
-/** What the surface knows about the position, for the status line. */
-enum class LocationCaptureState { IDLE, ACQUIRING, READY, DENIED, UNAVAILABLE }
+/**
+ * What the surface knows about the position, for the status line.
+ *
+ * [APPROXIMATE] is a position taken under an approximate-only grant: it is a
+ * real fix and is submitted with the accuracy the device reported, never
+ * treated as a refusal.
+ */
+enum class LocationCaptureState { IDLE, ACQUIRING, READY, APPROXIMATE, DENIED, UNAVAILABLE }
+
+/**
+ * What the person's answer to the location prompt allows.
+ *
+ * Since Android 12 the prompt offers "Approximate" next to "Precise", so a
+ * grant of the coarse permission alone is an ordinary answer. It still yields
+ * a position, so it must never be read as a refusal.
+ */
+enum class LocationGrant {
+    /** Fine location granted. */
+    PRECISE,
+
+    /** Only coarse location granted. A position is still available. */
+    APPROXIMATE,
+
+    /** Refused, and the system will show the prompt again if we ask. */
+    DENIED,
+
+    /** Refused, and the system will not show the prompt again. Only Settings can change it. */
+    PERMANENTLY_DENIED;
+
+    /** True when a position can be read at all. */
+    val canLocate: Boolean get() = this == PRECISE || this == APPROXIMATE
+}
+
+object LocationPermissions {
+    const val GPS = "gps"
+    const val NETWORK = "network"
+    const val FUSED = "fused"
+
+    /** First Android release where a coarse-only app may listen to any provider. */
+    private const val API_S = 31
+
+    /**
+     * Maps the two runtime grants onto a [LocationGrant].
+     *
+     * [canAskAgain] is `shouldShowRequestPermissionRationale` read after the
+     * prompt returned: false there means the system will not prompt again.
+     * It only matters when neither permission was granted.
+     */
+    @JvmStatic
+    fun grant(fineGranted: Boolean, coarseGranted: Boolean, canAskAgain: Boolean): LocationGrant = when {
+        fineGranted -> LocationGrant.PRECISE
+        coarseGranted -> LocationGrant.APPROXIMATE
+        canAskAgain -> LocationGrant.DENIED
+        else -> LocationGrant.PERMANENTLY_DENIED
+    }
+
+    /**
+     * The platform providers to listen to, in order, for a grant.
+     *
+     * Before Android 12 the GPS provider needs the fine permission: asking it
+     * for updates with only coarse throws a SecurityException, which is how an
+     * approximate grant used to end up reported as denied. So an approximate
+     * grant listens to the network provider there, and from Android 12, where
+     * the platform coarsens every provider for a coarse-only app, to the
+     * network, fused and GPS providers.
+     */
+    @JvmStatic
+    fun providers(grant: LocationGrant, enabled: Collection<String>, sdkInt: Int): List<String> {
+        val candidates = when (grant) {
+            LocationGrant.PRECISE -> listOf(GPS, NETWORK)
+            LocationGrant.APPROXIMATE -> if (sdkInt >= API_S) listOf(NETWORK, FUSED, GPS) else listOf(NETWORK)
+            LocationGrant.DENIED, LocationGrant.PERMANENTLY_DENIED -> emptyList()
+        }
+        return candidates.filter { it in enabled }
+    }
+}
 
 object LocationCapture {
 
@@ -144,13 +218,23 @@ object LocationCapture {
         LocationCaptureState.ACQUIRING -> "Finding your location…"
         LocationCaptureState.READY ->
             if (accuracyM != null && !accuracyM.isNaN()) {
-                "Location found, accurate to about ${Math.round(accuracyM)} m"
+                "Location found, accurate to about ${distanceText(accuracyM)}"
             } else {
                 "Location found"
+            }
+        LocationCaptureState.APPROXIMATE ->
+            if (accuracyM != null && !accuracyM.isNaN()) {
+                "Approximate location found, accurate to about ${distanceText(accuracyM)}"
+            } else {
+                "Approximate location found"
             }
         LocationCaptureState.DENIED ->
             "Location is off. You can still continue by describing where you live."
         LocationCaptureState.UNAVAILABLE ->
             "We could not get your location. You can still continue below."
     }
+
+    /** Metres below one kilometre, whole kilometres above: an approximate fix is often 2 km wide. */
+    private fun distanceText(metres: Float): String =
+        if (metres < 1000f) "${Math.round(metres)} m" else "${Math.round(metres / 1000f)} km"
 }
