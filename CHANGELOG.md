@@ -6,6 +6,26 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Human at Address Phase 2: background observation
+
+- **New permissions merged from the SDK's manifest**: `ACCESS_BACKGROUND_LOCATION`,
+  `ACTIVITY_RECOGNITION`, `POST_NOTIFICATIONS`, `RECEIVE_BOOT_COMPLETED`,
+  `ACCESS_WIFI_STATE` and `CHANGE_WIFI_STATE` (spec 8.12). An app that does not
+  use address observation removes them with `tools:node="remove"`; see
+  docs/address-observation.md. Without background location the SDK does not
+  announce `residency_observation_v1` and the server offers check-ins.
+- **New dependencies**: `com.google.android.gms:play-services-location:21.3.0`
+  and `androidx.work:work-runtime-ktx:2.9.1` (kotlin-stdlib stays 2.0.21).
+- **Call `UseSenseAddress.configure(context)` in `Application.onCreate`** so the
+  module re-registers after a cold start or a reboot. New: `status(context)`,
+  `open(activity, callback)`, `handleNotification(intent)`, `stop(context)`.
+  The Phase 1 calls are unchanged.
+- A Flow's `observation` step runs the setup in stages and hands the run back
+  as `FlowRunResult(state = PENDING)` with
+  `pendingReason == FlowRunResult.AWAITING_OBSERVATION`.
+- `PendingAction` gains `Observation`: an exhaustive `when` over
+  `PendingAction` in host code needs a branch for it.
+
 ### Action required (only if you want location steps)
 
 - **Declare the location permissions in your app.** The SDK does not declare
@@ -17,9 +37,9 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Action required (only if you want address reminders on Android 13+)
 
-- **Declare `POST_NOTIFICATIONS` in your app** to let the SDK show address
-  reminders and results. The SDK does not declare it. Without it nothing is
-  shown and nothing fails. To open address prompts from links, set your
+- **`POST_NOTIFICATIONS`** lets the SDK show address reminders and results.
+  Since Phase 2 the SDK's manifest declares it (see above); an app may remove
+  it. Without it nothing is shown and nothing fails. To open address prompts from links, set your
   organisation's deep link scheme in the dashboard, add an intent filter
   for `<that scheme>://prompt` to one of your activities, call
   `UseSenseAddress.configure("<that scheme>")` once and pass intents to

@@ -21,12 +21,12 @@ import com.usesense.sdk.R
  * server; the SDK only schedules and shows them. A tap opens the progress
  * screen.
  *
- * The SDK does not declare POST_NOTIFICATIONS. On Android 13 and later the
- * host app declares it if it uses address steps; without it (or without the
- * person's grant) nothing is shown and nothing fails. No exact alarm is
- * used: a reminder may arrive a few minutes late, which these messages
- * allow for. Alarms do not survive a reboot; they are set again the next
- * time the module runs ([reschedule]).
+ * Since Phase 2 the SDK's manifest declares POST_NOTIFICATIONS (spec 8.12);
+ * a host app may remove it with `tools:node="remove"`. On Android 13 and
+ * later, without it (or without the person's grant) nothing is shown and
+ * nothing fails. No exact alarm is used: a reminder may arrive a few
+ * minutes late, which these messages allow for. Alarms do not survive a
+ * reboot; they are set again the next time the module runs ([reschedule]).
  */
 internal object AddressNotifications {
     const val CHANNEL = "usesense_address"

@@ -1,0 +1,65 @@
+package com.usesense.sdk.flows
+
+import org.json.JSONObject
+
+/**
+ * The `observation` action's `observationConfig` (haa-phase2-contract.md
+ * section 1): sent only to a client that announced
+ * `residency_observation_v1`. The runner shows the setup in stages (spec
+ * 8.6), then returns to the host with run state `pending` and outcome
+ * `awaiting_observation` (SDK-39).
+ */
+data class ObservationActionConfig(
+    /** `home` or `shop`. */
+    val profile: String,
+    /** What the step allows, in order of preference: `passive`, `check_in`. */
+    val routes: List<String>,
+    /** PR-19: false means only check_in is offered for this app. */
+    val backgroundReady: Boolean,
+    /** `consent_texts.background_location` `{text_version, screen_id}`. */
+    val backgroundConsentVersion: String?,
+    val backgroundConsentScreen: String?,
+    /** `consent_texts.physical_activity`. */
+    val activityConsentVersion: String?,
+    val activityConsentScreen: String?,
+    /** `explain` wording keys for step 1. */
+    val headlineKey: String?,
+    val bodyKey: String?,
+    val stopKey: String?,
+    /** `unannounced_check_in.slot_hours`, or null when there is none. */
+    val unannouncedSlotHours: Int?,
+) {
+    /** True when the passive route can be set up at all from this step and app. */
+    val passiveOffered: Boolean get() = backgroundReady && "passive" in routes
+
+    companion object {
+        const val CAPABILITY = "residency_observation_v1"
+
+        @JvmStatic
+        fun decode(o: JSONObject?): ObservationActionConfig {
+            val texts = o?.optJSONObject("consent_texts")
+            val bg = texts?.optJSONObject("background_location")
+            val act = texts?.optJSONObject("physical_activity")
+            val explain = o?.optJSONObject("explain")
+            val unannounced = o?.opt("unannounced_check_in") as? JSONObject
+            fun JSONObject?.s(name: String): String? {
+                val obj = this ?: return null
+                if (!obj.has(name) || obj.isNull(name)) return null
+                return obj.optString(name, "").takeIf { it.isNotEmpty() }
+            }
+            return ObservationActionConfig(
+                profile = if (o?.optString("profile") == "shop") "shop" else "home",
+                routes = o?.optJSONArray("routes").toStringList().ifEmpty { listOf("check_in") },
+                backgroundReady = o?.optBoolean("background_ready", false) ?: false,
+                backgroundConsentVersion = bg.s("text_version"),
+                backgroundConsentScreen = bg.s("screen_id"),
+                activityConsentVersion = act.s("text_version"),
+                activityConsentScreen = act.s("screen_id"),
+                headlineKey = explain.s("headline_key"),
+                bodyKey = explain.s("body_key"),
+                stopKey = explain.s("stop_key"),
+                unannouncedSlotHours = unannounced?.optInt("slot_hours", 3),
+            )
+        }
+    }
+}

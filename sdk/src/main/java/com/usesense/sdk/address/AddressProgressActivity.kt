@@ -127,6 +127,12 @@ internal class AddressProgressActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (isFinishing) {
+            closeCallback?.let { cb ->
+                closeCallback = null
+                runCatching { cb.onClosed(UseSenseAddress.status(applicationContext)) }
+            }
+        }
         if (isFinishing && retained === session) {
             retained = null
             // The claim token and an unconfirmed switch are for this screen only.
@@ -194,6 +200,7 @@ internal class AddressProgressActivity : ComponentActivity() {
                     return
                 }
                 store.saveToken(token)
+                runCatching { AddressObservation.tokenRenewed(applicationContext, token.windowId) }
                 AddressNotifications.schedule(applicationContext, store, LocalPrompt.decodeList(body, System.currentTimeMillis(), token.windowId))
             }
         }
@@ -407,6 +414,7 @@ internal class AddressProgressActivity : ComponentActivity() {
             if (ok) {
                 store.addWithdrawn(purpose)
                 state.withdrawn.add(purpose)
+                token.windowId?.let { w -> observationWithdrawn(applicationContext, w, purpose) }
                 state.notice = "Stopped."
             } else {
                 state.notice = "That did not go through. Check your connection and try again."
@@ -418,6 +426,8 @@ internal class AddressProgressActivity : ComponentActivity() {
         val token = store.token() ?: return
         state.confirmStop = false
         state.busy = true
+        // The person asked to stop: collection stops on the phone at once, whatever the network does (SDK-30).
+        token.windowId?.let { AddressObservation.stop(applicationContext, it, "customer", uploadAfter = true) }
         lifecycleScope.launch {
             val ok = withContext(Dispatchers.IO) { runCatching { AddressClient(token.apiBaseUrl).stop(token) }.isSuccess }
             state.busy = false
@@ -597,6 +607,30 @@ internal class AddressProgressActivity : ComponentActivity() {
             return "You can check in now, $at$forWhom. We read your location once, then take a selfie to confirm it is you."
         }
 
+        /** [UseSenseAddress.open]'s callback, told when this screen closes. */
+        @Volatile internal var closeCallback: UseSenseAddressCallback? = null
+
+        /**
+         * A withdrawal from "What's collected and how to stop" (PR-4) takes
+         * effect on the phone at once: background location stops collection
+         * for the window (check-ins stay); physical activity stops the
+         * activity transitions and the activity block.
+         */
+        internal fun observationWithdrawn(app: android.content.Context, windowId: String, purpose: String) {
+            when (purpose) {
+                "address.background_location" -> AddressObservation.stop(app, windowId, "permission_withdrawn", uploadAfter = true)
+                "address.physical_activity" -> {
+                    val w = ObservationStore(app).update(windowId) { it.copy(activityConsent = false) }
+                    if (w != null) AddressObservation.register(app, w, System.currentTimeMillis(), force = true)
+                }
+            }
+        }
+
+        /** What [UseSenseAddress.status] reads without a network call. */
+        internal fun progressSummary(p: ProgressView): org.json.JSONObject = org.json.JSONObject()
+            .put("route", p.route).put("state", p.state).put("health", p.health ?: org.json.JSONObject.NULL)
+            .put("confirmed", p.confirmed).put("needed", p.needed).put("next_action", p.nextAction).put("ends_at_ms", p.endsAtMs)
+
         /** The session of the screen on show, kept across a recreation in this process (A8). */
         @Volatile private var retained: ProgressSession? = null
 
@@ -706,6 +740,7 @@ internal class AddressProgressActivity : ComponentActivity() {
             try {
                 val body = withContext(Dispatchers.IO) { client.progress(token) }
                 state.progress = ProgressView.decode(body)
+                state.progress?.let { runCatching { ObservationStore(app).saveLastProgress(window, progressSummary(it)) } }
                 state.error = null
                 state.loading = false
                 state.withdrawn.clear()
@@ -714,6 +749,7 @@ internal class AddressProgressActivity : ComponentActivity() {
                 val now = System.currentTimeMillis()
                 if (state.progress?.state == "ended") {
                     store.markEnded(window)
+                    if (ObservationStore(app).window(window)?.collecting == true) AddressObservation.stop(app, window, "window_ended", uploadAfter = true)
                     AddressNotifications.cancelWindow(app, store, window)
                     return
                 }

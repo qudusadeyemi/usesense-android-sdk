@@ -517,11 +517,19 @@ class AddressModuleTest {
     }
 
     @Test
-    fun `the SDK manifest declares no notification or location permission`() {
+    fun `the SDK manifest merges the observation permissions (8_12) but never foreground location`() {
         val info = app.packageManager.getPackageInfo(app.packageName, android.content.pm.PackageManager.GET_PERMISSIONS)
         val declared = info.requestedPermissions.orEmpty().toList()
         assertTrue("the check reads the SDK's own manifest", declared.contains(Manifest.permission.CAMERA))
-        assertFalse(declared.contains(Manifest.permission.POST_NOTIFICATIONS))
-        assertFalse(declared.contains(Manifest.permission.ACCESS_BACKGROUND_LOCATION))
+        // Phase 2, spec 8.12: merged for observation; an app that does not observe removes them.
+        for (p in listOf(
+            Manifest.permission.ACCESS_BACKGROUND_LOCATION, Manifest.permission.ACTIVITY_RECOGNITION, Manifest.permission.POST_NOTIFICATIONS,
+            Manifest.permission.RECEIVE_BOOT_COMPLETED, Manifest.permission.ACCESS_WIFI_STATE, Manifest.permission.CHANGE_WIFI_STATE,
+        )) assertTrue(p, declared.contains(p))
+        // Foreground location stays the host's to declare (a location step is announced only then).
+        assertFalse(declared.contains(Manifest.permission.ACCESS_FINE_LOCATION))
+        assertFalse(declared.contains(Manifest.permission.ACCESS_COARSE_LOCATION))
+        // No phone-state permission: the SIM block needs none (SDK-25).
+        assertFalse(declared.contains(Manifest.permission.READ_PHONE_STATE))
     }
 }

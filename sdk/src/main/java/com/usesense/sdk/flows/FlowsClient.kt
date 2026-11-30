@@ -277,6 +277,18 @@ class FlowsClient(
      */
     internal fun registerAndroidDeviceKey(body: JSONObject): JSONObject = send(request("POST", "/address/attestation/android-device-key", body))
 
+    /**
+     * The observation setup (haa-phase2-contract.md section 3):
+     * `POST /v1/sdk/flow-runs/:id/observation/setup` with the run token and
+     * `X-UseSense-App-Id` (the app id the server reads when the run has no
+     * attested one, section 2). A 410 `window_ended` throws a [FlowError]
+     * with that server code.
+     */
+    internal fun observationSetup(body: JSONObject, appId: String): JSONObject {
+        val req = request("POST", "/observation/setup", body).newBuilder().header("X-UseSense-App-Id", appId).build()
+        return send(req)
+    }
+
     private fun sendNoContent(request: Request) {
         val response: Response = try {
             httpClient.newCall(request).execute()

@@ -7,13 +7,35 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!--
-      No location permission is declared here. A Flow location step needs
-      ACCESS_COARSE_LOCATION (and ACCESS_FINE_LOCATION for a precise fix), and
-      the host app declares them itself if it wants location steps. Without
-      them the runner does not announce the location capability and the
-      server never sends the step. Foreground only: the SDK never uses
-      ACCESS_BACKGROUND_LOCATION.
+      Foreground location for a Flow location step: ACCESS_COARSE_LOCATION
+      (and ACCESS_FINE_LOCATION for a precise fix) are declared by the host
+      app itself if it wants location steps. Without them the runner does not
+      announce the location capability and the server never sends the step.
+
+      Human at Address background observation (spec 8.12): the address module
+      merges the permissions below. Observation also needs
+      ACCESS_FINE_LOCATION, which the host declares. An app that does not use
+      observation removes them in its own manifest (docs/address-observation.md):
+
+        <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" tools:node="remove" />
+        <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" tools:node="remove" />
+        <uses-permission android:name="com.google.android.gms.permission.ACTIVITY_RECOGNITION" tools:node="remove" />
+        <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" tools:node="remove" />
+        <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" tools:node="remove" />
+
+      Without ACCESS_BACKGROUND_LOCATION the runner does not announce
+      residency_observation_v1 and the server sends the check-in fallback
+      instead. POST_NOTIFICATIONS and ACCESS_WIFI_STATE are harmless without
+      observation (reminders, the Wi-Fi state already read by DeepSense).
     -->
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+    <!-- Android 9 (API 28): Activity Recognition's install-time permission. -->
+    <uses-permission android:name="com.google.android.gms.permission.ACTIVITY_RECOGNITION" android:maxSdkVersion="28" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
 
     <!--
       Package visibility (Android 11+): lets the Flows runner see whether a
@@ -78,6 +100,34 @@
         <receiver
             android:name=".address.AddressNotificationReceiver"
             android:exported="false" />
+
+        <!-- Background observation (Phase 2). The setup screen, the receiver
+             of Play services wake-ups (geofences, fused updates, activity
+             transitions: only this app's own PendingIntents reach it), and the
+             receiver that registers them again after a reboot or an app
+             update. None is exported; the system still delivers
+             BOOT_COMPLETED to a receiver that is not (as WorkManager's own
+             RescheduleReceiver relies on). No service is declared: the module
+             never runs a foreground service (SDK-17). -->
+        <activity
+            android:name=".address.ObservationSetupActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.UseSense" />
+
+        <receiver
+            android:name=".address.ObservationReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".address.ObservationBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
 
         <!-- Hands a camera app the file to write a location step's photo into.
              The SDK's own subclass and authority, so it cannot collide with a

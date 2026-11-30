@@ -419,12 +419,41 @@ internal class FlowsActivity : ComponentActivity() {
                 if (AddressCapture.renderable(action.config)) installAddressSurface(action.config) else askForAddressForm()
             is PendingAction.CaptureCheckIn -> installCheckInSurface(action)
             is PendingAction.CaptureDoor -> installDoorSurface(action)
+            is PendingAction.Observation -> launchObservationSetup(action)
             is PendingAction.Info -> installInfoSurface(action.info)
             is PendingAction.RedirectToConsent -> launchConsent(action.consentUrl)
             // Unreachable (isAwaitingReview above), kept for an exhaustive when.
             is PendingAction.AwaitReview -> showReviewScreen()
             is PendingAction.Unsupported -> showUnsupportedStep(action)
         }
+    }
+
+    // ── Background observation setup (Human at Address Phase 2) ─────────────
+
+    /**
+     * The setup's answer: done (hand the run back as pending,
+     * awaiting_observation, SDK-39), the run to read again (the window
+     * ended), or the person left on the first screen (the run is cancelled,
+     * as when they leave the face capture).
+     */
+    private val observationSetup = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { result ->
+        com.usesense.sdk.address.ObservationSetupActivity.current = null
+        val v = view
+        when (result.resultCode) {
+            RESULT_OK -> {
+                val runId = v?.id ?: options.flowRunId
+                reportSuccess(FlowRunResult(runId, FlowRunState.PENDING, null).apply { pendingReason = FlowRunResult.AWAITING_OBSERVATION })
+            }
+            com.usesense.sdk.address.ObservationSetupActivity.RESULT_RELOAD -> lifecycleScope.launch { load() }
+            else -> lifecycleScope.launch { cancelRun() }
+        }
+    }
+
+    private fun launchObservationSetup(action: PendingAction.Observation) {
+        showSpinner()
+        com.usesense.sdk.address.ObservationSetupActivity.current =
+            com.usesense.sdk.address.ObservationSetupActivity.Pending(client, options.apiBaseUrl, action.windowId, action.config)
+        observationSetup.launch(com.usesense.sdk.address.ObservationSetupActivity.intent(this))
     }
 
     private fun pollUntilActionable() {

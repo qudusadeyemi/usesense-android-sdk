@@ -323,6 +323,15 @@ sealed class PendingAction {
      */
     data class CaptureDoor(val toolId: String?, val minPhotos: Int = 1, val maxPhotos: Int = 3) : PendingAction()
 
+    /**
+     * Background observation (`residency_observation_v1`, Human at Address
+     * Phase 2): the setup in stages, then the run is handed back to the host
+     * with state `pending` and [FlowRunResult.pendingReason]
+     * `awaiting_observation`. Only sent to a client that announced the
+     * capability.
+     */
+    data class Observation(val stepId: String?, val windowId: String?, val config: ObservationActionConfig) : PendingAction()
+
     /** Device Trust with no camera: post the device's signals with [nonce]. */
     data class CaptureDevice(val toolId: String?, val nonce: String?) : PendingAction()
     data class Info(val info: InfoAction) : PendingAction()
@@ -419,6 +428,11 @@ sealed class PendingAction {
                     }
                     else -> Unsupported(kind = "capture:$capture", reason = "Unknown capture variant: $capture")
                 }
+                "observation" -> Observation(
+                    stepId = raw.optStringOrNull("step_id") ?: raw.optStringOrNull("stepId"),
+                    windowId = raw.optStringOrNull("window_id"),
+                    config = ObservationActionConfig.decode(raw.optJSONObject("observationConfig")),
+                )
                 "info" -> Info(InfoAction.decode(raw))
                 "redirect_to_consent" -> RedirectToConsent(consentUrl = raw.optString("consentUrl"))
                 "await_review" -> AwaitReview(
@@ -537,7 +551,22 @@ data class FlowRunResult(
     val flowRunId: String,
     val state: FlowRunState,
     val outcome: FlowOutcome?,
-)
+) {
+    /**
+     * Why a run handed back in state PENDING is waiting:
+     * [AWAITING_OBSERVATION] after the address observation setup (Human at
+     * Address, SDK-39): the phone now confirms the address over a few
+     * nights, or the person checks in, and the decision arrives later by
+     * webhook. Null otherwise. Not part of equals, so existing comparisons
+     * are unchanged.
+     */
+    var pendingReason: String? = null
+        internal set
+
+    companion object {
+        const val AWAITING_OBSERVATION = "awaiting_observation"
+    }
+}
 
 /** Options for `UseSenseFlows.run(...)`. */
 data class RunFlowOptions(
