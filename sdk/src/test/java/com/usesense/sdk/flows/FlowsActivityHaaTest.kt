@@ -515,4 +515,62 @@ class FlowsActivityHaaTest {
         waitFor("the check-in surface to go") { activity.read<Any?>("checkInState") == null }
         assertEquals(emptyList<String>(), recorder.events.toList())
     }
+
+    @Test
+    fun `an in-run check-in attaches a Play Integrity attestation over the run's nonce, burst and session (D1)`() {
+        val nonce = "an_" + "B".repeat(43)
+        val far = "2099-01-01T00:00:00Z"
+        currentView = view("step_c", checkInAction.trimEnd().removeSuffix("}") + ""","checkInConfig":{"attestation_nonce":"$nonce","attestation_nonce_expires_at":"$far"}}""")
+        val before = CheckInAttestation.tokenSource
+        val asked = CopyOnWriteArrayList<String>()
+        CheckInAttestation.tokenSource = { _, data -> asked += data; "pi.token" }
+        try {
+            val activity = launch().get()
+            submitCheckIn(activity, HaaBurst.encode("b_1", emptyList()))
+            waitFor("the advance") { requests.any { it.second.endsWith("/advance") } }
+            val inputs = JSONObject(requests.single { it.second.endsWith("/advance") }.third).getJSONObject("inputs")
+            assertEquals(setOf("burst", "session_id", "attestation"), inputs.keys().asSequence().toSet())
+            assertEquals(
+                """{"kind":"play_integrity","nonce":"$nonce","token":"pi.token","package_name":"${app.packageName}"}""",
+                inputs.getJSONObject("attestation").toString(),
+            )
+            assertEquals(listOf("$nonce|b_1|ses_9"), asked.toList())
+        } finally {
+            CheckInAttestation.tokenSource = before
+        }
+    }
+
+    @Test
+    fun `an expired in-run nonce is replaced by the newest one from the run, and no token still sends the check-in`() {
+        val old = "an_" + "C".repeat(43)
+        val fresh = "an_" + "D".repeat(43)
+        currentView = view("step_c", checkInAction.trimEnd().removeSuffix("}") + ""","checkInConfig":{"attestation_nonce":"$old","attestation_nonce_expires_at":"2020-01-01T00:00:00Z"}}""")
+        val before = CheckInAttestation.tokenSource
+        val asked = CopyOnWriteArrayList<String>()
+        CheckInAttestation.tokenSource = { _, data -> asked += data; "pi.token" }
+        try {
+            val activity = launch().get()
+            waitFor("the check-in surface") { activity.read<Any?>("checkInState") != null }
+            currentView = view("step_c", checkInAction.trimEnd().removeSuffix("}") + ""","checkInConfig":{"attestation_nonce":"$fresh","attestation_nonce_expires_at":"2099-01-01T00:00:00Z"}}""")
+            submitCheckIn(activity, HaaBurst.encode("b_1", emptyList()))
+            waitFor("the advance") { requests.any { it.second.endsWith("/advance") } }
+            assertEquals(listOf("$fresh|b_1|ses_9"), asked.toList())
+            assertEquals(fresh, JSONObject(requests.single { it.second.endsWith("/advance") }.third).getJSONObject("inputs").getJSONObject("attestation").getString("nonce"))
+        } finally {
+            CheckInAttestation.tokenSource = before
+        }
+        // No token at all: the check-in goes without an attestation.
+        requests.clear()
+        CheckInAttestation.tokenSource = { _, _ -> null }
+        try {
+            currentView = view("step_c2", checkInAction.trimEnd().removeSuffix("}") + ""","checkInConfig":{"attestation_nonce":"$fresh","attestation_nonce_expires_at":"2099-01-01T00:00:00Z"}}""")
+            val activity = launch().get()
+            submitCheckIn(activity, HaaBurst.encode("b_2", emptyList()))
+            waitFor("the advance") { requests.any { it.second.endsWith("/advance") } }
+            val inputs = JSONObject(requests.single { it.second.endsWith("/advance") }.third).getJSONObject("inputs")
+            assertEquals(setOf("burst", "session_id"), inputs.keys().asSequence().toSet())
+        } finally {
+            CheckInAttestation.tokenSource = before
+        }
+    }
 }

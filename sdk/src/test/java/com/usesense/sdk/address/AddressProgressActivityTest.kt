@@ -39,9 +39,11 @@ class AddressProgressActivityTest {
     private val requests = CopyOnWriteArrayList<RecordedRequest>()
     @Volatile private var exchange: MockResponse = MockResponse().setBody("""{"token":"obs_tok","token_type":"observation","window_id":"win_1","expires_at":"2099-01-01T00:00:00Z","attestation_tier":"none"}""")
 
+    private val attestNonce = "an_" + "E".repeat(43)
     @Volatile private var initSession: MockResponse = MockResponse().setBody(
         """{"session_id":"ses_1","session_token":"t","nonce":"n","policy":{"requires_audio":false,"requires_stepup":false,"challenge_type":"none"},
-           "upload":{"max_frames":24,"target_fps":6,"capture_duration_ms":4000}}""",
+           "upload":{"max_frames":24,"target_fps":6,"capture_duration_ms":4000},"environment":"sandbox",
+           "attestation_nonce":"$attestNonce","attestation_nonce_expires_at":"2099-01-01T00:00:00Z"}""",
     )
     @Volatile private var progress = """{"window_id":"win_1","profile":"home","route":"passive","state":"observing","units":{"confirmed":1,"needed":3},
         "days":[],"ends_at":"2026-12-06T22:00:00Z","health":{"state":"working"},"next_action":{"kind":"none"}}"""
@@ -352,12 +354,85 @@ class AddressProgressActivityTest {
         val burst = com.usesense.sdk.flows.HaaBurst.encode("b_1", emptyList())
         val fn = AddressProgressActivity::class.members.first { it.name == "submitCheckIn" }
         fn.isAccessible = true
-        kotlinx.coroutines.runBlocking { fn.callSuspend(a, token, burst, "ses_7") }
+        kotlinx.coroutines.runBlocking { fn.callSuspend(a, token, burst, "ses_7", null) }
         val sub = requests.single { it.path!!.endsWith("/check-ins") }
         assertEquals("/v1/address/windows/win_1/check-ins", sub.path)
         assertEquals("Bearer obs_tok", sub.getHeader("Authorization"))
         assertEquals("""{"burst":{"burst_id":"b_1","readings":[]},"session_id":"ses_7"}""", sub.body.readUtf8())
         assertTrue(a.state().checkInResult!!.contains("did not match"))
         assertEquals(false, a.state().checkInGood)
+    }
+
+    private fun startOutOfRunCheckIn(): org.robolectric.android.controller.ActivityController<AddressProgressActivity> {
+        progress = progress.replace(""""next_action":{"kind":"none"}""", """"next_action":{"kind":"check_in","available_now":true}""")
+        val intent = Intent(app, AddressProgressActivity::class.java)
+            .putExtra(AddressProgressActivity.EXTRA_API, api())
+            .putExtra(AddressProgressActivity.EXTRA_LINK, "usesense-address://prompt?n=n1&w=win_1&code=abcDEF123456")
+        val controller = Robolectric.buildActivity(AddressProgressActivity::class.java, intent).setup()
+        waitFor("progress") { controller.get().state().progress != null }
+        AddressProgressActivity::class.java.getDeclaredMethod("startCheckIn").apply { isAccessible = true }.invoke(controller.get())
+        return controller
+    }
+
+    @Test
+    fun `an out-of-run check-in runs the selfie in the window's environment, never AUTO (A15)`() {
+        val controller = startOutOfRunCheckIn()
+        waitFor("the face capture") { com.usesense.sdk.ui.CaptureLaunches.allForTest().isNotEmpty() }
+        assertEquals(com.usesense.sdk.UseSenseEnvironment.SANDBOX, com.usesense.sdk.ui.CaptureLaunches.allForTest().single().config.environment)
+        assertNotNull(controller)
+    }
+
+    @Test
+    fun `an out-of-run init-session without an environment starts no selfie (A15)`() {
+        initSession = MockResponse().setBody(
+            """{"session_id":"ses_1","session_token":"t","nonce":"n","policy":{"requires_audio":false,"requires_stepup":false,"challenge_type":"none"},
+               "upload":{"max_frames":24,"target_fps":6,"capture_duration_ms":4000}}""",
+        )
+        val controller = startOutOfRunCheckIn()
+        waitFor("the notice") { controller.get().state().notice != null }
+        assertTrue(com.usesense.sdk.ui.CaptureLaunches.allForTest().isEmpty())
+        assertNull(controller.get().state().checkInStatus)
+    }
+
+    @Test
+    fun `an out-of-run check-in attaches an attestation over the init-session's nonce, the burst and the selfie's session (D1)`() {
+        val before = com.usesense.sdk.flows.CheckInAttestation.tokenSource
+        val asked = CopyOnWriteArrayList<String>()
+        com.usesense.sdk.flows.CheckInAttestation.tokenSource = { _, data -> asked += data; "pi.token" }
+        try {
+            val controller = startOutOfRunCheckIn()
+            waitFor("the face capture") { com.usesense.sdk.ui.CaptureLaunches.allForTest().isNotEmpty() }
+            com.usesense.sdk.ui.CaptureLaunches.allForTest().single().callback!!
+                .onSuccess(com.usesense.sdk.UseSenseResult("ses_1", "enrollment", null, "APPROVE", "t"))
+            waitFor("the check-in") { requests.any { it.path!!.endsWith("/check-ins") } }
+            val body = JSONObject(requests.single { it.path!!.endsWith("/check-ins") }.body.readUtf8())
+            assertEquals(setOf("burst", "session_id", "attestation"), body.keys().asSequence().toSet())
+            val burstId = body.getJSONObject("burst").getString("burst_id")
+            assertEquals(listOf("$attestNonce|$burstId|ses_1"), asked.toList())
+            assertEquals(
+                """{"kind":"play_integrity","nonce":"$attestNonce","token":"pi.token","package_name":"${app.packageName}"}""",
+                body.getJSONObject("attestation").toString(),
+            )
+            waitFor("the answer") { controller.get().state().checkInResult != null }
+        } finally {
+            com.usesense.sdk.flows.CheckInAttestation.tokenSource = before
+        }
+    }
+
+    @Test
+    fun `an out-of-run check-in whose token cannot be had goes without an attestation (D1)`() {
+        val before = com.usesense.sdk.flows.CheckInAttestation.tokenSource
+        com.usesense.sdk.flows.CheckInAttestation.tokenSource = { _, _ -> null }
+        try {
+            startOutOfRunCheckIn()
+            waitFor("the face capture") { com.usesense.sdk.ui.CaptureLaunches.allForTest().isNotEmpty() }
+            com.usesense.sdk.ui.CaptureLaunches.allForTest().single().callback!!
+                .onSuccess(com.usesense.sdk.UseSenseResult("ses_1", "enrollment", null, "APPROVE", "t"))
+            waitFor("the check-in") { requests.any { it.path!!.endsWith("/check-ins") } }
+            val body = JSONObject(requests.single { it.path!!.endsWith("/check-ins") }.body.readUtf8())
+            assertEquals(setOf("burst", "session_id"), body.keys().asSequence().toSet())
+        } finally {
+            com.usesense.sdk.flows.CheckInAttestation.tokenSource = before
+        }
     }
 }

@@ -307,34 +307,46 @@ internal class AddressProgressActivity : ComponentActivity() {
         val token = store.token() ?: return endCheckIn(state, null)
         state.checkInStatus = "Next, a selfie"
         val client = AddressClient(token.apiBaseUrl)
-        val session = try {
-            withContext(Dispatchers.IO) { com.usesense.sdk.flows.FlowsClient.decodeSession(client.checkInInitSession(token)) }
+        // Each init-session starts a face session with its own nonce, bound to it.
+        val nonces = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
+        fun initSession(): Pair<com.usesense.sdk.api.models.CreateSessionResponse, com.usesense.sdk.flows.CheckInCapture.OutOfRunSession> {
+            val raw = client.checkInInitSession(token)
+            val extra = com.usesense.sdk.flows.CheckInCapture.decodeOutOfRunSession(raw)
+            val created = com.usesense.sdk.flows.FlowsClient.decodeSession(raw)
+            extra.attestationNonce?.let { nonces[created.sessionId] = it to extra.attestationNonceExpiresAtMs }
+            return created to extra
+        }
+        val (session, extra) = try {
+            withContext(Dispatchers.IO) { initSession() }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Throwable) {
             return endCheckIn(state, "We could not start the check-in. Check your connection and try again.")
         }
+        // A15: the face capture runs in the window's environment, as the server says; never AUTO.
+        val environment = com.usesense.sdk.flows.CheckInCapture.environmentOf(extra.environment)
+            ?: return endCheckIn(state, "We could not start the check-in. Please try again later.")
         val config = (com.usesense.sdk.UseSense.currentConfig ?: com.usesense.sdk.UseSenseConfig(apiKey = "address_check_in")).copy(
             apiKey = "address_check_in",
-            environment = com.usesense.sdk.UseSenseEnvironment.AUTO,
+            environment = environment,
             baseUrl = token.apiBaseUrl.trimEnd('/'),
             showResultScreens = false,
         )
         // The answer may come back to another instance of this screen (A8):
         // the callback holds the session, the store and the app, never this activity.
-        val callback = checkInCallback(applicationContext, store, this.session.state, token, burst)
+        val callback = checkInCallback(applicationContext, store, this.session.state, token, burst, nonces)
         com.usesense.sdk.ui.HostedPageActivity.startWithPrebuiltSession(
             context = this,
             config = config,
             response = session,
             sessionType = com.usesense.sdk.SessionType.ENROLLMENT,
             callback = callback,
-            refreshSession = { withContext(Dispatchers.IO) { com.usesense.sdk.flows.FlowsClient.decodeSession(client.checkInInitSession(token)) } },
+            refreshSession = { withContext(Dispatchers.IO) { initSession().first } },
         )
     }
 
-    private suspend fun submitCheckIn(token: AddressToken, burst: org.json.JSONObject, sessionId: String) =
-        submitCheckInFor(applicationContext, store, state, token, burst, sessionId)
+    private suspend fun submitCheckIn(token: AddressToken, burst: org.json.JSONObject, sessionId: String, attestation: org.json.JSONObject? = null) =
+        submitCheckInFor(applicationContext, store, state, token, burst, sessionId, attestation)
 
     private fun reschedule() {
         AddressNotifications.reschedule(this, store)
@@ -563,9 +575,17 @@ internal class AddressProgressActivity : ComponentActivity() {
             state: ProgressScreenState,
             token: AddressToken,
             burst: org.json.JSONObject,
+            nonces: Map<String, Pair<String, Long>>,
         ) = object : com.usesense.sdk.UseSenseCallback {
             override fun onSuccess(result: com.usesense.sdk.UseSenseResult) {
-                workScope.launch { submitCheckInFor(app, store, state, token, burst, result.sessionId) }
+                workScope.launch {
+                    // The nonce of the session this selfie used. An expired one is not replaced:
+                    // a new init-session would start another face session, so the check-in goes without.
+                    state.checkInStatus = "Sending your check-in"
+                    val n = nonces[result.sessionId]
+                    val attestation = com.usesense.sdk.flows.CheckInAttestation.attest(app, n?.first, n?.second ?: 0L, burst, result.sessionId)
+                    submitCheckInFor(app, store, state, token, burst, result.sessionId, attestation)
+                }
             }
 
             override fun onError(error: com.usesense.sdk.UseSenseError) {
@@ -584,10 +604,11 @@ internal class AddressProgressActivity : ComponentActivity() {
             token: AddressToken,
             burst: org.json.JSONObject,
             sessionId: String,
+            attestation: org.json.JSONObject?,
         ) {
             state.checkInStatus = "Sending your check-in"
             val answer = try {
-                withContext(Dispatchers.IO) { AddressClient(token.apiBaseUrl).submitCheckIn(token, burst, sessionId) }
+                withContext(Dispatchers.IO) { AddressClient(token.apiBaseUrl).submitCheckIn(token, burst, sessionId, attestation) }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Throwable) {

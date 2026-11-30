@@ -44,6 +44,10 @@ class AddressCaptureTest {
     fun `check-in and door steps decode as their kinds`() {
         val checkIn = PendingAction.decode(JSONObject("""{"kind":"capture","capture":"check_in","toolId":"residency_digital"}"""))
         assertEquals(PendingAction.CaptureCheckIn("residency_digital"), checkIn)
+        val withNonce = PendingAction.decode(JSONObject("""{"kind":"capture","capture":"check_in","toolId":"residency_digital","window_id":"w",
+            "checkInConfig":{"attestation_nonce":"an_x","attestation_nonce_expires_at":"2026-11-30T10:10:00Z"}}""")) as PendingAction.CaptureCheckIn
+        assertEquals("an_x", withNonce.attestationNonce)
+        assertEquals(java.time.Instant.parse("2026-11-30T10:10:00Z").toEpochMilli(), withNonce.attestationNonceExpiresAtMs)
         val door = PendingAction.decode(JSONObject("""{"kind":"capture","capture":"door"}"""))
         assertEquals(PendingAction.CaptureDoor(null), door)
     }

@@ -72,11 +72,11 @@ internal class AddressClient(
 
     /**
      * A check-in out of a run, step 3: `POST /v1/address/windows/:id/check-ins`
-     * with `{burst, session_id}`. Answers `{result, unit_date?, message_key}`.
+     * with `{burst, session_id, attestation?}`. Answers `{result, unit_date?, message_key}`.
      */
-    fun submitCheckIn(token: AddressToken, burst: JSONObject, sessionId: String): JSONObject {
+    fun submitCheckIn(token: AddressToken, burst: JSONObject, sessionId: String, attestation: JSONObject? = null): JSONObject {
         val window = token.windowId ?: throw FlowError(FlowError.Code.UNKNOWN, "No window to check in to")
-        val body = com.usesense.sdk.flows.CheckInCapture.encodeInputs(burst, sessionId)
+        val body = com.usesense.sdk.flows.CheckInCapture.encodeInputs(burst, sessionId, attestation)
         return send(builder("/v1/address/windows/${enc(window)}/check-ins", token.token).post(body.toString().toRequestBody(json)).build())
             ?: throw FlowError(FlowError.Code.UNKNOWN, "Empty check-in answer")
     }

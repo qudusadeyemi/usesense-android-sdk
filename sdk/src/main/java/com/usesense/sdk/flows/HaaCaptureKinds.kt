@@ -167,8 +167,34 @@ internal object CheckInCapture {
      * `{"burst": <burst>, "session_id": "<face session id>"}`.
      */
     @JvmStatic
-    fun encodeInputs(burst: JSONObject, sessionId: String): JSONObject =
-        JSONObject().put("burst", burst).put("session_id", sessionId)
+    @JvmOverloads
+    fun encodeInputs(burst: JSONObject, sessionId: String, attestation: JSONObject? = null): JSONObject =
+        JSONObject().put("burst", burst).put("session_id", sessionId).apply { attestation?.let { put("attestation", it) } }
+
+    /**
+     * What `POST /v1/address/windows/:id/check-ins/init-session` adds to the
+     * face session: the window's environment (required; the face capture
+     * runs in it, A15) and the attestation nonce bound to that session.
+     */
+    data class OutOfRunSession(val environment: String?, val attestationNonce: String?, val attestationNonceExpiresAtMs: Long)
+
+    @JvmStatic
+    fun decodeOutOfRunSession(o: JSONObject): OutOfRunSession = OutOfRunSession(
+        environment = o.optString("environment", "").takeIf { it == "sandbox" || it == "production" },
+        attestationNonce = o.optString("attestation_nonce", "").takeIf { it.isNotEmpty() && !o.isNull("attestation_nonce") },
+        attestationNonceExpiresAtMs = isoMs(o.optString("attestation_nonce_expires_at", "")),
+    )
+
+    /** The face capture's environment for the init-session's `environment`; null when it is missing or unknown (never AUTO). */
+    @JvmStatic
+    fun environmentOf(environment: String?): com.usesense.sdk.UseSenseEnvironment? = when (environment) {
+        "sandbox" -> com.usesense.sdk.UseSenseEnvironment.SANDBOX
+        "production" -> com.usesense.sdk.UseSenseEnvironment.PRODUCTION
+        else -> null
+    }
+
+    internal fun isoMs(v: String): Long = if (v.isEmpty()) 0L else runCatching { java.time.Instant.parse(v).toEpochMilli() }.getOrNull()
+        ?: runCatching { java.time.OffsetDateTime.parse(v).toInstant().toEpochMilli() }.getOrDefault(0L)
 
     /** The server's check-in result: `{result, unit_date?, message_key}`. */
     data class Result(val result: String, val unitDate: String?, val messageKey: String?)
@@ -221,6 +247,89 @@ internal object CheckInCapture {
             else -> "Thanks. We have your check-in."
         }
     }
+}
+
+/**
+ * A check-in's platform attestation (contract, "Attestation", decided D1).
+ * The server alone sets the tier from it; nothing here can refuse a
+ * check-in, so when no token can be had the check-in goes without one.
+ *
+ * Attested data `D = "<nonce>|<burst_id>|<session_id>"` (UTF-8, the exact
+ * strings sent in the same request), `H = SHA-256(D)`. Play Integrity
+ * Standard `requestHash` = lowercase hex of H; the Classic API's `nonce` =
+ * base64url of H without padding is the fallback. This is the binding the
+ * Device Trust step already uses (PlayIntegrityNonceBinding) applied to D.
+ */
+internal object CheckInAttestation {
+    const val KIND = "play_integrity"
+
+    /** How long the Standard request may take before the Classic one is tried. */
+    const val STANDARD_WAIT_MS = 8_000L
+
+    /** The most the whole attestation may hold up a check-in. */
+    const val TOTAL_WAIT_MS = 15_000L
+
+    @JvmStatic
+    fun attestedData(nonce: String, burstId: String, sessionId: String): String = "$nonce|$burstId|$sessionId"
+
+    /** Standard API requestHash: lowercase hex of SHA-256(D), 64 characters. */
+    @JvmStatic
+    fun requestHash(nonce: String, burstId: String, sessionId: String): String =
+        com.usesense.sdk.signals.PlayIntegrityNonceBinding.requestHash(attestedData(nonce, burstId, sessionId))
+
+    /** Classic API nonce: base64url of SHA-256(D) without padding. */
+    @JvmStatic
+    fun classicNonce(nonce: String, burstId: String, sessionId: String): String =
+        com.usesense.sdk.signals.PlayIntegrityNonceBinding.classicNonce(attestedData(nonce, burstId, sessionId))
+
+    /** `{kind: "play_integrity", nonce, token, package_name}`. */
+    @JvmStatic
+    fun encode(nonce: String, token: String, packageName: String): JSONObject =
+        JSONObject().put("kind", KIND).put("nonce", nonce).put("token", token).put("package_name", packageName)
+
+    /**
+     * Gets a Play Integrity token over D: Standard with requestHash first,
+     * then Classic with the base64url nonce (the Device Trust collector's
+     * nonce-bound request). Null when there is none. Tests replace it.
+     */
+    @Volatile
+    internal var tokenSource: suspend (Context, String) -> String? = { context, data -> playIntegrityToken(context, data) }
+
+    private val warmUp = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+
+    private suspend fun playIntegrityToken(context: Context, data: String): String? {
+        val project = com.usesense.sdk.UseSense.currentConfig?.googleCloudProjectNumber
+            ?: com.usesense.sdk.UseSenseConfig.DEFAULT_GOOGLE_CLOUD_PROJECT_NUMBER
+        val collector = com.usesense.sdk.signals.DeviceSignalCollector(context.applicationContext, project)
+        return try {
+            val r = collector.requestNonceBoundPlayIntegrityToken(warmUp, data, STANDARD_WAIT_MS)
+            if (r.hasToken) collector.integrityToken else null
+        } finally {
+            runCatching { collector.release() }
+        }
+    }
+
+    /**
+     * The `attestation` input for this check-in, or null to send it without
+     * one: no nonce, a nonce already expired at [nowMs] (the caller reads a
+     * newer one where it can), or no token within [TOTAL_WAIT_MS]. Never
+     * throws.
+     */
+    suspend fun attest(context: Context, nonce: String?, nonceExpiresAtMs: Long, burst: JSONObject, sessionId: String, nowMs: Long = System.currentTimeMillis()): JSONObject? {
+        if (nonce.isNullOrEmpty() || isExpired(nonceExpiresAtMs, nowMs)) return null
+        val burstId = burst.optString("burst_id", "").takeIf { it.isNotEmpty() } ?: return null
+        val token = try {
+            kotlinx.coroutines.withTimeoutOrNull(TOTAL_WAIT_MS) { tokenSource(context, attestedData(nonce, burstId, sessionId)) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+        return token?.takeIf { it.isNotEmpty() }?.let { encode(nonce, it, context.packageName) }
+    }
+
+    @JvmStatic
+    fun isExpired(expiresAtMs: Long, nowMs: Long): Boolean = expiresAtMs in 1..nowMs
 }
 
 /**

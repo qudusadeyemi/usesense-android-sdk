@@ -214,4 +214,69 @@ class HaaCaptureKindsTest {
         val already = CheckInCapture.resultText(CheckInCapture.Result("duplicate_date", "2026-12-01", "check_in.already_counted"))
         assertTrue(already.contains("already have a check-in for this day"))
     }
+
+    // ── Attestation (contract, "Attestation", D1) ───────────────────────────
+
+    private val nonce = "an_" + "A".repeat(43)
+    private val burstId = "3f1c2a54-6b1e-4d2a-9c3e-0a1b2c3d4e5f"
+
+    @Test
+    fun `the attested data is nonce, burst_id and session_id joined by bars, hashed with SHA-256`() {
+        assertEquals("$nonce|$burstId|ses_42", CheckInAttestation.attestedData(nonce, burstId, "ses_42"))
+        // Computed independently: sha256(b"an_AAA...A|3f1c...|ses_42").
+        assertEquals("3260462f95f9cbed7d722bda1c8984a5932f6d57d0d9a89b71dbbf7afe7e96ea", CheckInAttestation.requestHash(nonce, burstId, "ses_42"))
+        assertEquals("MmBGL5X5y-19civaHImEpZMvbVfQ2aibcdu_ev5-luo", CheckInAttestation.classicNonce(nonce, burstId, "ses_42"))
+    }
+
+    @Test
+    fun `the attestation input has exactly kind, nonce, token and package_name, and rides beside burst and session_id`() {
+        val a = CheckInAttestation.encode(nonce, "tok.jws", "com.example.app")
+        assertEquals(
+            mapOf("kind" to "play_integrity", "nonce" to nonce, "token" to "tok.jws", "package_name" to "com.example.app"),
+            a.keys().asSequence().associateWith { a.get(it) },
+        )
+        val inputs = CheckInCapture.encodeInputs(HaaBurst.encode(burstId, emptyList()), "ses_42", a)
+        assertEquals(setOf("burst", "session_id", "attestation"), inputs.keys().asSequence().toSet())
+        assertEquals(setOf("burst", "session_id"), CheckInCapture.encodeInputs(HaaBurst.encode(burstId, emptyList()), "ses_42").keys().asSequence().toSet())
+    }
+
+    @Test
+    fun `attest asks for a token over the attested data, and gives none rather than blocking`() {
+        val context = io.mockk.mockk<android.content.Context>()
+        io.mockk.every { context.packageName } returns "com.example.app"
+        val burst = HaaBurst.encode(burstId, emptyList())
+        val before = CheckInAttestation.tokenSource
+        try {
+            var asked: String? = null
+            CheckInAttestation.tokenSource = { _, data -> asked = data; "tok.jws" }
+            val a = kotlinx.coroutines.runBlocking { CheckInAttestation.attest(context, nonce, end + 60_000, burst, "ses_42", nowMs = end) }!!
+            assertEquals("$nonce|$burstId|ses_42", asked)
+            assertEquals("tok.jws", a.getString("token"))
+            assertEquals("com.example.app", a.getString("package_name"))
+            assertEquals(nonce, a.getString("nonce"))
+
+            assertNull("no nonce", kotlinx.coroutines.runBlocking { CheckInAttestation.attest(context, null, 0, burst, "ses_42") })
+            assertNull("expired nonce", kotlinx.coroutines.runBlocking { CheckInAttestation.attest(context, nonce, end - 1, burst, "ses_42", nowMs = end) })
+            CheckInAttestation.tokenSource = { _, _ -> null }
+            assertNull("no token", kotlinx.coroutines.runBlocking { CheckInAttestation.attest(context, nonce, 0, burst, "ses_42") })
+            CheckInAttestation.tokenSource = { _, _ -> throw IllegalStateException("Play services missing") }
+            assertNull("a failure", kotlinx.coroutines.runBlocking { CheckInAttestation.attest(context, nonce, 0, burst, "ses_42") })
+        } finally {
+            CheckInAttestation.tokenSource = before
+        }
+    }
+
+    @Test
+    fun `the out-of-run init-session gives the environment and the nonce bound to its session (A15)`() {
+        val o = JSONObject("""{"session_id":"ses_1","environment":"sandbox","attestation_nonce":"$nonce","attestation_nonce_expires_at":"2026-11-30T10:10:00Z"}""")
+        val d = CheckInCapture.decodeOutOfRunSession(o)
+        assertEquals("sandbox", d.environment)
+        assertEquals(nonce, d.attestationNonce)
+        assertEquals(java.time.Instant.parse("2026-11-30T10:10:00Z").toEpochMilli(), d.attestationNonceExpiresAtMs)
+        assertEquals(com.usesense.sdk.UseSenseEnvironment.SANDBOX, CheckInCapture.environmentOf("sandbox"))
+        assertEquals(com.usesense.sdk.UseSenseEnvironment.PRODUCTION, CheckInCapture.environmentOf("production"))
+        assertNull("never AUTO", CheckInCapture.environmentOf(null))
+        assertNull(CheckInCapture.environmentOf("staging"))
+        assertNull(CheckInCapture.decodeOutOfRunSession(JSONObject("""{"session_id":"s"}""")).attestationNonce)
+    }
 }

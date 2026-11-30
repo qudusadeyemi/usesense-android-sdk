@@ -2139,8 +2139,9 @@ internal class FlowsActivity : ComponentActivity() {
         state.stage = CheckInScreenState.Stage.SUBMITTING
         state.status = "Sending your check-in"
         lifecycleScope.launch {
+            val attestation = checkInAttestation(burst, result.sessionId)
             val (next, body) = try {
-                withContext(Dispatchers.IO) { client.advanceWithBody(CheckInCapture.encodeInputs(burst, result.sessionId)) }
+                withContext(Dispatchers.IO) { client.advanceWithBody(CheckInCapture.encodeInputs(burst, result.sessionId, attestation)) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: FlowError) {
@@ -2166,6 +2167,21 @@ internal class FlowsActivity : ComponentActivity() {
             state.busy = false
             state.stage = CheckInScreenState.Stage.RESULT
         }
+    }
+
+    /**
+     * The check-in's attestation over the run's nonce (contract,
+     * "Attestation"). A nonce that expired while the person was busy is
+     * replaced by the newest one: the run is read again. Never blocks the
+     * check-in: no nonce or no token sends it without one.
+     */
+    private suspend fun checkInAttestation(burst: JSONObject, sessionId: String): JSONObject? {
+        var action = view?.pendingAction as? PendingAction.CaptureCheckIn ?: return null
+        if (action.attestationNonce != null && CheckInAttestation.isExpired(action.attestationNonceExpiresAtMs, System.currentTimeMillis())) {
+            val fresh = runCatching { withContext(Dispatchers.IO) { client.get() } }.getOrNull()
+            action = fresh?.pendingAction as? PendingAction.CaptureCheckIn ?: return null
+        }
+        return CheckInAttestation.attest(applicationContext, action.attestationNonce, action.attestationNonceExpiresAtMs, burst, sessionId)
     }
 
     private fun installDoorSurface(action: PendingAction.CaptureDoor) {

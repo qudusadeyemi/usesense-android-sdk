@@ -297,7 +297,17 @@ sealed class PendingAction {
      * Check-in (`check_in_v1`): a location burst and a selfie, submitted
      * together. Only sent to a client that announced the capability.
      */
-    data class CaptureCheckIn(val toolId: String?) : PendingAction()
+    data class CaptureCheckIn(
+        val toolId: String?,
+        /**
+         * `checkInConfig.attestation_nonce`: what the check-in's Play
+         * Integrity attestation is made over (contract, "Attestation").
+         * Single use; null for a server that sends none.
+         */
+        val attestationNonce: String? = null,
+        /** `checkInConfig.attestation_nonce_expires_at`, UTC milliseconds; 0 when not given. */
+        val attestationNonceExpiresAtMs: Long = 0L,
+    ) : PendingAction()
 
     /**
      * Door photos (`door_photo_v1`): one to three photos of the front of the
@@ -372,7 +382,14 @@ sealed class PendingAction {
                     // only the map is still this kind; the runner asks the server
                     // for its form fallback instead (AddressCapture.formFallbackInputs).
                     "address" -> CaptureAddress(AddressCaptureConfig.decode(raw))
-                    "check_in" -> CaptureCheckIn(toolId = raw.opt("toolId") as? String)
+                    "check_in" -> {
+                        val cfg = raw.optJSONObject("checkInConfig")
+                        CaptureCheckIn(
+                            toolId = raw.opt("toolId") as? String,
+                            attestationNonce = cfg?.optStringOrNull("attestation_nonce"),
+                            attestationNonceExpiresAtMs = CheckInCapture.isoMs(cfg?.optString("attestation_nonce_expires_at", "") ?: ""),
+                        )
+                    }
                     "door" -> {
                         val max = raw.optInt("max_photos", 3).coerceIn(1, 3)
                         CaptureDoor(
