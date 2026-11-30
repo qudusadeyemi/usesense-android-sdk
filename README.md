@@ -166,7 +166,7 @@ UseSense.startVerification(
 
 ## Run a Flow
 
-Flows are the main integration path: you build the steps (consent, forms, documents, face capture, registry checks, review) in the dashboard, and the SDK runs them. No API key ships in the app.
+Flows are the main integration path: you build the steps (consent, forms, documents, face capture, location, registry checks, review) in the dashboard, and the SDK runs them. No API key ships in the app.
 
 **1. Your server starts the run** with its secret key and returns `flowRun.id` and `sdkToken` to the app:
 
@@ -753,6 +753,42 @@ The SDK declares these permissions in its own manifest (merged automatically):
 The SDK handles runtime permission requests internally when `startVerification()` is called. If the user denies camera permission, the SDK calls `onError()` with code `CAMERA_PERMISSION_DENIED` (1002).
 
 If you want to control the permission UX, request `CAMERA` permission yourself before calling `startVerification()`.
+
+### Location (Flow location steps)
+
+The SDK also declares foreground location, used only when a Flow contains a location step:
+
+```xml
+<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+```
+
+On a location step the runner explains why it wants the location, and shows the system prompt only when the person taps **Share my location**. It then reads the position once (a burst of up to 5 readings, 20 seconds at most by default) and stops. It never requests `ACCESS_BACKGROUND_LOCATION`, uses the platform `LocationManager` (no Google Play services location dependency), and nothing is read outside a location step.
+
+The step never fails because of location. Every answer lets the person continue:
+
+| Answer | What happens | What your server receives |
+|--------|--------------|---------------------------|
+| Precise | Position read | Coordinates and the accuracy achieved |
+| Approximate only | Position read; "Use precise location" offered once | Coordinates and the (wide) accuracy achieved |
+| Denied | "Share my location" offered again | The typed details only |
+| Denied permanently | "Open Settings" offered | The typed details only |
+| Location off, or no fix in time | "Try again" offered | The typed details only |
+
+A reading from a mock location provider is sent, flagged as unattested, not blocked.
+
+**If your app does not use location steps**, remove both permissions so they do not appear on your Play listing. The runner then stops announcing the `location_v1` capability and the server skips location steps for your app:
+
+```xml
+<manifest xmlns:tools="http://schemas.android.com/tools" ...>
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" tools:node="remove" />
+</manifest>
+```
+
+If you keep them, declare location in your Play Console Data safety form (collected, not shared, used for fraud prevention and identity verification).
+
+A location step can also offer an optional photo of the building. For that the SDK manifest adds a `<queries>` entry for `android.media.action.IMAGE_CAPTURE` and a private `FileProvider` (`${applicationId}.usesense.fileprovider`, the SDK's own subclass, so it does not clash with a `FileProvider` your app declares).
 
 ## Server-Side Webhook Verification
 

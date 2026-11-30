@@ -4,6 +4,36 @@ All notable changes to the UseSense Android SDK will be documented in this file.
 
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **Location steps in Flows.** The Flow runner renders the `location` capture
+  kind: one foreground location burst (up to 5 readings inside the step's
+  wait, 20 seconds by default), reduced on the device to the best fix and sent
+  with the step's typed details. The runner announces the `location_v1`
+  capability, in `client.capabilities` and `?caps=`, and the server sends a
+  location step only to a client that announces it. Uses the platform
+  `LocationManager`; no new dependency.
+- **Permissions.** The SDK manifest now declares `ACCESS_FINE_LOCATION` and
+  `ACCESS_COARSE_LOCATION` (never background location). The runner explains
+  why before the system prompt and handles every answer without failing the
+  step: precise, approximate only, denied, denied permanently (offers
+  Settings), location off and no fix in time. An app that does not use
+  location steps can remove both permissions with `tools:node="remove"`; the
+  runner then does not announce `location_v1`. See README, Permissions.
+- **Optional photo of the building** on a location step, taken with the
+  camera app (gallery fallback). The SDK manifest adds an `IMAGE_CAPTURE`
+  `<queries>` entry and a private `FileProvider`
+  (`${applicationId}.usesense.fileprovider`).
+- Public API: `PendingAction.CaptureLocation`, `LocationCaptureSpec` and
+  `CaptureRung` (the decoded step). Nothing else is public.
+
+### Fixed
+
+- **Two form steps in a row.** The second step reused the first step's form,
+  so its own fields never appeared. Each form step now gets its own form.
+
 ## [4.16.1] - 2026-11-21
 
 Found in a device test of 4.16.0 on a Galaxy A03. Update from 4.16.0 if your
