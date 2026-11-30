@@ -391,6 +391,31 @@ class AddressModuleTest {
         assertEquals("win_1", LocalPrompt.fromStored(p.toJson())!!.windowId)
     }
 
+    @Test
+    fun `a prompt's time_zone from the server sets its quiet hours, and only its absence falls back to the phone's zone`() {
+        val before = java.util.TimeZone.getDefault()
+        java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Africa/Lagos"))
+        try {
+            // Contract, "Local prompts: the Place's time zone": exactly these fields.
+            val body = JSONObject(
+                """{"prompts":[{"notification_id":"ntf_1","template":"NT-CHECKIN-SLOT","title":"t","body":"b",
+                    "actions":[{"id":"check_in","label":"Check in"}],"expires_at":"2099-01-01T00:00:00Z","time_zone":"America/New_York"}]}""",
+            )
+            val p = LocalPrompt.decodeList(body, now, "win_1").single()
+            assertEquals("America/New_York", p.timeZone)
+            assertEquals("survives the store", "America/New_York", LocalPrompt.fromStored(p.toJson())!!.timeZone)
+            // 23:00 in Lagos is 17:00 in New York: not quiet at the Place.
+            val at = java.time.ZonedDateTime.of(2026, 12, 2, 23, 0, 0, 0, java.time.ZoneId.of("Africa/Lagos")).toInstant().toEpochMilli()
+            assertNull(AddressNotifications.quietUntil(p, at))
+            // No time_zone: the phone's zone (Lagos), where 23:00 is quiet.
+            assertNotNull(AddressNotifications.quietUntil(p.copy(timeZone = null), at))
+            // An unknown zone name is treated as absent.
+            assertNotNull(AddressNotifications.quietUntil(p.copy(timeZone = "Not/AZone"), at))
+        } finally {
+            java.util.TimeZone.setDefault(before)
+        }
+    }
+
     private val lagos = java.time.ZoneId.of("Africa/Lagos")
     private fun lagosAt(h: Int, m: Int = 0) = java.time.ZonedDateTime.of(2026, 12, 2, h, m, 0, 0, lagos).toInstant().toEpochMilli()
 
