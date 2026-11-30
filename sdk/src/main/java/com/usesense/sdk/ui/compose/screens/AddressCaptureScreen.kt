@@ -1,5 +1,6 @@
 package com.usesense.sdk.ui.compose.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -40,6 +41,9 @@ import java.util.Locale
 internal fun AddressCaptureScreen(controller: AddressCaptureController, displayName: String?) {
     val s = controller.state
     val back = if (s.stage == Stage.INTRO) null else "Back"
+    // System back goes one screen back, as the on-screen Back does; only on
+    // the first screen does it leave the step (and the run).
+    BackHandler(enabled = s.stage != Stage.INTRO) { controller.back() }
     val primary = when (s.stage) {
         Stage.INTRO -> "Start"
         Stage.CONFIRM -> "Submit address"

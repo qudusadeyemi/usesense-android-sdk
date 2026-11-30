@@ -170,6 +170,32 @@ class FlowsActivityHaaTest {
     }
 
     @Test
+    fun `system back on an address screen goes one screen back and keeps the run (A6)`() {
+        val controller = launch()
+        val activity = controller.get()
+        waitFor("the address surface") { activity.address() != null }
+        val c = activity.address()!!
+        c.next()
+        waitFor("the states") { c.state.options[0] != null }
+        c.pick(0, c.state.options[0]!!.single())
+        waitFor("the LGAs") { c.state.options[1] != null }
+        c.pick(1, c.state.options[1]!!.single())
+        c.next()
+        assertEquals(AddressCaptureState.Stage.TYPED, c.state.stage)
+        repeat(5) { settle() }
+
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle()
+        assertEquals(AddressCaptureState.Stage.REGIONS, c.state.stage)
+        repeat(5) { settle() }
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle()
+        assertEquals(AddressCaptureState.Stage.INTRO, c.state.stage)
+        assertFalse(activity.isFinishing)
+        assertEquals("the run is not ended", emptyList<String>(), recorder.events.toList())
+    }
+
+    @Test
     fun `a server validation error takes the person back to the field, keeping what they typed`() {
         onAdvance = {
             MockResponse().setResponseCode(422).setBody(
