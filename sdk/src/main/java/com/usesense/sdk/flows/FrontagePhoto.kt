@@ -1,10 +1,10 @@
 package com.usesense.sdk.flows
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
-import android.media.ExifInterface
 import android.net.Uri
 import androidx.core.content.FileProvider
 import java.io.ByteArrayOutputStream
@@ -21,6 +21,10 @@ import java.io.File
  * therefore always goes to a file this SDK creates, shared with the camera
  * app through [UseSenseFileProvider].
  */
+// The platform ExifInterface (named in full below, so the lint suppression
+// covers every use) is enough here: it reads from a stream on every supported
+// API level (minSdk 28), and the androidx one would be a new dependency.
+@SuppressLint("ExifInterface")
 internal object FrontagePhoto {
 
     /** How the photo is taken. */
@@ -129,7 +133,7 @@ internal object FrontagePhoto {
         }
 
         val degrees = runCatching {
-            resolver.openInputStream(uri)?.use { rotationDegrees(ExifInterface(it)) }
+            resolver.openInputStream(uri)?.use { rotationDegrees(android.media.ExifInterface(it)) }
         }.getOrNull() ?: 0
         val (w, h) = scaledSize(decoded.width, decoded.height)
         val matrix = Matrix().apply {
@@ -144,11 +148,16 @@ internal object FrontagePhoto {
         return Upload(out.toByteArray(), "image/jpeg")
     }
 
-    private fun rotationDegrees(exif: ExifInterface): Int =
-        when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> 90
-            ExifInterface.ORIENTATION_ROTATE_180 -> 180
-            ExifInterface.ORIENTATION_ROTATE_270 -> 270
+    private fun rotationDegrees(exif: android.media.ExifInterface): Int =
+        when (
+            exif.getAttributeInt(
+                android.media.ExifInterface.TAG_ORIENTATION,
+                android.media.ExifInterface.ORIENTATION_NORMAL,
+            )
+        ) {
+            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90
+            android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180
+            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270
             else -> 0
         }
 }

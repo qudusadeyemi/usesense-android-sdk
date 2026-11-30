@@ -523,7 +523,14 @@ internal class FlowsActivity : ComponentActivity() {
     }
 
     private fun onLocationGrant(grant: LocationGrant) {
-        if (grant.canLocate) startLocationAcquisition() else showLocationState(null, LocationCapture.stateFor(grant))
+        if (grant.canLocate) {
+            // A fix already on screen stays until the new burst improves on it;
+            // its action (the precise upgrade just answered) does not.
+            formState?.statusAction = null
+            startLocationAcquisition()
+        } else {
+            showLocationState(null, LocationCapture.stateFor(grant))
+        }
     }
 
     private fun askForLocation() {
