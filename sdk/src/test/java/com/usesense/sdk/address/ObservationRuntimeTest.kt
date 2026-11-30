@@ -773,6 +773,22 @@ class ObservationRuntimeTest {
     }
 
     @Test
+    fun `with an integrity nonce pending, an upload sends the refresh heartbeat before any batch`() = runBlocking {
+        envelopeAfterUpload { put("integrity_nonce", JSONObject().put("nonce", "an_2").put("expires_at", com.usesense.sdk.flows.HaaBurst.isoTime(now + 600_000L))) }
+        // The backlog after a long time offline: the refresh goes first so these batches can be raised (contract 6).
+        platform.fixes = listOf(fix(1_000))
+        AddressObservation.takeBurst(app, W, "periodic")
+        now += 61_000L
+        server.enqueue(envelope())
+        server.enqueue(envelope())
+        AddressObservation.upload(app, W)
+        val first = server.takeRequest()
+        assertEquals("/v1/address/ingest/heartbeats", first.path)
+        assertEquals("an_2", body(first).getJSONObject("attestation").getString("nonce"))
+        assertEquals("/v1/address/ingest/batches", server.takeRequest().path)
+    }
+
+    @Test
     fun `heartbeats alone are at most one a minute, and every heartbeat_seconds from the floor`() = runBlocking {
         AddressObservation.begin(app, window(), setupTest = false)
         server.enqueue(envelope())

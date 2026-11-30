@@ -485,10 +485,16 @@ internal object AddressObservation {
 
     private suspend fun uploadLocked(context: Context, windowId: String) {
         val obs = store(context)
-        val w = obs.window(windowId) ?: return
+        var w = obs.window(windowId) ?: return
         val token = addressStore(context).tokenFor(windowId) ?: return
         val fp = tokenFingerprint(token.token)
         if (obs.string(ObservationStore.UPLOAD_BLOCKED, windowId) == fp) return
+        // Contract section 6: the integrity refresh goes before the rest of the queue, so the batches of a sync
+        // after a long time offline can be raised once it passes. Then the window as it stands after it.
+        if (pendingNonce(w, clock()) != null) {
+            heartbeat(context, windowId, "integrity")
+            w = obs.window(windowId)?.takeIf { obs.string(ObservationStore.UPLOAD_BLOCKED, windowId) != fp } ?: return
+        }
         val now = clock()
         val scheduler = schedulerFactory(context)
         val sinceLast = now - obs.long(ObservationStore.LAST_UPLOAD, windowId)
@@ -578,7 +584,7 @@ internal object AddressObservation {
         val fp = tokenFingerprint(token.token)
         if (obs.string(ObservationStore.UPLOAD_BLOCKED, windowId) == fp) return true
         val now = clock()
-        val pendingNonce = w.integrityNonce?.takeIf { w.integrityNonceExpiresAtMs == 0L || w.integrityNonceExpiresAtMs > now }
+        val pendingNonce = pendingNonce(w, now)
         if (pendingNonce == null && now - obs.long(ObservationStore.LAST_HEARTBEAT, windowId) < HEARTBEAT_MIN_MS) return true
         val body = JSONObject().put("window_id", windowId).put("sdk", sdkJson()).put("heartbeat", heartbeatJson(context, windowId))
         if (pendingNonce != null) {
@@ -605,6 +611,10 @@ internal object AddressObservation {
             is ObservationApi.Answer.Failed -> reason == "launch" || reason == "cant_change"
         }
     }
+
+    /** The envelope's integrity nonce while it is still good, else null. */
+    private fun pendingNonce(w: ObservationWindow, now: Long): String? =
+        w.integrityNonce?.takeIf { w.integrityNonceExpiresAtMs == 0L || w.integrityNonceExpiresAtMs > now }
 
     /**
      * `{kind: "play_integrity", nonce, token, device_key_id, package_name}`
