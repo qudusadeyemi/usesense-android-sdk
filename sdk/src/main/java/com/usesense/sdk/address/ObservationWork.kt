@@ -201,9 +201,12 @@ internal class ObservationReceiver : BroadcastReceiver() {
  * BOOT_COMPLETED and an app update: geofences, location updates and
  * activity transitions do not survive either, so they are registered again
  * (8.5). Not exported; the system still delivers these broadcasts to it.
+ * In an app that does not observe (no window kept) it returns at once,
+ * touching neither the Keystore, the queue nor Play services.
  */
 internal class ObservationBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (!ObservationStore.inUse(context)) return
         when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, ACTION_QUICKBOOT -> {
                 val app = context.applicationContext

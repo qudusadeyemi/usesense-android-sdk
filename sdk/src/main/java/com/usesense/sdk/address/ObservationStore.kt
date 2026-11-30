@@ -108,6 +108,14 @@ internal class ObservationStore(
     }
 
     companion object {
+        /**
+         * True when a window is kept on this install: cheap (no Keystore, no
+         * SQLite), so a broadcast in an app that never observed returns at once.
+         */
+        @JvmStatic
+        fun inUse(context: Context): Boolean = memory != null ||
+            context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).contains(KEY_WINDOWS)
+
         const val PREFS = "com.usesense.address.observation"
         private const val KEY_WINDOWS = "windows"
         private const val KEY_PROGRESS = "progress"

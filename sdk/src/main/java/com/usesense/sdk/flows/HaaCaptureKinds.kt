@@ -26,8 +26,9 @@ import java.util.UUID
  *   DR-15), and a rear camera.
  * - `residency_observation_v1` (Phase 2), with `radio_wifi_v1`,
  *   `radio_cell_v1`, `activity_v1` and `pressure_v1` when the phone has
- *   them: location as above, the module's background location permission
- *   kept in the manifest, and Play services (ObservationCapabilities).
+ *   them: location as above, ACCESS_BACKGROUND_LOCATION declared by the
+ *   host app (the SDK declares none), and Play services
+ *   (ObservationCapabilities).
  *
  * The camera permission itself is declared by the SDK's own manifest.
  */

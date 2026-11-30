@@ -40,17 +40,40 @@ your app decides what the person can do meanwhile.
 
 ## 2. Manifest
 
-The SDK's manifest merges these permissions into your app:
+The SDK's manifest declares no location, notification or other observation permission, so an app that embeds the
+SDK without using address observation inherits none of them (and Play asks it for no background location
+declaration). An app that uses observation opts in by declaring them in its own `AndroidManifest.xml`:
 
-| Permission | Why |
-| --- | --- |
-| `ACCESS_BACKGROUND_LOCATION` | Readings while the app is closed (Android 10 and later) |
-| `ACTIVITY_RECOGNITION` (and `com.google.android.gms.permission.ACTIVITY_RECOGNITION` up to Android 9) | Still or moving, to take fewer readings. Optional for the person |
-| `POST_NOTIFICATIONS` | Reminders and "your check is not working" messages (Android 13 and later). Optional for the person |
-| `RECEIVE_BOOT_COMPLETED` | Registering the geofence and wake-ups again after a reboot |
-| `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE` | Reading nearby access points (BSSID and signal only, never names) and asking for a scan at most every 30 minutes |
+```xml
+<!-- Foreground location, as for any Flow location step -->
+<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+<!-- Address observation (Human at Address): required -->
+<uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+<!-- Optional: still or moving, to take fewer readings -->
+<uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+<uses-permission android:name="com.google.android.gms.permission.ACTIVITY_RECOGNITION" android:maxSdkVersion="28" />
+<!-- Optional: reminders and "your check is not working" messages -->
+<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+<!-- Optional: register the geofence and wake-ups again after a reboot -->
+<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+<!-- Optional: nearby access points (BSSID and signal only, never names) and a scan at most every 30 minutes -->
+<uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+<uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+```
 
-Your app declares `ACCESS_FINE_LOCATION` and `ACCESS_COARSE_LOCATION` itself, as for any Flow location step.
+| Permission | Why | Without it |
+| --- | --- | --- |
+| `ACCESS_FINE_LOCATION`, `ACCESS_BACKGROUND_LOCATION` | Readings while the app is closed | The SDK does not announce `residency_observation_v1`; the server sends the check-in route |
+| `ACTIVITY_RECOGNITION` (and the Play services one up to Android 9) | Still or moving, to take fewer readings. Optional for the person | No `activity_v1`; the still cadence is used |
+| `POST_NOTIFICATIONS` | Reminders and health messages (Android 13 and later). Optional for the person | No notifications on Android 13 and later |
+| `RECEIVE_BOOT_COMPLETED` | Registering again right after a reboot | The 15-minute job registers again at its next run (WorkManager declares this permission itself, so most apps already have it) |
+| `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE` | Nearby access points, hashed on the phone | No `radio_wifi_v1`; no Wi-Fi in the readings |
+
+The SDK announces each capability only when your manifest declares what it needs: `residency_observation_v1` needs
+both `ACCESS_FINE_LOCATION` and `ACCESS_BACKGROUND_LOCATION`, `activity_v1` needs `ACTIVITY_RECOGNITION`, and
+`radio_wifi_v1` needs `ACCESS_WIFI_STATE`. The module's receivers and its setup screen stay in the merged manifest;
+none is exported, and they do nothing in an app that does not observe.
 
 The module declares no service. It never starts a foreground service and never requests continuous background
 location: wake-ups come from a geofence, batched fused location updates, Activity Recognition transitions and a
@@ -58,19 +81,9 @@ location: wake-ups come from a geofence, batched fused location updates, Activit
 
 ### Apps that do not use observation
 
-Remove the background permissions in your own `AndroidManifest.xml` (add
-`xmlns:tools="http://schemas.android.com/tools"` to the `<manifest>` element):
-
-```xml
-<uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" tools:node="remove" />
-<uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" tools:node="remove" />
-<uses-permission android:name="com.google.android.gms.permission.ACTIVITY_RECOGNITION" tools:node="remove" />
-<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" tools:node="remove" />
-<uses-permission android:name="android.permission.CHANGE_WIFI_STATE" tools:node="remove" />
-```
-
-Without `ACCESS_BACKGROUND_LOCATION` the SDK does not announce `residency_observation_v1`, and the server sends
-your users the check-in route instead. Keep `POST_NOTIFICATIONS` if you use check-in reminders.
+Nothing to do. Earlier previews of this SDK merged the observation permissions and asked apps that do not observe
+to remove them with `tools:node="remove"`; those lines can stay or go. Keep `POST_NOTIFICATIONS` declared if you use
+check-in reminders.
 
 ### Readiness
 

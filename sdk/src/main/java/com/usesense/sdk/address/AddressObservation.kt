@@ -179,6 +179,8 @@ internal object AddressObservation {
      * `collect_until`, and sends a launch heartbeat for each window.
      */
     fun restoreAll(context: Context, reason: String) {
+        // An app that never observed (or whose windows are all gone) has nothing to restore.
+        if (!ObservationStore.inUse(context)) return
         val now = clock()
         val scheduler = schedulerFactory(context)
         for (w in store(context).windows()) {

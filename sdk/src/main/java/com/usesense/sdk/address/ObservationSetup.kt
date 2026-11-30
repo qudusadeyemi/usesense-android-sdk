@@ -12,11 +12,15 @@ import org.json.JSONObject
 
 /**
  * What this phone announces for observation (contract sections 1 and 3).
- * `residency_observation_v1` only when observation can work in this host
- * app: it keeps the module's location permissions in its manifest (an app
- * that removed them with `tools:node="remove"` does not observe), and Play
- * services can serve fused location and geofences. The radio, activity and
- * pressure capabilities come only with it, and only when the phone has them.
+ * The SDK's manifest declares none of the observation permissions, so a host
+ * opts in by declaring them itself (docs/address-observation.md).
+ * `residency_observation_v1` only when the host declared both
+ * ACCESS_FINE_LOCATION and ACCESS_BACKGROUND_LOCATION (on every API level,
+ * so the opt-in is the same everywhere) and Play services can serve fused
+ * location and geofences. The radio, activity and pressure capabilities come
+ * only with it, and only when the phone has them: `activity_v1` only when
+ * the host declared ACTIVITY_RECOGNITION, `radio_wifi_v1` only with
+ * ACCESS_WIFI_STATE.
  */
 internal object ObservationCapabilities {
     const val OBSERVATION = ObservationActionConfig.CAPABILITY
@@ -35,13 +39,13 @@ internal object ObservationCapabilities {
         pressure: Boolean,
     ): List<String> {
         val location = PermissionStates.FINE in declared
-        val background = api < 29 || PermissionStates.BACKGROUND in declared
+        val background = PermissionStates.BACKGROUND in declared
         if (!location || !background || !playServices) return emptyList()
         return buildList {
             add(OBSERVATION)
             if (wifi && "android.permission.ACCESS_WIFI_STATE" in declared) add(WIFI)
             if (telephony) add(CELL)
-            if ((api >= 29 && PermissionStates.ACTIVITY in declared) || (api < 29 && (PermissionStates.ACTIVITY_GMS in declared || PermissionStates.ACTIVITY in declared))) add(ACTIVITY)
+            if (PermissionStates.ACTIVITY in declared) add(ACTIVITY)
             if (pressure) add(PRESSURE)
         }
     }

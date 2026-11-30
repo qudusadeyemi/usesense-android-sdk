@@ -8,12 +8,17 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Human at Address Phase 2: background observation
 
-- **New permissions merged from the SDK's manifest**: `ACCESS_BACKGROUND_LOCATION`,
-  `ACTIVITY_RECOGNITION`, `POST_NOTIFICATIONS`, `RECEIVE_BOOT_COMPLETED`,
-  `ACCESS_WIFI_STATE` and `CHANGE_WIFI_STATE` (spec 8.12). An app that does not
-  use address observation removes them with `tools:node="remove"`; see
-  docs/address-observation.md. Without background location the SDK does not
-  announce `residency_observation_v1` and the server offers check-ins.
+- **No permission is merged for observation**: the SDK's manifest declares
+  no location, notification or other observation permission, so an app that
+  does not use address observation inherits none (no Play background location
+  declaration). An app that observes declares `ACCESS_FINE_LOCATION`,
+  `ACCESS_BACKGROUND_LOCATION` and, as it wishes, `ACTIVITY_RECOGNITION`,
+  `POST_NOTIFICATIONS`, `RECEIVE_BOOT_COMPLETED`, `ACCESS_WIFI_STATE` and
+  `CHANGE_WIFI_STATE` itself (docs/address-observation.md). The SDK announces
+  `residency_observation_v1` only when the host declared background and fine
+  location, `activity_v1` only with `ACTIVITY_RECOGNITION`; otherwise the
+  server offers check-ins. The boot receiver does nothing in an app that does
+  not observe.
 - **New dependencies**: `com.google.android.gms:play-services-location:21.3.0`
   and `androidx.work:work-runtime-ktx:2.9.1` (kotlin-stdlib stays 2.0.21).
 - **Call `UseSenseAddress.configure(context)` in `Application.onCreate`** so the

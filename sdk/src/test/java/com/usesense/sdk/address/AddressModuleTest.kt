@@ -517,19 +517,31 @@ class AddressModuleTest {
     }
 
     @Test
-    fun `the SDK manifest merges the observation permissions (8_12) but never foreground location`() {
+    fun `the SDK manifest declares no notification or location permission`() {
         val info = app.packageManager.getPackageInfo(app.packageName, android.content.pm.PackageManager.GET_PERMISSIONS)
         val declared = info.requestedPermissions.orEmpty().toList()
         assertTrue("the check reads the SDK's own manifest", declared.contains(Manifest.permission.CAMERA))
-        // Phase 2, spec 8.12: merged for observation; an app that does not observe removes them.
+        // Play review (B1): no app inherits a location, notification or other observation permission from the
+        // SDK. A host that observes declares them itself (docs/address-observation.md).
         for (p in listOf(
-            Manifest.permission.ACCESS_BACKGROUND_LOCATION, Manifest.permission.ACTIVITY_RECOGNITION, Manifest.permission.POST_NOTIFICATIONS,
-            Manifest.permission.RECEIVE_BOOT_COMPLETED, Manifest.permission.ACCESS_WIFI_STATE, Manifest.permission.CHANGE_WIFI_STATE,
-        )) assertTrue(p, declared.contains(p))
-        // Foreground location stays the host's to declare (a location step is announced only then).
-        assertFalse(declared.contains(Manifest.permission.ACCESS_FINE_LOCATION))
-        assertFalse(declared.contains(Manifest.permission.ACCESS_COARSE_LOCATION))
-        // No phone-state permission: the SIM block needs none (SDK-25).
-        assertFalse(declared.contains(Manifest.permission.READ_PHONE_STATE))
+            Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.ACCESS_BACKGROUND_LOCATION, Manifest.permission.ACTIVITY_RECOGNITION,
+            "com.google.android.gms.permission.ACTIVITY_RECOGNITION", Manifest.permission.POST_NOTIFICATIONS,
+            Manifest.permission.ACCESS_WIFI_STATE, Manifest.permission.CHANGE_WIFI_STATE,
+            // No phone-state permission: the SIM block needs none (SDK-25).
+            Manifest.permission.READ_PHONE_STATE,
+        )) assertFalse(p, declared.contains(p))
+    }
+
+    @Test
+    fun `the SDK's own manifest declares only what the non-address features needed before Phase 1`() {
+        // The merged manifest above also carries what libraries add (WorkManager declares RECEIVE_BOOT_COMPLETED
+        // for its own rescheduling); this pins the SDK's own source manifest.
+        val xml = java.io.File("src/main/AndroidManifest.xml").readText()
+        val own = Regex("<uses-permission\\s+android:name=\"([^\"]+)\"").findAll(xml).map { it.groupValues[1] }.toSet()
+        assertEquals(
+            setOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO, Manifest.permission.INTERNET, Manifest.permission.ACCESS_NETWORK_STATE),
+            own,
+        )
     }
 }

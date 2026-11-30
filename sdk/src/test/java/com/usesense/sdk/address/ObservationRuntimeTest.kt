@@ -336,6 +336,20 @@ class ObservationRuntimeTest {
         assertTrue(platform.nothingRegistered(W))
     }
 
+    @Test
+    fun `the boot receiver does nothing in an app that does not observe`() {
+        var touched = 0
+        AddressObservation.platformFactory = { touched++; platform }
+        AddressObservation.schedulerFactory = { touched++; scheduler }
+        app.deleteDatabase(ObservationQueue.DB_NAME)
+        for (action in listOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, ObservationBootReceiver.ACTION_QUICKBOOT)) {
+            ObservationBootReceiver().onReceive(app, Intent(action))
+        }
+        assertEquals("no platform or scheduler call without a kept window", 0, touched)
+        assertFalse("the queue file is not even opened", app.getDatabasePath(ObservationQueue.DB_NAME).exists())
+        assertTrue(scheduler.heartbeats.isEmpty())
+    }
+
     // ── Bursts and the queue ─────────────────────────────────────────────────
 
     @Test

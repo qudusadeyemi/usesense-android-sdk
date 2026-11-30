@@ -310,6 +310,22 @@ class ObservationRulesTest {
         assertTrue("no fine location", ObservationCapabilities.of(34, declared - PermissionStates.FINE, true, true, true, true).isEmpty())
     }
 
+    @Test
+    fun `observation is announced only for a host that declared background and fine location, activity only with ACTIVITY_RECOGNITION`() {
+        // B1: the SDK merges none of these; the host opts in by declaring them, on every API level.
+        val fineOnly = setOf(PermissionStates.FINE, PermissionStates.COARSE)
+        assertTrue("Android 9 without the host's ACCESS_BACKGROUND_LOCATION", ObservationCapabilities.of(28, fineOnly, true, true, true, true).isEmpty())
+        assertTrue("Android 14 without it", ObservationCapabilities.of(34, fineOnly, true, true, true, true).isEmpty())
+        assertTrue("background without fine", ObservationCapabilities.of(34, setOf(PermissionStates.COARSE, PermissionStates.BACKGROUND), true, true, true, true).isEmpty())
+        val host = fineOnly + PermissionStates.BACKGROUND
+        assertEquals(listOf("residency_observation_v1"), ObservationCapabilities.of(28, host, true, false, false, false))
+        assertFalse("the Play services permission alone is not the host's ACTIVITY_RECOGNITION", "activity_v1" in ObservationCapabilities.of(28, host + PermissionStates.ACTIVITY_GMS, true, false, false, false))
+        assertTrue("activity_v1" in ObservationCapabilities.of(28, host + PermissionStates.ACTIVITY + PermissionStates.ACTIVITY_GMS, true, false, false, false))
+        assertFalse("activity_v1" in ObservationCapabilities.of(34, host, true, false, false, false))
+        assertTrue("activity_v1" in ObservationCapabilities.of(34, host + PermissionStates.ACTIVITY, true, false, false, false))
+        assertFalse("radio_wifi_v1 needs the host's ACCESS_WIFI_STATE", "radio_wifi_v1" in ObservationCapabilities.of(34, host, true, true, false, false))
+    }
+
     // ── Envelope, retune, backoff, attestation text ──────────────────────────
 
     @Test

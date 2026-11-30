@@ -176,7 +176,8 @@ internal class ObservationSetupActivity : ComponentActivity() {
             foregroundGranted = granted(PermissionStates.FINE) || granted(PermissionStates.COARSE),
             precise = granted(PermissionStates.FINE),
             backgroundGranted = api < 29 || granted(PermissionStates.BACKGROUND),
-            activityAvailable = if (api >= 29) PermissionStates.ACTIVITY in d else (PermissionStates.ACTIVITY_GMS in d || PermissionStates.ACTIVITY in d),
+            // As announced (activity_v1): only when the host declared ACTIVITY_RECOGNITION.
+            activityAvailable = PermissionStates.ACTIVITY in d,
             notificationsAskable = AddressNotifications.canAsk(this),
             route = route,
             batteryRestricted = restricted,
