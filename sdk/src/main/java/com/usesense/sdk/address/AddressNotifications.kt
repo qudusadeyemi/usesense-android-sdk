@@ -30,6 +30,12 @@ import com.usesense.sdk.R
  */
 internal object AddressNotifications {
     const val CHANNEL = "usesense_address"
+    /**
+     * Every notification the module posts carries this tag, so its ids never
+     * meet the host app's (an id is unique per tag), and the module cancels
+     * only what it posted.
+     */
+    const val TAG = "com.usesense.address"
     private const val EXTRA_ID = "usesense.address.prompt_id"
     const val EXTRA_ACTION = "usesense.address.action"
     /** Inexact window for an alarm: the system may batch it inside this. */
@@ -93,11 +99,20 @@ internal object AddressNotifications {
         store.saveScheduled(left)
     }
 
-    /** Cancels every alarm and removes every notification the module posted. */
+    /**
+     * Cancels every alarm and removes every notification the module posted.
+     * The host app's own notifications are left alone: only ours carry [TAG].
+     */
     fun cancelAll(context: Context, store: AddressStore) {
         store.scheduled().forEach { cancelAlarm(context, it.id) }
         store.saveScheduled(emptyList())
-        runCatching { NotificationManagerCompat.from(context).cancelAll() }
+        cancelPosted(context)
+    }
+
+    /** Removes the notifications the module posted (tagged [TAG]), and nothing else. */
+    fun cancelPosted(context: Context) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        runCatching { nm.activeNotifications.filter { it.tag == TAG }.forEach { nm.cancel(TAG, it.id) } }
     }
 
     private fun alarmIntent(context: Context, id: String, prompt: LocalPrompt?): PendingIntent {
@@ -142,7 +157,7 @@ internal object AddressNotifications {
             // NT-6: the lock screen shows the title only.
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
         if (prompt.expiresAtMs > 0) builder.setTimeoutAfter((prompt.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(1L))
-        runCatching { NotificationManagerCompat.from(context).notify(prompt.id.hashCode(), builder.build()) }
+        runCatching { NotificationManagerCompat.from(context).notify(TAG, prompt.id.hashCode(), builder.build()) }
     }
 
     internal fun promptId(intent: Intent): String? = intent.getStringExtra(EXTRA_ID)

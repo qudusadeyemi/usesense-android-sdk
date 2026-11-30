@@ -307,6 +307,28 @@ class AddressModuleTest {
     }
 
     @Test
+    fun `the module posts under its own tag and clearing it leaves the host app's notifications alone (A1)`() {
+        declare(Manifest.permission.POST_NOTIFICATIONS)
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.createNotificationChannel(android.app.NotificationChannel("host", "Host", NotificationManager.IMPORTANCE_DEFAULT))
+        val prompt = LocalPrompt("n2", "NT-CHECKIN-SLOT", "Check in now", "It takes 10 seconds.", 0, 0, "check_in")
+        // The host app's own notification, untagged, with the very id the prompt would use.
+        val host = android.app.Notification.Builder(app, "host").setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Your order shipped").build()
+        nm.notify(prompt.id.hashCode(), host)
+
+        AddressNotifications.show(app, prompt)
+        val both = shadowOf(nm).activeNotifications
+        assertEquals("the prompt did not replace the host's notification", 2, both.size)
+        assertEquals(AddressNotifications.TAG, both.single { it.notification.channelId == AddressNotifications.CHANNEL }.tag)
+
+        AddressNotifications.cancelAll(app, store)
+        val left = shadowOf(nm).activeNotifications
+        assertEquals(1, left.size)
+        assertEquals("Your order shipped", left.single().notification.extras.getString(android.app.Notification.EXTRA_TITLE))
+    }
+
+    @Test
     fun `the SDK manifest declares no notification or location permission`() {
         val info = app.packageManager.getPackageInfo(app.packageName, android.content.pm.PackageManager.GET_PERMISSIONS)
         val declared = info.requestedPermissions.orEmpty().toList()
