@@ -78,6 +78,9 @@ internal data class SwitchOffer(val place: String?, val operator: String?, val c
  */
 internal class ProgressSession {
     val state = ProgressScreenState()
+    /** The link and reminders of a check offered but not yet switched to (A3, FS7). */
+    @Volatile var pendingLink: AddressDeepLink? = null
+    @Volatile var pendingPrompts: List<LocalPrompt> = emptyList()
 }
 
 /**
@@ -213,9 +216,17 @@ internal class AddressProgressActivity : ComponentActivity() {
         load()
     }
 
-    /** Reminders that came with a link for a check not yet switched to, and the link. */
-    private var pendingPrompts: List<LocalPrompt> = emptyList()
-    private var pendingLink: AddressDeepLink? = null
+    /**
+     * Reminders that came with a link for a check not yet switched to, and
+     * the link. Kept in the session, so a recreated screen still has them
+     * when the person answers the switch question (FS7).
+     */
+    private var pendingPrompts: List<LocalPrompt>
+        get() = session.pendingPrompts
+        set(v) { session.pendingPrompts = v }
+    private var pendingLink: AddressDeepLink?
+        get() = session.pendingLink
+        set(v) { session.pendingLink = v }
 
     /** The person chose to open the link's check: its token is kept and becomes current; the other stays. */
     private fun acceptSwitch() {

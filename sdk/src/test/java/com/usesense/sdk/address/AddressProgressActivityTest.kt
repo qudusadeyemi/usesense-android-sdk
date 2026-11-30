@@ -260,6 +260,26 @@ class AddressProgressActivityTest {
     }
 
     @Test
+    fun `confirming the switch after the screen was recreated still marks the link opened and keeps its reminders (FS7)`() {
+        hold(AddressToken("obs_old", "win_0", null, 0, api()))
+        exchange = MockResponse().setBody(
+            """{"token":"obs_tok","token_type":"observation","window_id":"win_1","expires_at":"2099-01-01T00:00:00Z","attestation_tier":"none",
+                "notifications":[{"notification_id":"ntf_9","template":"NT-X","title":"Later","body":"b","due_at":"2099-01-01T00:00:00Z"}]}""",
+        )
+        val intent = Intent(app, AddressProgressActivity::class.java)
+            .putExtra(AddressProgressActivity.EXTRA_API, api())
+            .putExtra(AddressProgressActivity.EXTRA_LINK, "acmebank://prompt?n=ntf_1&w=win_1&code=abcDEF123456")
+        val controller = Robolectric.buildActivity(AddressProgressActivity::class.java, intent).setup()
+        waitFor("the question") { controller.get().state().switchOffer != null }
+        val again = recreate(controller).get()
+        assertNotNull("the question is still up", again.state().switchOffer)
+        AddressProgressActivity::class.java.getDeclaredMethod("acceptSwitch").apply { isAccessible = true }.invoke(again)
+        waitFor("the opened mark") { requests.any { it.path!!.endsWith("/prompts/ntf_1/handled") } }
+        assertEquals("Bearer obs_tok", requests.single { it.path!!.endsWith("/prompts/ntf_1/handled") }.getHeader("Authorization"))
+        assertTrue("the link's reminder is scheduled", AddressStore(app).scheduled().any { it.id == "ntf_9" })
+    }
+
+    @Test
     fun `progress says whose address and who asked, and the check-in explanation names them (A3, R12)`() {
         withWhose()
         progress = progress.replace(""""next_action":{"kind":"none"}""", """"next_action":{"kind":"check_in","available_now":true}""")
