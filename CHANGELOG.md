@@ -4,6 +4,63 @@ All notable changes to the UseSense Android SDK will be documented in this file.
 
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Action required (only if you want location steps)
+
+- **Declare the location permissions in your app.** The SDK does not declare
+  them. Add `ACCESS_COARSE_LOCATION` and `ACCESS_FINE_LOCATION` to your own
+  manifest (coarse alone gives an approximate fix; fine without coarse is not
+  enough on Android 12 and later). An app that does not declare them is
+  unaffected: no new permission, no capability announced, no location step
+  sent. See README, Permissions.
+
+### Source-breaking
+
+- **`PendingAction` has a new subclass, `PendingAction.CaptureLocation`.** An
+  exhaustive `when` over `PendingAction` in your code no longer compiles. Add
+  one branch: `is PendingAction.CaptureLocation -> { /* not rendered here */ }`
+  or an `else ->` branch. Apps that only call `UseSenseFlows.run` are not
+  affected.
+
+### Added
+
+- **Location steps in Flows.** The Flow runner renders the `location` capture
+  kind: one foreground location burst, reduced on the device to the best fix
+  and sent with the step's typed details. Sampling continues until the step's
+  accuracy target is met or its wait (20 seconds by default) runs out; with no
+  target it ends at 5 readings. Uses the platform `LocationManager`; no new
+  dependency. The burst runs only while the step is on screen.
+- **Capability.** `UseSenseFlows.run` announces `location_v1`, in
+  `client.capabilities` and `?caps=`, when the app declares the permissions.
+  A `FlowsClient` used on its own announces what it did before
+  (`device_signals_v1` only) and is never sent a location step.
+- **Permission flow.** The runner explains why before the system prompt and
+  handles every answer without failing the step: precise, approximate only,
+  denied, prompt dismissed (asked once more), denied permanently (offers
+  Settings), location off and no fix in time.
+- **What is sent.** `attested` is always `false`. A burst that saw a mock
+  location provider sends no position, only the typed details. The reported
+  rung is what was performed (`at_the_door` for a device fix), never the
+  step's requested rung echoed back. A fix held for more than two minutes is
+  taken again before it is submitted.
+- **Optional photo of the building** on a location step, taken with the
+  camera app (gallery fallback), scaled down before upload. The SDK manifest
+  adds an `IMAGE_CAPTURE` `<queries>` entry and a private `FileProvider`
+  (`${applicationId}.usesense.fileprovider`).
+- **The Flow runner is locked to portrait**, like the other SDK screens, and
+  keeps what the person typed, the fix in hand and a photo taken or uploaded
+  if the system recreates it anyway.
+- Public API: `PendingAction.CaptureLocation`, `LocationCaptureSpec` and
+  `CaptureRung` (the decoded step). Nothing else is public.
+
+### Fixed
+
+- **Two form steps in a row.** The second step reused the first step's form,
+  so its own fields never appeared. Each form step now gets its own form.
+- **A server validation error that belongs to no field** on a form or
+  location step is now shown on the form instead of being invisible.
+
 ## [4.16.1] - 2026-11-21
 
 Found in a device test of 4.16.0 on a Galaxy A03. Update from 4.16.0 if your

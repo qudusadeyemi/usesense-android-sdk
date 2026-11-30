@@ -68,6 +68,34 @@ class FormState(val fields: List<FormField>, serverErrors: Map<String, String> =
     val booleans = mutableStateMapOf<String, Boolean>()
     val errors = mutableStateMapOf<String, String>().apply { putAll(serverErrors) }
     var isBusy by mutableStateOf(false)
+    /**
+     * Optional status line rendered above the fields. Used by location capture
+     * to report position acquisition without blocking the form.
+     */
+    var statusLine by mutableStateOf<String?>(null)
+    /** True when the status reports success rather than a recoverable problem. */
+    var statusIsGood by mutableStateOf(false)
+    /** An optional action offered inside the status line, e.g. "Share my location". */
+    var statusAction by mutableStateOf<SecondaryAction?>(null)
+
+    /**
+     * An optional extra action offered below the fields, used by location
+     * capture to offer a frontage photo. Never gates the continue button.
+     */
+    class SecondaryAction(
+        val title: String,
+        val hint: String? = null,
+        /** False while the action is running: shown, but not tappable. */
+        val enabled: Boolean = true,
+        val perform: () -> Unit,
+    )
+
+    /**
+     * A problem with the submit that belongs to no field on the form, e.g. a
+     * server `invalid_input` on a key the form does not show.
+     */
+    var notice by mutableStateOf<String?>(null)
+    var secondaryAction by mutableStateOf<SecondaryAction?>(null)
 
     /** Raw value the runner validates/coerces: Boolean for checkbox, String otherwise. */
     fun raw(field: FormField): Any =
@@ -105,7 +133,62 @@ fun FormScreen(
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                 Spacer(Modifier.height(4.dp))
                 Text(title, style = USType.h2.copy(fontSize = 24.sp), color = colors.foreground)
+                state.statusLine?.let { status ->
+                    Spacer(Modifier.height(14.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, colors.border, RoundedCornerShape(12.dp))
+                            .background(colors.card, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                if (state.statusIsGood) "\u2713" else "\u2022",
+                                color = if (state.statusIsGood) brand else colors.mutedForeground,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(status, style = USType.body.copy(fontSize = 13.5.sp), color = colors.mutedForeground)
+                        }
+                        state.statusAction?.let { action ->
+                            Text(
+                                action.title,
+                                style = USType.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                                color = brand,
+                                modifier = Modifier
+                                    .padding(start = 16.dp, top = 4.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { action.perform() }
+                                    .padding(vertical = 8.dp, horizontal = 4.dp),
+                            )
+                        }
+                    }
+                }
+                state.notice?.let { notice ->
+                    Spacer(Modifier.height(10.dp))
+                    Text(notice, style = USType.body.copy(fontSize = 13.sp), color = colors.criticalText)
+                }
                 Spacer(Modifier.height(18.dp))
+                state.secondaryAction?.let { secondary ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, colors.border, RoundedCornerShape(12.dp))
+                            .clickable(enabled = secondary.enabled) { secondary.perform() }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                    ) {
+                        Text(
+                            secondary.title,
+                            style = USType.body.copy(fontSize = 15.sp),
+                            color = if (secondary.enabled) brand else colors.mutedForeground,
+                        )
+                        secondary.hint?.let {
+                            Spacer(Modifier.height(4.dp))
+                            Text(it, style = USType.body.copy(fontSize = 12.sp), color = colors.mutedForeground)
+                        }
+                    }
+                    Spacer(Modifier.height(18.dp))
+                }
                 state.fields.forEachIndexed { i, field ->
                     if (i > 0) Spacer(Modifier.height(18.dp))
                     when (field.type) {

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The one directory the SDK's FileProvider can hand out: photos a camera
+     app writes for a Flow step. In the app's cache, removed after upload. -->
+<paths>
+    <cache-path name="usesense_captures" path="usesense/captures/" />
+</paths>

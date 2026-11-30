@@ -217,6 +217,49 @@ class FlowsClientTest {
     }
 
     @Test
+    fun `a client on its own does not declare location_v1`() {
+        // FlowsClient is public. A host driving a run without the runner
+        // Activity has no screen for a location step, so the client must not
+        // announce one by default: it declares what it did before.
+        val seen = mutableListOf<Request>()
+        val http = mockClient(200, runView(), captured = { seen.add(it) })
+        val client = FlowsClient("fr_1", "t", "https://api.usesense.ai", http)
+
+        client.get()
+        client.advance(JSONObject())
+
+        assertEquals("device_signals_v1", seen[0].url.queryParameter("caps"))
+        val sink = okio.Buffer().also { seen[1].body!!.writeTo(it) }
+        val declared = JSONObject(sink.readUtf8()).getJSONObject("client").getJSONArray("capabilities")
+        assertEquals(1, declared.length())
+        assertEquals("device_signals_v1", declared.getString(0))
+        assertEquals(listOf("device_signals_v1"), DeviceTrustSignals.RUNNER_CAPABILITIES)
+    }
+
+    @Test
+    fun `the runner declares location_v1 in the query and the body when the app opted in`() {
+        // HaA spec 8.2: the server sends the location kind only to a client
+        // that announced it, in client.capabilities and in ?caps=.
+        val seen = mutableListOf<Request>()
+        val http = mockClient(200, runView(), captured = { seen.add(it) })
+        val client = FlowsClient("fr_1", "t", "https://api.usesense.ai", http)
+        client.capabilities = LocationCapture.runnerCapabilities(locationSupported = true)
+
+        client.get()
+        client.advance(JSONObject())
+
+        assertEquals("device_signals_v1,location_v1", seen[0].url.queryParameter("caps"))
+        val sink = okio.Buffer().also { seen[1].body!!.writeTo(it) }
+        val declared = JSONObject(sink.readUtf8()).getJSONObject("client").getJSONArray("capabilities")
+        assertEquals(listOf("device_signals_v1", "location_v1"), (0 until declared.length()).map(declared::getString))
+    }
+
+    @Test
+    fun `the runner does not declare location_v1 for an app without the permissions`() {
+        assertEquals(listOf("device_signals_v1"), LocationCapture.runnerCapabilities(locationSupported = false))
+    }
+
+    @Test
     fun `submitDeviceSignals posts the nonce and channel_integrity`() {
         var seen: Request? = null
         val http = mockClient(200, runView(), captured = { seen = it })

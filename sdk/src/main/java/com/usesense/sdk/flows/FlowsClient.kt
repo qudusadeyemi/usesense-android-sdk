@@ -90,9 +90,21 @@ class FlowsClient(
         }
     }
 
-    // GET and advance declare device_signals_v1 so a Device Trust step is
-    // served as a device capture rather than settled from the network alone.
-    fun get(): FlowRunView = FlowRunView.decode(send(request("GET", "?caps=${DeviceTrustSignals.CAPABILITY}")))
+    /**
+     * What this client declares it can render. The server decides what to send
+     * from these, so a kind is only ever served to a client that announced it.
+     * A client on its own declares what it always has (device_signals_v1): a
+     * host driving a run without the runner Activity has no screen for a
+     * location step. The Activity adds `location_v1` when it can render one.
+     */
+    internal var capabilities: List<String> = DeviceTrustSignals.RUNNER_CAPABILITIES
+
+    // GET and advance declare the capabilities: device_signals_v1 so a Device
+    // Trust step is served as a device capture rather than settled from the
+    // network alone, and from the runner Activity location_v1 so a location
+    // step is served at all. The
+    // query is a comma-separated list, the body an array.
+    fun get(): FlowRunView = FlowRunView.decode(send(request("GET", "?caps=${capabilities.joinToString(",")}")))
 
     fun advance(inputs: JSONObject): FlowRunView {
         val body = JSONObject().put("inputs", inputs).put("client", clientInfo())
@@ -120,7 +132,7 @@ class FlowsClient(
         JSONObject()
             .put("sdk", "android")
             .put("version", DeviceSignalCollector.SDK_VERSION)
-            .put("capabilities", org.json.JSONArray(DeviceTrustSignals.RUNNER_CAPABILITIES))
+            .put("capabilities", org.json.JSONArray(capabilities))
 
     fun cancel(): FlowRunView = FlowRunView.decode(send(request("POST", "/cancel")))
 

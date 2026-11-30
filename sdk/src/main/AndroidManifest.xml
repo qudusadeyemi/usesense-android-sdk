@@ -6,6 +6,25 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
+    <!--
+      No location permission is declared here. A Flow location step needs
+      ACCESS_COARSE_LOCATION (and ACCESS_FINE_LOCATION for a precise fix), and
+      the host app declares them itself if it wants location steps. Without
+      them the runner does not announce the location capability and the
+      server never sends the step. Foreground only: the SDK never uses
+      ACCESS_BACKGROUND_LOCATION.
+    -->
+
+    <!--
+      Package visibility (Android 11+): lets the Flows runner see whether a
+      camera app exists before it offers to take a photo on a location step.
+    -->
+    <queries>
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+    </queries>
+
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.front" android:required="true" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
@@ -38,8 +57,23 @@
         <activity
             android:name=".flows.FlowsActivity"
             android:exported="false"
+            android:screenOrientation="portrait"
             android:launchMode="singleTop"
             android:theme="@style/Theme.UseSense" />
+
+        <!-- Hands a camera app the file to write a location step's photo into.
+             The SDK's own subclass and authority, so it cannot collide with a
+             FileProvider the host app declares. Not exported; access is
+             granted per launch, to the camera app only. -->
+        <provider
+            android:name=".flows.UseSenseFileProvider"
+            android:authorities="${applicationId}.usesense.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/usesense_file_paths" />
+        </provider>
     </application>
 
 </manifest>
