@@ -244,6 +244,22 @@ internal class AddressStore(
         prefs.edit().putString(key, Base64.encodeToString(sealed, Base64.NO_WRAP)).apply()
     }
 
+    /**
+     * The run token of an observation setup in progress, sealed like the
+     * others, so a setup screen recreated after a process death can finish
+     * the setup call (M3). Only for [runId]; forgotten when setup closes.
+     */
+    fun setupRunToken(runId: String, nowMs: Long = System.currentTimeMillis()): String? =
+        sealedSlot(KEY_SETUP_RUN, nowMs)?.takeIf { it.claimId == runId && it.type == SETUP_RUN }?.token
+
+    fun saveSetupRunToken(runId: String, token: String, apiBaseUrl: String) =
+        writeSlot(KEY_SETUP_RUN, AddressToken(token, null, runId, 0L, apiBaseUrl, SETUP_RUN))
+
+    /** Forgets [runId]'s setup token; a later setup's token is left alone. */
+    fun clearSetupRunToken(runId: String) {
+        if (setupRunToken(runId) != null) writeSlot(KEY_SETUP_RUN, null)
+    }
+
     /** Windows the server said have ended: their reminders are not shown (A4). */
     fun endedWindows(): Set<String> = prefs.getStringSet(KEY_ENDED, emptySet()).orEmpty()
 
@@ -351,6 +367,9 @@ internal class AddressStore(
         private const val KEY_TOKENS = "tokens"
         private const val KEY_CLAIM = "claim_token"
         private const val KEY_PENDING = "pending_token"
+        private const val KEY_SETUP_RUN = "setup_run_token"
+        /** The token type of [setupRunToken]'s slot: a Flow run token, never an address token. */
+        private const val SETUP_RUN = "flow_run"
         private const val KEY_ENDED = "ended_windows"
         private const val KEY_SCHEDULED = "scheduled"
         private const val KEY_WITHDRAWN = "withdrawn"

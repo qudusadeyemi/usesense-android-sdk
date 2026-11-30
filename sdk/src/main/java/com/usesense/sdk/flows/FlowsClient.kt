@@ -268,6 +268,12 @@ class FlowsClient(
     /** The run's id: the device key's registration scope. */
     internal val runId: String get() = flowRunId
 
+    /** The run token, for a setup screen that must rebuild this client after a process death (kept sealed). */
+    internal val runToken: String get() = sdkToken
+
+    /** The API this client calls. */
+    internal val apiBase: String get() = baseUrl
+
     /**
      * Registers the install's device key with the run's organisation
      * (contract, "Android device key"):

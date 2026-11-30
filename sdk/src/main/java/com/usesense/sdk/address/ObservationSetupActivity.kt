@@ -51,8 +51,12 @@ import org.json.JSONObject
  *
  * Started by the Flow runner; not exported. Answers [RESULT_OK] when setup
  * is done (the runner hands back `pending` / `awaiting_observation`),
- * [RESULT_RELOAD] when the run must be read again (the window ended), and
- * RESULT_CANCELED when the person left from the first screen.
+ * [RESULT_RELOAD] when the run must be read again (the window ended, or the
+ * runner's hand-over was lost and could not be restored), and
+ * RESULT_CANCELED only when the person left from the first screen. A process
+ * death mid-setup is survived: the hand-over (run id, API, window id, the
+ * action's config) is in the saved state and the run token sealed in
+ * [AddressStore] until the screen closes.
  */
 internal class ObservationSetupActivity : ComponentActivity() {
     /** What the runner hands over, kept out of the intent (the run token is in it). */
@@ -102,13 +106,22 @@ internal class ObservationSetupActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val p = current
+        val handed = current
+        // After a process death the runner's hand-over is gone: the saved state and the sealed run token give it back.
+        val p = handed ?: savedInstanceState?.let { restorePending(it) }
         if (p == null) {
-            setResult(Activity.RESULT_CANCELED)
+            // Truly lost: the runner reads the run again rather than cancel it.
+            setResult(RESULT_RELOAD)
             finish()
             return
         }
         pending = p
+        if (handed != null && savedInstanceState == null) {
+            val app = applicationContext
+            lifecycleScope.launch(Dispatchers.IO) {
+                runCatching { AddressStore(app).saveSetupRunToken(p.client.runId, p.client.runToken, p.apiBaseUrl) }
+            }
+        }
         windowId = p.windowId
         savedInstanceState?.let(::restore)
         if (savedInstanceState == null) ui.stage = SetupFlow.first(facts())
@@ -125,8 +138,31 @@ internal class ObservationSetupActivity : ComponentActivity() {
         if (ui.stage == SetupStage.SUBMIT && savedInstanceState != null) submit()
     }
 
+    override fun onDestroy() {
+        super.onDestroy()
+        if (isFinishing && ::pending.isInitialized) {
+            val app = applicationContext
+            val runId = pending.client.runId
+            setupScope.launch { runCatching { AddressStore(app).clearSetupRunToken(runId) } }
+        }
+    }
+
+    /** The runner's hand-over rebuilt from [b] and the sealed run token; null when either is gone. */
+    private fun restorePending(b: Bundle): Pending? {
+        val runId = b.getString(STATE_RUN) ?: return null
+        val api = b.getString(STATE_API) ?: return null
+        val config = b.getString(STATE_CONFIG)?.let { runCatching { ObservationActionConfig.decode(JSONObject(it)) }.getOrNull() } ?: return null
+        val token = runCatching { AddressStore(this).setupRunToken(runId) }.getOrNull() ?: return null
+        return Pending(FlowsClient(runId, token, api), api, b.getString(STATE_PENDING_WINDOW), config)
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        // The hand-over without the run token (sealed in AddressStore instead).
+        outState.putString(STATE_RUN, pending.client.runId)
+        outState.putString(STATE_API, pending.apiBaseUrl)
+        outState.putString(STATE_PENDING_WINDOW, pending.windowId)
+        outState.putString(STATE_CONFIG, pending.config.toJson().toString())
         outState.putString("stage", ui.stage.name)
         outState.putStringArrayList("visited", ArrayList(visited.map { it.name }))
         outState.putBoolean("bg", backgroundConsented)
@@ -502,6 +538,14 @@ internal class ObservationSetupActivity : ComponentActivity() {
         @Volatile internal var current: Pending? = null
 
         const val RESULT_RELOAD = Activity.RESULT_FIRST_USER + 1
+
+        private const val STATE_RUN = "pending_run"
+        private const val STATE_API = "pending_api"
+        private const val STATE_PENDING_WINDOW = "pending_window"
+        private const val STATE_CONFIG = "pending_config"
+
+        /** Work that must outlive the screen (forgetting the sealed run token). */
+        private val setupScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
 
         const val BACKGROUND_PURPOSE = "address.background_location"
         const val ACTIVITY_PURPOSE = "address.physical_activity"

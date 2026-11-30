@@ -127,6 +127,20 @@ class FlowsActivityObservationTest {
     }
 
     @Test
+    fun `a setup that lost its hand-over makes the runner read the run again, not cancel it`() {
+        declare("android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION", "android.permission.ACCESS_BACKGROUND_LOCATION")
+        val runner = launch()
+        waitFor("the setup screen") { shadowOf(runner).peekNextStartedActivityForResult() != null }
+        val started = shadowOf(runner).nextStartedActivityForResult
+        val reads = paths.count { it.startsWith("/v1/sdk/flow-runs/fr_1?") }
+        shadowOf(runner).receiveResult(started.intent, ObservationSetupActivity.RESULT_RELOAD, null)
+        waitFor("the run read again") { paths.count { it.startsWith("/v1/sdk/flow-runs/fr_1?") } > reads }
+        assertTrue("no cancel", paths.none { it.contains("cancel") })
+        assertTrue(errors.isEmpty())
+        assertTrue(results.isEmpty())
+    }
+
+    @Test
     fun `an app that removed background location does not announce observation`() {
         declare("android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION")
         launch()

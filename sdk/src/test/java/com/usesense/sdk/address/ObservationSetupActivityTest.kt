@@ -100,14 +100,14 @@ class ObservationSetupActivityTest {
         AddressObservation.clock = { System.currentTimeMillis() }
     }
 
-    private fun launch(unannounced: String = "false"): ActivityController<ObservationSetupActivity> {
+    private fun launch(unannounced: String = "false", token: String = "tok"): ActivityController<ObservationSetupActivity> {
         val config = ObservationActionConfig.decode(JSONObject("""
             {"profile":"home","routes":["passive","check_in"],"background_ready":true,
              "consent_texts":{"background_location":{"text_version":"bg.v3","screen_id":"obs.s1"},"physical_activity":{"text_version":"act.v1","screen_id":"obs.s4"}},
              "explain":{"headline_key":"h","body_key":"b","stop_key":"s"},"unannounced_check_in":$unannounced}
         """.trimIndent()))
         val base = server.url("/").toString().trimEnd('/')
-        ObservationSetupActivity.current = ObservationSetupActivity.Pending(FlowsClient("fr_1", "tok", base), base, null, config)
+        ObservationSetupActivity.current = ObservationSetupActivity.Pending(FlowsClient("fr_1", token, base), base, null, config)
         return Robolectric.buildActivity(ObservationSetupActivity::class.java).setup()
     }
 
@@ -279,6 +279,69 @@ class ObservationSetupActivityTest {
         waitFor("the setup call") { a.stage() == SetupStage.CHECK_IN_ROUTE }
         assertFalse(JSONObject(requests.single { it.first.endsWith("/observation/setup") }.second).has("unannounced_slot_start"))
         assertTrue(AddressStore(app).scheduled().none { it.template == UnannouncedCheckIn.REMINDER_TEMPLATE })
+    }
+
+    // ── M3: process death during setup ──────────────────────────────────────
+
+    @Test
+    @Config(sdk = [34])
+    fun `a setup recreated after process death resumes from its saved state and finishes the setup call`() {
+        route = "check_in"
+        val slots = """{"slot_hours":3,"check_in_slots":[{"start":"18:00","end":"23:00"},{"start":"05:00","end":"08:00"}]}"""
+        val controller = launch(slots, token = "tok_run_secret")
+        val first = controller.get()
+        first.call("advance")
+        assertEquals(SetupStage.NOTIFICATIONS, first.stage())
+        val options = first.callResult<List<Int>>("slotOptions")
+        val saved = android.os.Bundle()
+        controller.saveInstanceState(saved)
+        // The run token never rides in the saved state (the system may write it to disk).
+        val flat = saved.keySet().joinToString("|") { "$it=${saved.get(it)}" }
+        assertFalse(flat, flat.contains("tok_run_secret"))
+        // Process death: the runner's in-memory hand-over is gone.
+        ObservationSetupActivity.current = null
+        settle()
+        val again = Robolectric.buildActivity(ObservationSetupActivity::class.java).setup(saved).get()
+        assertFalse("resumed, not cancelled", again.isFinishing)
+        assertEquals(SetupStage.NOTIFICATIONS, again.stage())
+        assertEquals("the action's config came back", options, again.callResult<List<Int>>("slotOptions"))
+        again.call("advance")
+        assertEquals(SetupStage.SLOT, again.stage())
+        again.call("confirmSlot")
+        waitFor("the setup call") { again.stage() == SetupStage.CHECK_IN_ROUTE }
+        val call = requests.single { it.first.endsWith("/observation/setup") }
+        assertTrue("the run id came back", call.first.contains("/fr_1/"))
+        again.call("advance")
+        assertEquals(Activity.RESULT_OK, shadowOf(again).resultCode)
+    }
+
+    @Test
+    @Config(sdk = [34])
+    fun `a setup whose hand-over is truly lost asks the runner to read the run again, never cancels it`() {
+        ObservationSetupActivity.current = null
+        val a = Robolectric.buildActivity(ObservationSetupActivity::class.java).setup().get()
+        assertTrue(a.isFinishing)
+        assertEquals(ObservationSetupActivity.RESULT_RELOAD, shadowOf(a).resultCode)
+        // Saved state survives but the sealed run token does not (cleared data): reload too.
+        val saved = android.os.Bundle()
+        launch().saveInstanceState(saved)
+        ObservationSetupActivity.current = null
+        app.getSharedPreferences(AddressStore.PREFS, Context.MODE_PRIVATE).edit().clear().commit()
+        val b = Robolectric.buildActivity(ObservationSetupActivity::class.java).setup(saved).get()
+        assertTrue(b.isFinishing)
+        assertEquals(ObservationSetupActivity.RESULT_RELOAD, shadowOf(b).resultCode)
+    }
+
+    @Test
+    fun `the observation config survives a round trip through JSON`() {
+        for (raw in listOf(
+            """{"profile":"shop","routes":["passive","check_in"],"background_ready":true,"consent_texts":{"background_location":{"text_version":"bg.v3","screen_id":"obs.s1"},"physical_activity":{"text_version":"act.v1","screen_id":"obs.s4"}},"explain":{"headline_key":"h","body_key":"b","stop_key":"s"},"unannounced_check_in":{"slot_hours":4,"check_in_slots":[{"start":"18:00","end":"23:00"}]}}""",
+            """{"profile":"home","routes":["check_in"],"background_ready":false,"unannounced_check_in":false,"check_in_slots":[{"start":"05:00","end":"08:00"}]}""",
+            "{}",
+        )) {
+            val c = ObservationActionConfig.decode(JSONObject(raw))
+            assertEquals(raw, c, ObservationActionConfig.decode(c.toJson()))
+        }
     }
 
     @Suppress("UNCHECKED_CAST")

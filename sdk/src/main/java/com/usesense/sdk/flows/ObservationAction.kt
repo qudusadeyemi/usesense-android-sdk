@@ -43,6 +43,34 @@ data class ObservationActionConfig(
     /** True when the passive route can be set up at all from this step and app. */
     val passiveOffered: Boolean get() = backgroundReady && "passive" in routes
 
+    /**
+     * The config in the action's own shape, so [decode] gives it back
+     * unchanged: the setup screen keeps it in its saved state to survive a
+     * process death (it holds no secret).
+     */
+    fun toJson(): JSONObject {
+        fun pair(version: String?, screen: String?): JSONObject? =
+            if (version == null && screen == null) null else JSONObject().put("text_version", version ?: JSONObject.NULL).put("screen_id", screen ?: JSONObject.NULL)
+        val texts = JSONObject()
+        pair(backgroundConsentVersion, backgroundConsentScreen)?.let { texts.put("background_location", it) }
+        pair(activityConsentVersion, activityConsentScreen)?.let { texts.put("physical_activity", it) }
+        val slots = org.json.JSONArray().apply { checkInSlots.forEach { (a, b) -> put(JSONObject().put("start", a).put("end", b)) } }
+        val o = JSONObject()
+            .put("profile", profile)
+            .put("routes", org.json.JSONArray(routes))
+            .put("background_ready", backgroundReady)
+            .put("consent_texts", texts)
+            .put("explain", JSONObject().put("headline_key", headlineKey ?: JSONObject.NULL).put("body_key", bodyKey ?: JSONObject.NULL).put("stop_key", stopKey ?: JSONObject.NULL))
+        val hours = unannouncedSlotHours
+        if (hours != null) {
+            o.put("unannounced_check_in", JSONObject().put("slot_hours", hours).put("check_in_slots", slots))
+        } else {
+            o.put("unannounced_check_in", false)
+            if (checkInSlots.isNotEmpty()) o.put("check_in_slots", slots)
+        }
+        return o
+    }
+
     companion object {
         const val CAPABILITY = "residency_observation_v1"
 
