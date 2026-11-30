@@ -41,6 +41,17 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   a 20-minute countdown once the person opens the check-in.
 - `PendingAction.CaptureCheckIn` gains `unannounced`, `expiresAtMs` and
   `windowId` (defaulted, so existing calls compile).
+- `UseSenseAddress.stop(context)` returns at once and does its work off the
+  calling thread. `open(activity, callback)` called while an earlier callback
+  still waits resolves that earlier callback with a null status (superseded)
+  instead of dropping it.
+- The observation setup survives a process death: it resumes from its saved
+  state (the run token stays sealed on the device, never in the saved state),
+  and when it cannot, the runner reads the run again instead of cancelling it.
+- Contract changes adopted from the server review: the integrity refresh
+  heartbeat carries `device_signature` (the device key's signature over the
+  nonce), and readings captured more than 5 minutes after upload or more than
+  15 minutes before `collect_from` are not sent (counted in `dropped`).
 
 ### Action required (only if you want location steps)
 

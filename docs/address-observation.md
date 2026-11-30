@@ -28,7 +28,7 @@ The rest of the API:
 UseSenseAddress.status(context): ObservationStatus?      // window id, route, health, units, next action (no network call)
 UseSenseAddress.open(activity) { status -> ... }         // the progress screen; check-in and door capture start from it
 UseSenseAddress.handleNotification(intent): Boolean      // a tap on one of the module's notifications, routed by your app
-UseSenseAddress.stop(context)                            // the person or your app stops the check
+UseSenseAddress.stop(context)                            // the person or your app stops the check (returns at once)
 ```
 
 The Phase 1 calls (`configure(scheme)`, `handle(activity, intent)`, `open(activity)`, `isActive`, `clear`) are
