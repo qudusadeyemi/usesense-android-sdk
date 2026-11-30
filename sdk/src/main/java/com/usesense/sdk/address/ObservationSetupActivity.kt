@@ -309,6 +309,10 @@ internal class ObservationSetupActivity : ComponentActivity() {
         val platform = AddressObservation.platformFactory(this)
         lifecycleScope.launch {
             val factsNow = withContext(Dispatchers.IO) { platform.facts(AddressObservation.askedPermissions(applicationContext), AddressObservation.permanentlyDenied(applicationContext)) }
+            // Contract section 2: outside sandbox the server reads background readiness from the app attested
+            // when this install registers its device key under the run token, so that comes first, awaited. A
+            // refusal (app_mismatch, attestation_invalid) or a failure just goes on: setup then answers check_in.
+            registerRunKey()
             val caps = ObservationCapabilities.detect(this@ObservationSetupActivity)
             val body = SetupRequest.build(windowId, consents, SetupRequest.device(this@ObservationSetupActivity), caps, factsNow.permissions, factsNow.power, test, slotStart)
             val answer = try {
@@ -337,6 +341,14 @@ internal class ObservationSetupActivity : ComponentActivity() {
             restricted = window.isPassive && SetupFlow.batteryRestricted(factsNow.power, window.walkthrough != null)
             advance()
         }
+    }
+
+    /** Registers the install's device key under the run token (scope `run:<id>`), waiting at most [RUN_KEY_WAIT_MS]. */
+    private suspend fun registerRunKey() {
+        val client = pending.client
+        val store = AddressStore(applicationContext)
+        val registration = AddressDeviceKey.registerAsync(store, AddressDeviceKey.runScope(client.runId), { body -> client.registerAndroidDeviceKey(body) })
+        AddressDeviceKey.awaitAtMost(registration, RUN_KEY_WAIT_MS)
     }
 
     /**
@@ -540,6 +552,9 @@ internal class ObservationSetupActivity : ComponentActivity() {
         @Volatile internal var current: Pending? = null
 
         const val RESULT_RELOAD = Activity.RESULT_FIRST_USER + 1
+
+        /** How long the setup call waits for the run key registration (a StrongBox key can take seconds to make). */
+        const val RUN_KEY_WAIT_MS = 10_000L
 
         private const val STATE_RUN = "pending_run"
         private const val STATE_API = "pending_api"

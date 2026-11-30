@@ -43,6 +43,17 @@ class ObservationSetupActivityTest {
     private lateinit var platform: FakePlatform
     private lateinit var scheduler: FakeScheduler
     @Volatile private var route = "passive"
+    @Volatile private var keyStatus = 200
+
+    /** A software EC P-256 key standing in for the Keystore one. */
+    private class SoftwareKey : DeviceKeyBackend {
+        private var pair: java.security.KeyPair? = null
+        override fun publicKey() = pair?.public
+        override fun getOrCreate(): java.security.PublicKey = pair?.public
+            ?: java.security.KeyPairGenerator.getInstance("EC").apply { initialize(java.security.spec.ECGenParameterSpec("secp256r1")) }.generateKeyPair().also { pair = it }.public
+        override fun certificateChain() = listOf("leaf-der".toByteArray(), "root-der".toByteArray())
+        override fun sign(data: ByteArray): ByteArray = java.security.Signature.getInstance("SHA256withECDSA").run { initSign(pair!!.private); update(data); sign() }
+    }
 
     private fun setupAnswer() = JSONObject("""
         {"window_id":"c0000000-0000-4000-8000-000000000001","observation_token":"obs_new","token_expires_at":"2027-01-01T00:00:00Z",
@@ -63,6 +74,7 @@ class ObservationSetupActivityTest {
         app.getSharedPreferences(AddressStore.PREFS, Context.MODE_PRIVATE).edit().clear().commit()
         ObservationStore(app).clearAll()
         AndroidObservationPlatform.playServicesOverride = true
+        AddressDeviceKey.backendOverride = SoftwareKey()
         platform = FakePlatform().apply { permissions = { PermissionStates.json(PermissionStates.read(app, emptySet(), emptySet())) } }
         scheduler = FakeScheduler()
         AddressObservation.platformFactory = { platform }
@@ -77,6 +89,8 @@ class ObservationSetupActivityTest {
                     return when {
                         path.endsWith("/address/consents") -> MockResponse().setResponseCode(204)
                         path.endsWith("/observation/setup") -> MockResponse().setResponseCode(200).setBody(setupAnswer())
+                        path.endsWith("/address/attestation/android-device-key") -> MockResponse().setResponseCode(keyStatus)
+                            .setBody(if (keyStatus == 200) "{}" else """{"error":"x","code":"app_mismatch"}""")
                         else -> MockResponse().setResponseCode(200).setBody("{}")
                     }
                 }
@@ -93,6 +107,7 @@ class ObservationSetupActivityTest {
     fun tearDown() {
         server.shutdown()
         AndroidObservationPlatform.playServicesOverride = null
+        AddressDeviceKey.backendOverride = null
         AddressStore.boxOverride = null
         ObservationSetupActivity.current = null
         AddressObservation.platformFactory = { AndroidObservationPlatform(it) }
@@ -280,6 +295,37 @@ class ObservationSetupActivityTest {
         waitFor("the setup call") { a.stage() == SetupStage.CHECK_IN_ROUTE }
         assertFalse(JSONObject(requests.single { it.first.endsWith("/observation/setup") }.second).has("unannounced_slot_start"))
         assertTrue(AddressStore(app).scheduled().none { it.template == UnannouncedCheckIn.REMINDER_TEMPLATE })
+    }
+
+    // ── Contract section 2: the run's attested app before the setup call ────
+
+    @Test
+    @Config(sdk = [34])
+    fun `the device key is registered under the run token before the setup call, which waits for it`() {
+        route = "check_in"
+        val a = launch().get()
+        a.call("advance")
+        a.call("advance")
+        waitFor("the setup call") { a.stage() == SetupStage.CHECK_IN_ROUTE }
+        val paths = requests.map { it.first }
+        val key = paths.indexOfFirst { it == "/v1/sdk/flow-runs/fr_1/address/attestation/android-device-key" }
+        val setup = paths.indexOfFirst { it.endsWith("/observation/setup") }
+        assertTrue("registered under the run: $paths", key >= 0)
+        assertTrue("before the setup call: $paths", key < setup)
+        assertTrue(JSONObject(requests[key].second).has("certificate_chain") || requests[key].second.isNotEmpty())
+    }
+
+    @Test
+    @Config(sdk = [34])
+    fun `a refused run key registration does not stop setup`() {
+        route = "check_in"
+        keyStatus = 422
+        val a = launch().get()
+        a.call("advance")
+        a.call("advance")
+        waitFor("the setup call") { a.stage() == SetupStage.CHECK_IN_ROUTE }
+        assertTrue(requests.any { it.first.endsWith("/address/attestation/android-device-key") })
+        assertEquals(1, requests.count { it.first.endsWith("/observation/setup") })
     }
 
     // ── M3: process death during setup ──────────────────────────────────────
