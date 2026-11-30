@@ -117,6 +117,9 @@ internal object AddressNotifications {
     }
 
     /** Posts [prompt] when this app may; otherwise does nothing. */
+    // canPost checks POST_NOTIFICATIONS (declared and granted) first; the
+    // permission is the host app's, so lint cannot see it in our manifest.
+    @android.annotation.SuppressLint("MissingPermission")
     fun show(context: Context, prompt: LocalPrompt) {
         if (!canPost(context)) return
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return

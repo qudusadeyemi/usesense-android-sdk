@@ -300,6 +300,8 @@ internal class AddressProgressActivity : ComponentActivity() {
             Spacer(Modifier.height(14.dp))
             SectionTitle("Reminders")
             HaaBody("We can remind you when something needs doing, for example the evening before your first night. Your phone will ask you to allow notifications.")
+            // Offered only on Android 13 and later (AddressNotifications.canAsk).
+            @Suppress("InlinedApi")
             Link("Turn on reminders") { askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
         }
         Spacer(Modifier.height(14.dp))
