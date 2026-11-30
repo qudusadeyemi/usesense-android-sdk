@@ -7,12 +7,17 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!--
-      No location permission is declared here. A Flow location step needs
-      ACCESS_COARSE_LOCATION (and ACCESS_FINE_LOCATION for a precise fix), and
-      the host app declares them itself if it wants location steps. Without
-      them the runner does not announce the location capability and the
-      server never sends the step. Foreground only: the SDK never uses
-      ACCESS_BACKGROUND_LOCATION.
+      No location, notification or other address observation permission is
+      declared here, so no app inherits one (Play's background location
+      declaration applies only to apps that ask for it). A Flow location step
+      needs ACCESS_COARSE_LOCATION (and ACCESS_FINE_LOCATION for a precise
+      fix); Human at Address background observation also needs
+      ACCESS_BACKGROUND_LOCATION and, optionally, ACTIVITY_RECOGNITION,
+      POST_NOTIFICATIONS, RECEIVE_BOOT_COMPLETED, ACCESS_WIFI_STATE and
+      CHANGE_WIFI_STATE. The host app declares the ones it wants itself
+      (docs/address-observation.md). Without ACCESS_BACKGROUND_LOCATION and
+      ACCESS_FINE_LOCATION the runner does not announce
+      residency_observation_v1, and the server sends the check-in route.
     -->
 
     <!--
@@ -78,6 +83,39 @@
         <receiver
             android:name=".address.AddressNotificationReceiver"
             android:exported="false" />
+
+        <!-- Background observation (Phase 2). The setup screen, the receiver
+             of Play services wake-ups (geofences, fused updates, activity
+             transitions: only this app's own PendingIntents reach it), and the
+             receiver that registers them again after a reboot, an app update
+             or location coming back on. None is exported; the system still
+             delivers these broadcasts to a receiver that is not (as
+             WorkManager's own RescheduleReceiver relies on). All three are
+             inert in an app that does not observe: nothing starts the setup
+             screen, no PendingIntent targets the receiver, and the boot
+             receiver returns at once when no window is kept. No service is
+             declared: the module never runs a foreground service (SDK-17). -->
+        <activity
+            android:name=".address.ObservationSetupActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.UseSense" />
+
+        <receiver
+            android:name=".address.ObservationReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".address.ObservationBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <!-- Location turned back on: the geofence is registered again. Exempt from the implicit broadcast limits. -->
+                <action android:name="android.location.PROVIDERS_CHANGED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Hands a camera app the file to write a location step's photo into.
              The SDK's own subclass and authority, so it cannot collide with a

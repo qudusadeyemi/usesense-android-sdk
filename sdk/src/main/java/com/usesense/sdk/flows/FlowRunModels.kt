@@ -313,6 +313,12 @@ sealed class PendingAction {
         val subjectRegion: String? = null,
         /** `operator_name`: who asked for the check. */
         val operatorName: String? = null,
+        /** `checkInConfig.unannounced` (RE-24): the 20-minute countdown applies (SDK-35). */
+        val unannounced: Boolean = false,
+        /** `checkInConfig.expires_at`, UTC milliseconds; 0 when not given. */
+        val expiresAtMs: Long = 0L,
+        /** `window_id`: the window the check-in is for. */
+        val windowId: String? = null,
     ) : PendingAction()
 
     /**
@@ -322,6 +328,15 @@ sealed class PendingAction {
      * and `max_photos`, held to 1..3.
      */
     data class CaptureDoor(val toolId: String?, val minPhotos: Int = 1, val maxPhotos: Int = 3) : PendingAction()
+
+    /**
+     * Background observation (`residency_observation_v1`, Human at Address
+     * Phase 2): the setup in stages, then the run is handed back to the host
+     * with state `pending` and [FlowRunResult.pendingReason]
+     * `awaiting_observation`. Only sent to a client that announced the
+     * capability.
+     */
+    data class Observation(val stepId: String?, val windowId: String?, val config: ObservationActionConfig) : PendingAction()
 
     /** Device Trust with no camera: post the device's signals with [nonce]. */
     data class CaptureDevice(val toolId: String?, val nonce: String?) : PendingAction()
@@ -357,6 +372,18 @@ sealed class PendingAction {
             if (e.code != FlowError.Code.UNSUPPORTED_ACTION) throw e
             Unsupported(kind = raw.optString("kind", ""), reason = e.message ?: "Unsupported action")
         }
+
+        /**
+         * `{kind: "capture", capture: "observation", step_id, window_id,
+         * fallback, observationConfig}` (haa-phase2-contract.md section 1).
+         * `fallback` is the Phase 1 check_in action the server serves itself
+         * when the route is or becomes check_in, so it is not read here.
+         */
+        private fun observation(raw: JSONObject): Observation = Observation(
+            stepId = raw.optStringOrNull("step_id") ?: raw.optStringOrNull("stepId"),
+            windowId = raw.optStringOrNull("window_id"),
+            config = ObservationActionConfig.decode(raw.optJSONObject("observationConfig")),
+        )
 
         private fun decodeKnown(raw: JSONObject): PendingAction {
             val kind = raw.optString("kind", "")
@@ -397,6 +424,9 @@ sealed class PendingAction {
                             subjectArea = raw.optJSONObject("subject_address")?.optStringOrNull("area"),
                             subjectRegion = raw.optJSONObject("subject_address")?.optStringOrNull("region"),
                             operatorName = raw.optStringOrNull("operator_name"),
+                            unannounced = cfg?.optBoolean("unannounced", false) ?: false,
+                            expiresAtMs = CheckInCapture.isoMs(cfg?.optString("expires_at", "") ?: ""),
+                            windowId = raw.optStringOrNull("window_id"),
                         )
                     }
                     "door" -> {
@@ -417,6 +447,8 @@ sealed class PendingAction {
                         }
                         CaptureIdNumber(idTypes = types)
                     }
+                    // haa-phase2-contract.md section 1: the canonical shape of the observation action.
+                    "observation" -> observation(raw)
                     else -> Unsupported(kind = "capture:$capture", reason = "Unknown capture variant: $capture")
                 }
                 "info" -> Info(InfoAction.decode(raw))
@@ -537,7 +569,22 @@ data class FlowRunResult(
     val flowRunId: String,
     val state: FlowRunState,
     val outcome: FlowOutcome?,
-)
+) {
+    /**
+     * Why a run handed back in state PENDING is waiting:
+     * [AWAITING_OBSERVATION] after the address observation setup (Human at
+     * Address, SDK-39): the phone now confirms the address over a few
+     * nights, or the person checks in, and the decision arrives later by
+     * webhook. Null otherwise. Not part of equals, so existing comparisons
+     * are unchanged.
+     */
+    var pendingReason: String? = null
+        internal set
+
+    companion object {
+        const val AWAITING_OBSERVATION = "awaiting_observation"
+    }
+}
 
 /** Options for `UseSenseFlows.run(...)`. */
 data class RunFlowOptions(

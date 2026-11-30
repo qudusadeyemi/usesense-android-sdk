@@ -268,6 +268,12 @@ class FlowsClient(
     /** The run's id: the device key's registration scope. */
     internal val runId: String get() = flowRunId
 
+    /** The run token, for a setup screen that must rebuild this client after a process death (kept sealed). */
+    internal val runToken: String get() = sdkToken
+
+    /** The API this client calls. */
+    internal val apiBase: String get() = baseUrl
+
     /**
      * Registers the install's device key with the run's organisation
      * (contract, "Android device key"):
@@ -276,6 +282,18 @@ class FlowsClient(
      * 503 `verifier_unavailable` throws a [FlowError] with that code.
      */
     internal fun registerAndroidDeviceKey(body: JSONObject): JSONObject = send(request("POST", "/address/attestation/android-device-key", body))
+
+    /**
+     * The observation setup (haa-phase2-contract.md section 3):
+     * `POST /v1/sdk/flow-runs/:id/observation/setup` with the run token and
+     * `X-UseSense-App-Id` (the app id the server reads when the run has no
+     * attested one, section 2). A 410 `window_ended` throws a [FlowError]
+     * with that server code.
+     */
+    internal fun observationSetup(body: JSONObject, appId: String): JSONObject {
+        val req = request("POST", "/observation/setup", body).newBuilder().header("X-UseSense-App-Id", appId).build()
+        return send(req)
+    }
 
     private fun sendNoContent(request: Request) {
         val response: Response = try {

@@ -3,12 +3,16 @@ package com.usesense.sdk.address
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import kotlinx.coroutines.launch
 
 /**
- * The address module, first cut (HaA spec 8.3, 8.10, 8.11): the address
- * token held encrypted on the device, the progress screen, local
- * notifications for the window, and the reminder deep link. No background
- * location is collected.
+ * The address module (HaA spec 8.3, 8.5 to 8.11): the address token held
+ * encrypted on the device, the progress screen, local notifications for the
+ * window, the reminder deep link, and (Phase 2) background observation
+ * after the person agreed to it in a Flow's observation step.
+ *
+ * Call [configure] with a context once in `Application.onCreate`, so the
+ * module's receivers and work can run after a cold start or a reboot.
  *
  * Deep links use the organisation's own scheme (`deep_link_scheme`, set in
  * the dashboard), never a scheme shared between apps. The host app registers
@@ -45,6 +49,124 @@ object UseSenseAddress {
         scheme = normalised
         return true
     }
+
+    /**
+     * Call once in `Application.onCreate` (spec 8.11, SDK-41). Registers
+     * again what a cold start dropped (geofences, location updates and
+     * activity transitions of a window still collecting), stops a window past
+     * its end, and sends each window's launch heartbeat. Does nothing when no
+     * address check runs on this phone. Never throws.
+     */
+    @JvmStatic
+    fun configure(context: Context) {
+        val app = context.applicationContext
+        appContext = app
+        // Off the main thread: it reads the sealed window list and may open the queue.
+        stopScope.launch {
+            runCatching { AddressObservation.restoreAll(app, reason = "launch") }
+                .onFailure { runCatching { android.util.Log.w("UseSenseAddress", "configure: observation not restored (${it.javaClass.simpleName})") } }
+        }
+    }
+
+    /** [configure] with a context and the reminder links' scheme together. */
+    @JvmStatic
+    fun configure(context: Context, addressDeepLinkScheme: String): Boolean {
+        configure(context)
+        return configure(addressDeepLinkScheme)
+    }
+
+    @Volatile private var appContext: Context? = null
+
+    /**
+     * The address check this phone follows, without a network call: its
+     * window, route, health and what it is waiting for, as last seen. Null
+     * when no check runs on this phone.
+     */
+    @JvmStatic
+    fun status(context: Context): ObservationStatus? {
+        val store = AddressStore(context)
+        val token = store.token() ?: return null
+        val w = token.windowId ?: return null
+        val obs = ObservationStore(context)
+        val window = obs.window(w)
+        val progress = obs.lastProgress(w)
+        return ObservationStatus(
+            windowId = w,
+            route = window?.route ?: progress?.optStringOrNull("route"),
+            collecting = window?.let { ObservationGate.inCollection(it, System.currentTimeMillis()) } ?: false,
+            health = window?.health ?: progress?.optStringOrNull("health"),
+            unitsConfirmed = progress?.optInt("confirmed", -1)?.takeIf { it >= 0 },
+            unitsNeeded = progress?.optInt("needed", -1)?.takeIf { it >= 0 },
+            nextAction = progress?.optStringOrNull("next_action"),
+            endsAtMs = window?.endsAtMs?.takeIf { it > 0 } ?: progress?.optLong("ends_at_ms", 0L)?.takeIf { it > 0 },
+            queuedBursts = runCatching { ObservationQueue.shared(context).depth(w) }.getOrDefault(0),
+        )
+    }
+
+    /**
+     * Opens the progress screen (and from it a check-in or door capture)
+     * when an address check runs on this phone; [callback] hears when the
+     * screen closes, with the status then. Returns false, and does nothing,
+     * when the module holds no token.
+     *
+     * One callback waits at a time: when this is called while an earlier
+     * callback still waits, the earlier one is resolved at once with a null
+     * status (superseded: its screen is now reported to this call's
+     * callback), so a wrapper's pending promise never hangs.
+     */
+    @JvmStatic
+    fun open(activity: Activity, callback: UseSenseAddressCallback?): Boolean {
+        val store = AddressStore(activity)
+        if (store.token() == null) return false
+        AddressNotifications.reschedule(activity, store)
+        AddressProgressActivity.replaceCloseCallback(callback)?.let { earlier ->
+            runCatching { earlier.onClosed(null) }
+        }
+        activity.startActivity(Intent(activity, AddressProgressActivity::class.java))
+        return true
+    }
+
+    /**
+     * Opens the progress screen for a tap on one of the module's own
+     * notifications, when the host routes notification intents through its
+     * own activity. Returns false for any other intent. Needs [configure].
+     */
+    @JvmStatic
+    fun handleNotification(intent: Intent?): Boolean {
+        val ctx = appContext ?: return false
+        if (intent == null) return false
+        val n = intent.getStringExtra(AddressNotifications.EXTRA_NOTIFICATION)
+        val w = intent.getStringExtra(AddressNotifications.EXTRA_WINDOW)
+        if (n == null && w == null) return false
+        ctx.startActivity(
+            Intent(ctx, AddressProgressActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                .putExtras(intent),
+        )
+        return true
+    }
+
+    /**
+     * Stops the address check this phone follows (SDK-30), customer or host
+     * initiated: collection stops at once on the phone (every registration
+     * and job, its notifications), what is queued is uploaded, and the
+     * server is told (`POST /v1/address/windows/:id/stop`, the window ends
+     * `cancelled`). The token is kept so a late upload still works. Returns
+     * at once: the work (the sealed token, the queue, Play services) runs off
+     * the calling thread, so it is safe on the main thread.
+     */
+    @JvmStatic
+    fun stop(context: Context) {
+        val app = context.applicationContext
+        stopScope.launch {
+            val token = runCatching { AddressStore(app).token() }.getOrNull() ?: return@launch
+            val w = token.windowId ?: return@launch
+            runCatching { AddressObservation.stop(app, w, "customer", uploadAfter = true) }
+            runCatching { AddressClient(token.apiBaseUrl).stop(token) }
+        }
+    }
+
+    private val stopScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
 
     /** The configured scheme, or null when [configure] has not been called. */
     internal val deepLinkScheme: String? get() = scheme
@@ -102,6 +224,30 @@ object UseSenseAddress {
     fun clear(context: Context) {
         val store = AddressStore(context)
         AddressNotifications.cancelAll(context, store)
+        runCatching { AddressObservation.clearAll(context.applicationContext) }
         store.clearAll()
     }
+}
+
+/** What [UseSenseAddress.status] says about the check this phone follows. Null fields are not known yet. */
+data class ObservationStatus(
+    val windowId: String,
+    /** `passive` (the phone confirms in the background) or `check_in`. */
+    val route: String?,
+    /** True while the phone collects in the background. */
+    val collecting: Boolean,
+    /** `working`, `degraded` or `not_working`, as the server last said. */
+    val health: String?,
+    val unitsConfirmed: Int?,
+    val unitsNeeded: Int?,
+    /** `check_in`, `door_capture` or `none`, as the progress screen last read. */
+    val nextAction: String?,
+    val endsAtMs: Long?,
+    /** Bursts waiting to be uploaded. */
+    val queuedBursts: Int,
+)
+
+/** Told when the screen [UseSenseAddress.open] showed is closed. */
+fun interface UseSenseAddressCallback {
+    fun onClosed(status: ObservationStatus?)
 }

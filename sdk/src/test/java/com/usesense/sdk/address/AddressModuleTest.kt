@@ -115,6 +115,27 @@ class AddressModuleTest {
         assertNull(shadowOf(activity).nextStartedActivity)
     }
 
+    @Test
+    fun `a second open with a callback resolves the first one instead of dropping it`() {
+        AddressStore.boxOverride = FakeBox()
+        try {
+            AddressStore(app).saveToken(AddressToken("obs_t", "win_1", null, System.currentTimeMillis() + 3_600_000, "https://api.test"))
+            val activity = Robolectric.buildActivity(android.app.Activity::class.java).setup().get()
+            val first = ArrayList<ObservationStatus?>()
+            val second = ArrayList<ObservationStatus?>()
+            assertTrue(UseSenseAddress.open(activity) { first += it })
+            assertTrue(UseSenseAddress.open(activity) { second += it })
+            assertEquals("the superseded caller hears once, with no status (not opened for it)", listOf<ObservationStatus?>(null), first)
+            assertTrue("the later one waits for its screen", second.isEmpty())
+            assertTrue(UseSenseAddress.open(activity) { })
+            assertEquals(1, second.size)
+            assertEquals("the first is not told twice", 1, first.size)
+        } finally {
+            AddressProgressActivity.closeCallback = null
+            AddressStore.boxOverride = null
+        }
+    }
+
     // ── Token store (SDK-8) ──────────────────────────────────────────────────
 
     @Test
@@ -521,7 +542,27 @@ class AddressModuleTest {
         val info = app.packageManager.getPackageInfo(app.packageName, android.content.pm.PackageManager.GET_PERMISSIONS)
         val declared = info.requestedPermissions.orEmpty().toList()
         assertTrue("the check reads the SDK's own manifest", declared.contains(Manifest.permission.CAMERA))
-        assertFalse(declared.contains(Manifest.permission.POST_NOTIFICATIONS))
-        assertFalse(declared.contains(Manifest.permission.ACCESS_BACKGROUND_LOCATION))
+        // Play review (B1): no app inherits a location, notification or other observation permission from the
+        // SDK. A host that observes declares them itself (docs/address-observation.md).
+        for (p in listOf(
+            Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.ACCESS_BACKGROUND_LOCATION, Manifest.permission.ACTIVITY_RECOGNITION,
+            "com.google.android.gms.permission.ACTIVITY_RECOGNITION", Manifest.permission.POST_NOTIFICATIONS,
+            Manifest.permission.ACCESS_WIFI_STATE, Manifest.permission.CHANGE_WIFI_STATE,
+            // No phone-state permission: the SIM block needs none (SDK-25).
+            Manifest.permission.READ_PHONE_STATE,
+        )) assertFalse(p, declared.contains(p))
+    }
+
+    @Test
+    fun `the SDK's own manifest declares only what the non-address features needed before Phase 1`() {
+        // The merged manifest above also carries what libraries add (WorkManager declares RECEIVE_BOOT_COMPLETED
+        // for its own rescheduling); this pins the SDK's own source manifest.
+        val xml = java.io.File("src/main/AndroidManifest.xml").readText()
+        val own = Regex("<uses-permission\\s+android:name=\"([^\"]+)\"").findAll(xml).map { it.groupValues[1] }.toSet()
+        assertEquals(
+            setOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO, Manifest.permission.INTERNET, Manifest.permission.ACCESS_NETWORK_STATE),
+            own,
+        )
     }
 }

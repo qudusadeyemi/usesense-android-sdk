@@ -6,6 +6,57 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Human at Address Phase 2: background observation
+
+- **No permission is merged for observation**: the SDK's manifest declares
+  no location, notification or other observation permission, so an app that
+  does not use address observation inherits none (no Play background location
+  declaration). An app that observes declares `ACCESS_FINE_LOCATION`,
+  `ACCESS_BACKGROUND_LOCATION` and, as it wishes, `ACTIVITY_RECOGNITION`,
+  `POST_NOTIFICATIONS`, `RECEIVE_BOOT_COMPLETED`, `ACCESS_WIFI_STATE` and
+  `CHANGE_WIFI_STATE` itself (docs/address-observation.md). The SDK announces
+  `residency_observation_v1` only when the host declared background and fine
+  location, `activity_v1` only with `ACTIVITY_RECOGNITION`; otherwise the
+  server offers check-ins. The boot receiver does nothing in an app that does
+  not observe.
+- **New dependencies**: `com.google.android.gms:play-services-location:21.3.0`
+  and `androidx.work:work-runtime-ktx:2.9.1` (kotlin-stdlib stays 2.0.21).
+- **Call `UseSenseAddress.configure(context)` in `Application.onCreate`** so the
+  module re-registers after a cold start or a reboot. New: `status(context)`,
+  `open(activity, callback)`, `handleNotification(intent)`, `stop(context)`.
+  The Phase 1 calls are unchanged.
+- A Flow's `observation` step runs the setup in stages and hands the run back
+  as `FlowRunResult(state = PENDING)` with
+  `pendingReason == FlowRunResult.AWAITING_OBSERVATION`.
+- `PendingAction` gains `Observation`: an exhaustive `when` over
+  `PendingAction` in host code needs a branch for it.
+- The observation action is read in its canonical shape
+  `{kind: "capture", capture: "observation", ...}`.
+- Local times (daily period, check-in slots, the unannounced slot) follow the
+  Place's `time_zone` from setup or a retune; the phone's zone only when none
+  is sent. A shop collects inside each weekday's own hours (`daily_periods`).
+  The battery walkthrough shows the server's wording as is.
+- Unannounced check-in (RE-24, SDK-35): a 3-hour slot picked at setup and sent
+  as `unannounced_slot_start`, a reminder at its start each remaining day, and
+  a 20-minute countdown once the person opens the check-in.
+- `PendingAction.CaptureCheckIn` gains `unannounced`, `expiresAtMs` and
+  `windowId` (defaulted, so existing calls compile).
+- `UseSenseAddress.stop(context)` returns at once and does its work off the
+  calling thread. `open(activity, callback)` called while an earlier callback
+  still waits resolves that earlier callback with a null status (superseded)
+  instead of dropping it.
+- The observation setup survives a process death: it resumes from its saved
+  state (the run token stays sealed on the device, never in the saved state),
+  and when it cannot, the runner reads the run again instead of cancelling it.
+- Contract changes adopted from the server review: the integrity refresh
+  heartbeat carries `device_signature` (the device key's signature over the
+  nonce), and readings captured more than 5 minutes after upload or more than
+  15 minutes before `collect_from` are not sent (counted in `dropped`). The
+  setup registers the device key under the run token before the setup call
+  (the server reads the app's readiness from it). 409 `idempotency_conflict`
+  drops the batch; 503 `unavailable` resends the same batch after
+  `retry_after`.
+
 ### Action required (only if you want location steps)
 
 - **Declare the location permissions in your app.** The SDK does not declare
@@ -17,9 +68,9 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Action required (only if you want address reminders on Android 13+)
 
-- **Declare `POST_NOTIFICATIONS` in your app** to let the SDK show address
-  reminders and results. The SDK does not declare it. Without it nothing is
-  shown and nothing fails. To open address prompts from links, set your
+- **`POST_NOTIFICATIONS`** lets the SDK show address reminders and results.
+  Since Phase 2 the SDK's manifest declares it (see above); an app may remove
+  it. Without it nothing is shown and nothing fails. To open address prompts from links, set your
   organisation's deep link scheme in the dashboard, add an intent filter
   for `<that scheme>://prompt` to one of your activities, call
   `UseSenseAddress.configure("<that scheme>")` once and pass intents to

@@ -529,4 +529,63 @@ class AddressProgressActivityTest {
             consentStatus = 204
         }
     }
+
+    // ── SDK-35: the unannounced check-in's countdown ─────────────────────────
+
+    private fun launchFromPrompt(template: String, expiresAtMs: Long): AddressProgressActivity {
+        val intent = Intent(app, AddressProgressActivity::class.java)
+            .putExtra(AddressProgressActivity.EXTRA_API, api())
+            .putExtra(AddressNotifications.EXTRA_NOTIFICATION, "n_u")
+            .putExtra(AddressNotifications.EXTRA_ACTION, "check_in")
+            .putExtra(AddressNotifications.EXTRA_WINDOW, "win_1")
+            .putExtra(AddressNotifications.EXTRA_TEMPLATE, template)
+            .putExtra(AddressNotifications.EXTRA_EXPIRES, expiresAtMs)
+        return Robolectric.buildActivity(AddressProgressActivity::class.java, intent).setup().get()
+    }
+
+    @Test
+    fun `opening the unannounced prompt starts a 20-minute countdown that survives reopening, and nothing starts after it (SDK-35)`() {
+        progress = progress.replace(""""next_action":{"kind":"none"}""", """"next_action":{"kind":"check_in","available_now":true}""")
+        hold(AddressToken("obs_held", "win_1", null, 0, api()))
+        ObservationStore(app).clearAll()
+        val t0 = java.time.Instant.parse("2026-12-02T18:00:00Z").toEpochMilli()
+        var now = t0
+        UnannouncedCheckIn.clock = { now }
+        try {
+            val expires = t0 + 2 * 3_600_000L
+            val a = launchFromPrompt(UnannouncedCheckIn.PROMPT_TEMPLATE, expires)
+            waitFor("progress") { a.state().progress != null }
+            assertEquals(t0 + 20 * 60_000L, a.state().unannouncedDeadlineMs)
+            // The words on screen are pinned in the in-run test (FlowsActivityHaaTest); here the state, which drives them.
+            assertEquals("You have 20:00 to check in.", UnannouncedCheckIn.text(a.state().unannouncedDeadlineMs!!, now))
+
+            // Opened again 5 minutes later: the 20 minutes do not start over.
+            now = t0 + 5 * 60_000L
+            val again = launchFromPrompt(UnannouncedCheckIn.PROMPT_TEMPLATE, expires)
+            waitFor("progress again") { again.state().progress != null }
+            assertEquals(t0 + 20 * 60_000L, again.state().unannouncedDeadlineMs)
+
+            // Past the countdown: no consent, no selfie, and the person is told why.
+            now = t0 + 20 * 60_000L
+            AddressProgressActivity::class.java.getDeclaredMethod("startCheckIn").apply { isAccessible = true }.invoke(again)
+            assertEquals(UnannouncedCheckIn.EXPIRED_TEXT, again.state().checkInResult)
+            assertTrue(requests.none { it.path!!.endsWith("/consents") })
+
+            // Inside it, the check-in goes ahead.
+            now = t0 + 19 * 60_000L
+            AddressProgressActivity::class.java.getDeclaredMethod("startCheckIn").apply { isAccessible = true }.invoke(again)
+            waitFor("the consent") { requests.any { it.path!!.endsWith("/consents") } }
+        } finally {
+            UnannouncedCheckIn.clock = { System.currentTimeMillis() }
+        }
+    }
+
+    @Test
+    fun `any other prompt opens with no countdown`() {
+        progress = progress.replace(""""next_action":{"kind":"none"}""", """"next_action":{"kind":"check_in","available_now":true}""")
+        hold(AddressToken("obs_held", "win_1", null, 0, api()))
+        val a = launchFromPrompt("NT-CHECK-IN-SLOT", 0L)
+        waitFor("progress") { a.state().progress != null }
+        assertNull(a.state().unannouncedDeadlineMs)
+    }
 }

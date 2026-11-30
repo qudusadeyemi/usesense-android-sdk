@@ -58,6 +58,8 @@ internal class ProgressScreenState {
      * follows: what the person is asked before switching (A3).
      */
     var switchOffer by mutableStateOf<SwitchOffer?>(null)
+    /** Opened from an unannounced check-in's prompt (SDK-35): when its 20-minute countdown ends. */
+    var unannouncedDeadlineMs by mutableStateOf<Long?>(null)
 }
 
 /** The other check a link opened, in short: whose address and who asked (R12). Null parts were not sent. */
@@ -118,6 +120,7 @@ internal class AddressProgressActivity : ComponentActivity() {
             ?: notificationTap(intent)
         val api = intent.getStringExtra(EXTRA_API) ?: AddressDefaults.API_BASE_URL
         intent.removeExtra(EXTRA_LINK)
+        unannouncedDeadline(intent)?.let { state.unannouncedDeadlineMs = it }
         if (savedInstanceState == null) {
             lifecycleScope.launch { start(link, api) }
         } else if (state.loading && state.checkInStatus == null) {
@@ -127,6 +130,12 @@ internal class AddressProgressActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (isFinishing) {
+            closeCallback?.let { cb ->
+                closeCallback = null
+                runCatching { cb.onClosed(UseSenseAddress.status(applicationContext)) }
+            }
+        }
         if (isFinishing && retained === session) {
             retained = null
             // The claim token and an unconfirmed switch are for this screen only.
@@ -136,6 +145,19 @@ internal class AddressProgressActivity : ComponentActivity() {
     }
 
     /** A tap on one of our notifications: its window, and its id to mark handled (NT-2). */
+    /**
+     * SDK-35: a tap on the unannounced check-in's prompt starts its
+     * 20-minute countdown, kept from the first time it was opened and never
+     * past the prompt's expiry. Null for any other way in.
+     */
+    private fun unannouncedDeadline(intent: Intent): Long? {
+        if (intent.getStringExtra(AddressNotifications.EXTRA_TEMPLATE) != UnannouncedCheckIn.PROMPT_TEMPLATE) return null
+        val w = intent.getStringExtra(AddressNotifications.EXTRA_WINDOW) ?: store.token()?.windowId ?: return null
+        val expires = intent.getLongExtra(AddressNotifications.EXTRA_EXPIRES, 0L)
+        val opened = UnannouncedCheckIn.openedAt(ObservationStore(applicationContext), w, expires, UnannouncedCheckIn.clock())
+        return UnannouncedCheckIn.deadline(opened, expires)
+    }
+
     private fun notificationTap(intent: Intent): AddressDeepLink? {
         val n = intent.getStringExtra(AddressNotifications.EXTRA_NOTIFICATION)
         val w = intent.getStringExtra(AddressNotifications.EXTRA_WINDOW)
@@ -194,6 +216,7 @@ internal class AddressProgressActivity : ComponentActivity() {
                     return
                 }
                 store.saveToken(token)
+                runCatching { AddressObservation.tokenRenewed(applicationContext, token.windowId) }
                 AddressNotifications.schedule(applicationContext, store, LocalPrompt.decodeList(body, System.currentTimeMillis(), token.windowId))
             }
         }
@@ -289,6 +312,14 @@ internal class AddressProgressActivity : ComponentActivity() {
     private fun startCheckIn() {
         val token = store.token() ?: return
         if (!token.isObservation || token.windowId == null || state.checkInStatus != null) return
+        // SDK-35: an unannounced check-in starts only inside its countdown.
+        state.unannouncedDeadlineMs?.let { deadline ->
+            if (!UnannouncedCheckIn.inside(deadline, UnannouncedCheckIn.clock())) {
+                state.checkInResult = UnannouncedCheckIn.EXPIRED_TEXT
+                state.checkInGood = false
+                return
+            }
+        }
         state.checkInResult = null
         state.notice = null
         state.checkInStatus = "Checking where you are"
@@ -396,6 +427,12 @@ internal class AddressProgressActivity : ComponentActivity() {
         runCatching { startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))) }
     }
 
+    /** A walkthrough step's settings page, else this app's details page (contract section 8). */
+    private fun openWalkthroughStep(step: Walkthrough.Step) {
+        val intent = WalkthroughIntents.build(step.intent, packageName)?.takeIf { it.resolveActivity(packageManager) != null }
+        if (intent == null || runCatching { startActivity(intent) }.isFailure) openAppSettings()
+    }
+
     private fun withdraw(purpose: String) {
         val token = store.token() ?: return
         state.busy = true
@@ -407,6 +444,7 @@ internal class AddressProgressActivity : ComponentActivity() {
             if (ok) {
                 store.addWithdrawn(purpose)
                 state.withdrawn.add(purpose)
+                token.windowId?.let { w -> observationWithdrawn(applicationContext, w, purpose) }
                 state.notice = "Stopped."
             } else {
                 state.notice = "That did not go through. Check your connection and try again."
@@ -418,6 +456,8 @@ internal class AddressProgressActivity : ComponentActivity() {
         val token = store.token() ?: return
         state.confirmStop = false
         state.busy = true
+        // The person asked to stop: collection stops on the phone at once, whatever the network does (SDK-30).
+        token.windowId?.let { AddressObservation.stop(applicationContext, it, "customer", uploadAfter = true) }
         lifecycleScope.launch {
             val ok = withContext(Dispatchers.IO) { runCatching { AddressClient(token.apiBaseUrl).stop(token) }.isSuccess }
             state.busy = false
@@ -511,7 +551,18 @@ internal class AddressProgressActivity : ComponentActivity() {
         Whose(p)
         p.healthText()?.let { (text, needsFix) ->
             HaaStatus(text, good = !needsFix)
-            if (needsFix) Link("Fix phone settings") { openAppSettings() }
+            if (needsFix) {
+                // The server's battery walkthrough (setup or a later retune), in its own words (contract section 8).
+                val walkthrough = store.token()?.windowId?.let { ObservationStore(applicationContext).window(it)?.walkthrough }
+                if (walkthrough == null) {
+                    Link("Fix phone settings") { openAppSettings() }
+                } else {
+                    walkthrough.steps.forEachIndexed { i, step ->
+                        HaaBody("${i + 1}. ${ObservationCopy.stepText(step)}")
+                        Link("Open setting") { openWalkthroughStep(step) }
+                    }
+                }
+            }
             Spacer(Modifier.height(14.dp))
         }
         if (p.days.isNotEmpty()) {
@@ -549,6 +600,10 @@ internal class AddressProgressActivity : ComponentActivity() {
                 Spacer(Modifier.height(10.dp))
                 HaaStatus(status)
             } else {
+                state.unannouncedDeadlineMs?.let { deadline ->
+                    Spacer(Modifier.height(10.dp))
+                    com.usesense.sdk.ui.compose.screens.HaaCountdown(deadline) { UnannouncedCheckIn.clock() }
+                }
                 Link("Check in now") { startCheckIn() }
             }
         }
@@ -596,6 +651,38 @@ internal class AddressProgressActivity : ComponentActivity() {
             val forWhom = p.operatorName?.let { " for $it" } ?: ""
             return "You can check in now, $at$forWhom. We read your location once, then take a selfie to confirm it is you."
         }
+
+        /** [UseSenseAddress.open]'s callback, told when this screen closes. */
+        @Volatile internal var closeCallback: UseSenseAddressCallback? = null
+
+        /** Sets [closeCallback] to [next] and returns the one it replaced, still unresolved, if any. */
+        @Synchronized
+        internal fun replaceCloseCallback(next: UseSenseAddressCallback?): UseSenseAddressCallback? {
+            val earlier = closeCallback
+            closeCallback = next
+            return earlier?.takeIf { it !== next }
+        }
+
+        /**
+         * A withdrawal from "What's collected and how to stop" (PR-4) takes
+         * effect on the phone at once: background location stops collection
+         * for the window (check-ins stay); physical activity stops the
+         * activity transitions and the activity block.
+         */
+        internal fun observationWithdrawn(app: android.content.Context, windowId: String, purpose: String) {
+            when (purpose) {
+                "address.background_location" -> AddressObservation.stop(app, windowId, "permission_withdrawn", uploadAfter = true)
+                "address.physical_activity" -> {
+                    val w = ObservationStore(app).update(windowId) { it.copy(activityConsent = false) }
+                    if (w != null) AddressObservation.register(app, w, System.currentTimeMillis(), force = true)
+                }
+            }
+        }
+
+        /** What [UseSenseAddress.status] reads without a network call. */
+        internal fun progressSummary(p: ProgressView): org.json.JSONObject = org.json.JSONObject()
+            .put("route", p.route).put("state", p.state).put("health", p.health ?: org.json.JSONObject.NULL)
+            .put("confirmed", p.confirmed).put("needed", p.needed).put("next_action", p.nextAction).put("ends_at_ms", p.endsAtMs)
 
         /** The session of the screen on show, kept across a recreation in this process (A8). */
         @Volatile private var retained: ProgressSession? = null
@@ -706,6 +793,7 @@ internal class AddressProgressActivity : ComponentActivity() {
             try {
                 val body = withContext(Dispatchers.IO) { client.progress(token) }
                 state.progress = ProgressView.decode(body)
+                state.progress?.let { runCatching { ObservationStore(app).saveLastProgress(window, progressSummary(it)) } }
                 state.error = null
                 state.loading = false
                 state.withdrawn.clear()
@@ -714,6 +802,7 @@ internal class AddressProgressActivity : ComponentActivity() {
                 val now = System.currentTimeMillis()
                 if (state.progress?.state == "ended") {
                     store.markEnded(window)
+                    if (ObservationStore(app).window(window)?.collecting == true) AddressObservation.stop(app, window, "window_ended", uploadAfter = true)
                     AddressNotifications.cancelWindow(app, store, window)
                     return
                 }

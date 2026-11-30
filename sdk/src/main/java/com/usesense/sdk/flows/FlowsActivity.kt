@@ -419,12 +419,41 @@ internal class FlowsActivity : ComponentActivity() {
                 if (AddressCapture.renderable(action.config)) installAddressSurface(action.config) else askForAddressForm()
             is PendingAction.CaptureCheckIn -> installCheckInSurface(action)
             is PendingAction.CaptureDoor -> installDoorSurface(action)
+            is PendingAction.Observation -> launchObservationSetup(action)
             is PendingAction.Info -> installInfoSurface(action.info)
             is PendingAction.RedirectToConsent -> launchConsent(action.consentUrl)
             // Unreachable (isAwaitingReview above), kept for an exhaustive when.
             is PendingAction.AwaitReview -> showReviewScreen()
             is PendingAction.Unsupported -> showUnsupportedStep(action)
         }
+    }
+
+    // ── Background observation setup (Human at Address Phase 2) ─────────────
+
+    /**
+     * The setup's answer: done (hand the run back as pending,
+     * awaiting_observation, SDK-39), the run to read again (the window
+     * ended), or the person left on the first screen (the run is cancelled,
+     * as when they leave the face capture).
+     */
+    private val observationSetup = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { result ->
+        com.usesense.sdk.address.ObservationSetupActivity.current = null
+        val v = view
+        when (result.resultCode) {
+            RESULT_OK -> {
+                val runId = v?.id ?: options.flowRunId
+                reportSuccess(FlowRunResult(runId, FlowRunState.PENDING, null).apply { pendingReason = FlowRunResult.AWAITING_OBSERVATION })
+            }
+            com.usesense.sdk.address.ObservationSetupActivity.RESULT_RELOAD -> lifecycleScope.launch { load() }
+            else -> lifecycleScope.launch { cancelRun() }
+        }
+    }
+
+    private fun launchObservationSetup(action: PendingAction.Observation) {
+        showSpinner()
+        com.usesense.sdk.address.ObservationSetupActivity.current =
+            com.usesense.sdk.address.ObservationSetupActivity.Pending(client, options.apiBaseUrl, action.windowId, action.config)
+        observationSetup.launch(com.usesense.sdk.address.ObservationSetupActivity.intent(this))
     }
 
     private fun pollUntilActionable() {
@@ -2080,6 +2109,7 @@ internal class FlowsActivity : ComponentActivity() {
         val state = CheckInScreenState()
         checkInState = state
         checkInKey = key
+        state.countdownDeadlineMs = unannouncedDeadline(action)
         val toolId = action.toolId
         val whose = CheckInCapture.whoseLines(action.subjectArea, action.subjectRegion, action.operatorName)
         val v = ComposeView(this).apply {
@@ -2123,10 +2153,29 @@ internal class FlowsActivity : ComponentActivity() {
         )
     }
 
+    /**
+     * SDK-35: an unannounced check-in's countdown runs 20 minutes from the
+     * first time this phone showed it (kept, so reopening does not restart
+     * it), never past its `expires_at`. Null for any other check-in.
+     */
+    private fun unannouncedDeadline(action: PendingAction.CaptureCheckIn): Long? {
+        if (!action.unannounced) return null
+        val u = com.usesense.sdk.address.UnannouncedCheckIn
+        val opened = u.openedAt(com.usesense.sdk.address.ObservationStore(applicationContext), action.windowId ?: client.runId, action.expiresAtMs, u.clock())
+        return u.deadline(opened, action.expiresAtMs)
+    }
+
     /** After our screen: the consent, then the system location prompt if one is needed. */
     private fun startCheckIn(toolId: String?) {
         val state = checkInState ?: return
         if (state.busy) return
+        // SDK-35: an unannounced check-in starts only inside its countdown.
+        state.countdownDeadlineMs?.let { deadline ->
+            if (!com.usesense.sdk.address.UnannouncedCheckIn.inside(deadline, com.usesense.sdk.address.UnannouncedCheckIn.clock())) {
+                state.notice = com.usesense.sdk.address.UnannouncedCheckIn.EXPIRED_TEXT
+                return
+            }
+        }
         state.busy = true
         state.notice = null
         checkInToolId = toolId

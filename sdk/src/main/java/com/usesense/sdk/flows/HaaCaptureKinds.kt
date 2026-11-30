@@ -24,17 +24,25 @@ import java.util.UUID
  * - `check_in_v1`: location as above, and a front camera for the selfie.
  * - `door_photo_v1`: location as above (each photo is tied to a burst,
  *   DR-15), and a rear camera.
+ * - `residency_observation_v1` (Phase 2), with `radio_wifi_v1`,
+ *   `radio_cell_v1`, `activity_v1` and `pressure_v1` when the phone has
+ *   them: location as above, ACCESS_BACKGROUND_LOCATION declared by the
+ *   host app (the SDK declares none), and Play services
+ *   (ObservationCapabilities).
  *
  * The camera permission itself is declared by the SDK's own manifest.
  */
 internal object RunnerCapabilities {
     @JvmStatic
-    fun of(locationSupported: Boolean, frontCamera: Boolean, rearCamera: Boolean): List<String> = buildList {
+    @JvmOverloads
+    fun of(locationSupported: Boolean, frontCamera: Boolean, rearCamera: Boolean, observation: List<String> = emptyList()): List<String> = buildList {
         addAll(DeviceTrustSignals.RUNNER_CAPABILITIES)
         if (locationSupported) add(LocationCapture.CAPABILITY)
         add(AddressCapture.CAPABILITY)
         if (locationSupported && frontCamera) add(CheckInCapture.CAPABILITY)
         if (locationSupported && rearCamera) add(DoorPhotoCapture.CAPABILITY)
+        // Background observation (Phase 2): only with location, and only what the phone has (ObservationCapabilities).
+        if (locationSupported) addAll(observation)
     }
 
     @JvmStatic
@@ -44,6 +52,7 @@ internal object RunnerCapabilities {
             locationSupported = LocationFixer.supported(context),
             frontCamera = pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_FRONT),
             rearCamera = pm.hasSystemFeature(PackageManager.FEATURE_CAMERA),
+            observation = com.usesense.sdk.address.ObservationCapabilities.detect(context),
         )
     }
 }
