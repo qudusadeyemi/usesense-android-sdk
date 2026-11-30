@@ -308,6 +308,8 @@ class FlowsActivityHaaTest {
 
         FlowsActivity::class.java.getDeclaredMethod("startCheckIn", String::class.java).apply { isAccessible = true }.invoke(activity, "residency_digital")
         waitFor("the consent") { requests.any { it.second.endsWith("/address/consents") } }
+        // The prompt follows the consent's answer on the main thread: wait for it, not just the request.
+        waitFor("the location prompt") { shadowOf(activity).lastRequestedPermission != null }
         val asked = shadowOf(activity).lastRequestedPermission
         assertNotNull(asked)
         assertTrue(asked!!.requestedPermissions.contains(Manifest.permission.ACCESS_FINE_LOCATION))
