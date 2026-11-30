@@ -7,14 +7,13 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!--
-      Address capture (Flows location step). Foreground only: the SDK never
-      requests ACCESS_BACKGROUND_LOCATION. An address step that cannot get a
-      position still completes using the details the subject typed, so an app
-      that never uses address capture can remove these with tools:node="remove"
-      without breaking anything.
+      No location permission is declared here. A Flow location step needs
+      ACCESS_COARSE_LOCATION (and ACCESS_FINE_LOCATION for a precise fix), and
+      the host app declares them itself if it wants location steps. Without
+      them the runner does not announce the location capability and the
+      server never sends the step. Foreground only: the SDK never uses
+      ACCESS_BACKGROUND_LOCATION.
     -->
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
     <!--
       Package visibility (Android 11+): lets the Flows runner see whether a
