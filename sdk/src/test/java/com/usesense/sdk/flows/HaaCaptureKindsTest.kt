@@ -204,4 +204,14 @@ class HaaCaptureKindsTest {
         assertTrue(HaaBurst.isUsable(skewed, end, endNanos))
         assertFalse("without the monotonic times the wall clocks are compared", HaaBurst.isUsable(skewed, end))
     }
+
+    @Test
+    fun `check_in recorded says the check-in was kept without counting, not that the day already had one (A12)`() {
+        val recorded = CheckInCapture.Result("duplicate_date", "2026-12-01", "check_in.recorded")
+        val text = CheckInCapture.resultText(recorded)
+        assertFalse(text, text.contains("already"))
+        assertTrue(text, text.contains("recorded") && text.contains("does not add to the count"))
+        val already = CheckInCapture.resultText(CheckInCapture.Result("duplicate_date", "2026-12-01", "check_in.already_counted"))
+        assertTrue(already.contains("already have a check-in for this day"))
+    }
 }

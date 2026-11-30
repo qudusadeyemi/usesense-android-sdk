@@ -188,6 +188,9 @@ internal object CheckInCapture {
     @JvmStatic
     fun decodeAdvance(response: JSONObject?): Result? = decodeResult(response?.optJSONObject("check_in"))
 
+    /** `check_in.recorded`: kept, at the place, but not one more night or day (RE-21). */
+    const val RECORDED_TEXT = "Thanks. Your check-in is recorded. It does not add to the count: that comes from your phone's location readings."
+
     /** True when the server counted it, or had already counted that day. */
     @JvmStatic
     fun isGood(r: Result): Boolean = r.result == "counted" || r.result == "duplicate_date"
@@ -199,7 +202,9 @@ internal object CheckInCapture {
     @JvmStatic
     fun resultText(r: Result): String = when (r.messageKey) {
         "check_in.counted" -> "Thanks. Your check-in counted."
-        "check_in.already_counted", "check_in.recorded" -> "Thanks. We already have a check-in for this day, so this one is recorded only."
+        "check_in.already_counted" -> "Thanks. We already have a check-in for this day, so this one is recorded only."
+        // RE-21: on a check counted from the phone's readings, a check-in is kept but adds nothing to the count.
+        "check_in.recorded" -> RECORDED_TEXT
         "check_in.face_failed" -> "We could not confirm it was you. Please try again in good light."
         "check_in.out_of_slot" -> "This check-in was outside the time it was due, so it did not count."
         "check_in.not_at_place" -> "Your location did not match the address, so this check-in did not count."
