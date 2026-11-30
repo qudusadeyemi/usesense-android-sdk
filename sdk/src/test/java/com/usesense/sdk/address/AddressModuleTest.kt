@@ -344,6 +344,122 @@ class AddressModuleTest {
         assertEquals("Your order shipped", left.single().notification.extras.getString(android.app.Notification.EXTRA_TITLE))
     }
 
+    // ── One token per window (A3) ───────────────────────────────────────────
+
+    @Test
+    fun `a token is kept per window, and a second window's token does not replace the first's (A3)`() {
+        store.saveToken(AddressToken("obs_a", "win_a", null, 0, "https://api"))
+        store.saveToken(AddressToken("obs_b", "win_b", null, 0, "https://api"))
+        assertEquals("the last saved is shown", "obs_b", store.token()!!.token)
+        assertEquals("obs_a", store.tokenFor("win_a")!!.token)
+        store.setCurrent("win_a")
+        assertEquals("obs_a", AddressStore(app, FakeBox()).token()!!.token)
+        store.saveToken(AddressToken("obs_a2", "win_a", null, 0, "https://api"))
+        assertEquals("the same window's token is replaced", "obs_a2", store.tokenFor("win_a")!!.token)
+        assertEquals(2, store.tokens().size)
+        store.clearToken("win_a")
+        assertNull(store.tokenFor("win_a"))
+        assertEquals("the one left is shown", "obs_b", store.token()!!.token)
+        store.saveToken(AddressToken("adt_1", null, "clm_1", 0, "https://api", AddressToken.ADDRESS))
+        assertEquals("a claim token is never a window token", 1, store.tokens().size)
+        assertFalse("sealed", app.getSharedPreferences(AddressStore.PREFS, Context.MODE_PRIVATE).all.values.any { it.toString().contains("obs_b") })
+    }
+
+    @Test
+    fun `a single token kept by an earlier build is read as its window's token`() {
+        val legacy = AddressToken("obs_old", "win_0", null, 0, "https://api").toJson().toString().toByteArray(Charsets.UTF_8)
+        app.getSharedPreferences(AddressStore.PREFS, Context.MODE_PRIVATE).edit()
+            .putString("token", android.util.Base64.encodeToString(FakeBox().seal(legacy), android.util.Base64.NO_WRAP)).commit()
+        assertEquals("obs_old", store.token()!!.token)
+        assertEquals("obs_old", store.tokenFor("win_0")!!.token)
+        assertFalse(app.getSharedPreferences(AddressStore.PREFS, Context.MODE_PRIVATE).contains("token"))
+    }
+
+    // ── Reminders: synced, quiet hours, window still running (A4) ──────────
+
+    @Test
+    fun `the window's waiting prompts decode from the prompts answer, tied to the window (A4)`() {
+        val body = JSONObject(
+            """{"prompts":[{"notification_id":"ntf_1","template":"NT-CHECKIN-SLOT","title":"Check in now","body":"b",
+                "actions":[{"id":"check_in","label":"Check in"}],"expires_at":"2099-01-01T00:00:00Z"}]}""",
+        )
+        val p = LocalPrompt.decodeList(body, now, "win_1").single()
+        assertEquals("ntf_1", p.id)
+        assertEquals("win_1", p.windowId)
+        assertEquals("check_in", p.action)
+        assertEquals(AddressNotifications.Plan.SHOW_NOW, AddressNotifications.plan(p, now))
+        assertEquals("win_1", LocalPrompt.fromStored(p.toJson())!!.windowId)
+    }
+
+    private val lagos = java.time.ZoneId.of("Africa/Lagos")
+    private fun lagosAt(h: Int, m: Int = 0) = java.time.ZonedDateTime.of(2026, 12, 2, h, m, 0, 0, lagos).toInstant().toEpochMilli()
+
+    @Test
+    fun `NT-4 quiet hours run from 21 00 to 07 00 Place time, and the unannounced check-in is exempt (A4)`() {
+        val p = LocalPrompt("n", "NT-FIRST-EVENING", "t", "b", 0, 0, null, "win_1", "Africa/Lagos")
+        assertNull(AddressNotifications.quietUntil(p, lagosAt(18, 30)))
+        assertNull(AddressNotifications.quietUntil(p, lagosAt(20, 59)))
+        val nextMorning = java.time.ZonedDateTime.of(2026, 12, 3, 7, 0, 0, 0, lagos).toInstant().toEpochMilli()
+        assertEquals(nextMorning, AddressNotifications.quietUntil(p, lagosAt(21, 0)))
+        assertEquals(nextMorning, AddressNotifications.quietUntil(p, lagosAt(23, 45)))
+        assertEquals(lagosAt(7), AddressNotifications.quietUntil(p, lagosAt(3, 10)))
+        assertNull(AddressNotifications.quietUntil(p, lagosAt(7)))
+        assertNull(AddressNotifications.quietUntil(p.copy(template = "NT-UNANNOUNCED"), lagosAt(23)))
+    }
+
+    @Test
+    fun `a due reminder is shown only while its window runs, held through the quiet hours, dropped if it would lapse (A4)`() {
+        store.saveToken(AddressToken("obs_1", "win_1", null, 0, "https://api"))
+        val p = LocalPrompt("n", "NT-CHECKIN-SLOT", "t", "b", 0, 0, null, "win_1", "Africa/Lagos")
+        assertEquals(AddressNotifications.Fire.Show, AddressNotifications.onDue(p, store, lagosAt(19)))
+        assertEquals(AddressNotifications.Fire.Hold(lagosAt(7)), AddressNotifications.onDue(p, store, lagosAt(2)))
+        assertEquals(AddressNotifications.Fire.Drop, AddressNotifications.onDue(p.copy(expiresAtMs = lagosAt(5)), store, lagosAt(2)))
+        assertEquals("another window's token is not this one's", AddressNotifications.Fire.Drop, AddressNotifications.onDue(p.copy(windowId = "win_2"), store, lagosAt(19)))
+        store.markEnded("win_1")
+        assertEquals("ended", AddressNotifications.Fire.Drop, AddressNotifications.onDue(p, store, lagosAt(19)))
+    }
+
+    @Test
+    fun `the alarm posts nothing for an ended window and holds a quiet-hours reminder until 07 00 (A4)`() {
+        declare(Manifest.permission.POST_NOTIFICATIONS)
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        AddressStore.boxOverride = FakeBox()
+        try {
+            val s = AddressStore(app)
+            s.saveToken(AddressToken("obs_1", "win_1", null, 0, "https://api"))
+            val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val p = LocalPrompt("n1", "NT-FIRST-EVENING", "Tonight is night 1", "b", lagosAt(18, 30), 0, "open_progress", "win_1", "Africa/Lagos")
+            fun fire(at: Long) {
+                AddressNotificationReceiver.clock = { at }
+                val i = Intent(app, AddressNotificationReceiver::class.java).putExtra("usesense.address.prompt_id", "n1")
+                AddressNotificationReceiver().onReceive(app, i)
+            }
+            s.saveScheduled(listOf(p))
+            fire(lagosAt(22))
+            assertTrue("quiet hours: nothing shown", shadowOf(nm).allNotifications.isEmpty())
+            assertEquals("held until 07:00", listOf(java.time.ZonedDateTime.of(2026, 12, 3, 7, 0, 0, 0, lagos).toInstant().toEpochMilli()), s.scheduled().map { it.dueAtMs })
+
+            s.saveScheduled(listOf(p))
+            s.markEnded("win_1")
+            fire(lagosAt(18, 31))
+            assertTrue("ended window: nothing shown", shadowOf(nm).allNotifications.isEmpty())
+            assertTrue(s.scheduled().isEmpty())
+        } finally {
+            AddressNotificationReceiver.clock = { System.currentTimeMillis() }
+            AddressStore.boxOverride = null
+        }
+    }
+
+    @Test
+    fun `ending one window cancels its reminders only (A4)`() {
+        val a = LocalPrompt("na", "NT-X", "A", "b", now + 60_000, 0, null, "win_a")
+        val b = LocalPrompt("nb", "NT-X", "B", "b", now + 60_000, 0, null, "win_b")
+        AddressNotifications.schedule(app, store, listOf(a, b), now)
+        AddressNotifications.cancelWindow(app, store, "win_a")
+        assertEquals(listOf("nb"), store.scheduled().map { it.id })
+        assertEquals(1, shadowOf(app.getSystemService(Context.ALARM_SERVICE) as AlarmManager).scheduledAlarms.size)
+    }
+
     @Test
     fun `the SDK manifest declares no notification or location permission`() {
         val info = app.packageManager.getPackageInfo(app.packageName, android.content.pm.PackageManager.GET_PERMISSIONS)

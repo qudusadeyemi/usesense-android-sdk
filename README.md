@@ -815,7 +815,7 @@ override fun onCreate(savedInstanceState: Bundle?) {
 // Anywhere, e.g. a "Check progress" button:
 UseSenseAddress.open(activity)      // false when no check is running on this device
 UseSenseAddress.isActive(context)
-UseSenseAddress.clear(context)      // forget the token and reminders on this device
+UseSenseAddress.clear(context)      // forget the tokens and reminders on this device (only ours)
 ```
 
 **Deep link.** The server's `address.capture_prompt_due` webhook carries a link `usesense-address://prompt?...` with a one-time code. If you relay those prompts (push, SMS, inbox), add the scheme to one of your own activities and pass the intent to `UseSenseAddress.handle`. The SDK does not register the scheme itself, so two apps with the SDK cannot both claim it.
@@ -831,7 +831,7 @@ UseSenseAddress.clear(context)      // forget the token and reminders on this de
 </activity>
 ```
 
-`handle` swaps the code for the check's token, which the SDK keeps encrypted with an Android Keystore key and sends only to the Sense API. Pass `apiBaseUrl` if your runs use a different API host.
+`handle` swaps the code for the check's token, which the SDK keeps encrypted with an Android Keystore key and sends only to the Sense API. Pass `apiBaseUrl` if your runs use a different API host. The SDK keeps one token per check. A link for a different check than the one the phone follows never replaces it silently: the progress screen says whose address and which company the new check is for, and asks before opening it; the other check keeps running.
 
 **Notifications.** The SDK can schedule reminders itself (for example the evening before the first night) and show results, with texts from the server. **The SDK does not declare `POST_NOTIFICATIONS`.** On Android 13 and later, declare it in your app if you use address steps:
 
@@ -839,7 +839,7 @@ UseSenseAddress.clear(context)      // forget the token and reminders on this de
 <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 ```
 
-Without it nothing is shown and nothing fails. With it, the progress screen offers "Turn on reminders" and explains why before the system prompt. Reminders use an inexact alarm (no exact-alarm permission), so one may arrive a few minutes late, and they are set again the next time the progress screen opens after a reboot. Tapping one opens the progress screen. No location is collected in the background.
+Without it nothing is shown and nothing fails. With it, the progress screen offers "Turn on reminders" and explains why before the system prompt. Reminders use an inexact alarm (no exact-alarm permission), so one may arrive a few minutes late, and they are set again the next time the progress screen opens after a reboot. Each time the progress screen opens it fetches the reminders the server holds for the phone. A reminder is shown only while its check is still running, never between 21:00 and 07:00 at the address (it waits until 07:00, or is dropped if it would be out of date by then), and only the SDK's own notifications are ever removed: yours are left alone. Tapping one opens the progress screen and tells the server it was seen, so the same message is not sent again by another channel. No location is collected in the background.
 
 ## Server-Side Webhook Verification
 

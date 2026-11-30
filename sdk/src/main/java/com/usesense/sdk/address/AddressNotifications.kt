@@ -38,8 +38,22 @@ internal object AddressNotifications {
     const val TAG = "com.usesense.address"
     private const val EXTRA_ID = "usesense.address.prompt_id"
     const val EXTRA_ACTION = "usesense.address.action"
+    const val EXTRA_NOTIFICATION = "usesense.address.notification_id"
+    const val EXTRA_WINDOW = "usesense.address.window_id"
     /** Inexact window for an alarm: the system may batch it inside this. */
     private const val WINDOW_MS = 10 * 60_000L
+
+    /** NT-4: nothing between 21:00 and 07:00 Place time (notifications/policy.ts). */
+    const val QUIET_START_MIN = 21 * 60
+    const val QUIET_END_MIN = 7 * 60
+
+    /**
+     * Messages the quiet hours do not hold (catalogue.ts quietHours):
+     * the unannounced check-in is exempt, and a setup failure is exempt in
+     * the hours after setup, which only the server can tell; it is only ever
+     * sent while that holds.
+     */
+    val QUIET_EXEMPT = setOf("NT-UNANNOUNCED", "NT-SETUP-FAIL")
 
     /** True when this app may post: the permission declared (13+), granted, and notifications on. */
     fun canPost(context: Context): Boolean {
@@ -72,6 +86,44 @@ internal object AddressNotifications {
         else -> Plan.SHOW_NOW
     }
 
+    /** The Place's zone for [prompt]: its own, else the phone's. */
+    fun zoneOf(prompt: LocalPrompt): java.time.ZoneId =
+        prompt.timeZone?.let { runCatching { java.time.ZoneId.of(it) }.getOrNull() } ?: java.time.ZoneId.systemDefault()
+
+    /**
+     * NT-4 at the moment a reminder is due on the device: when it falls in
+     * the quiet hours, the time they end (07:00 Place time); otherwise null.
+     * Exempt messages are never held.
+     */
+    fun quietUntil(prompt: LocalPrompt, nowMs: Long, zone: java.time.ZoneId = zoneOf(prompt)): Long? {
+        if (prompt.template in QUIET_EXEMPT) return null
+        val local = java.time.Instant.ofEpochMilli(nowMs).atZone(zone)
+        val minutes = local.hour * 60 + local.minute
+        if (minutes in QUIET_END_MIN until QUIET_START_MIN) return null
+        val day = if (minutes >= QUIET_START_MIN) local.toLocalDate().plusDays(1) else local.toLocalDate()
+        return java.time.ZonedDateTime.of(day, java.time.LocalTime.of(7, 0), zone).toInstant().toEpochMilli()
+    }
+
+    /** What the alarm does when a scheduled reminder comes due (A4). */
+    sealed class Fire {
+        object Show : Fire()
+        object Drop : Fire()
+        data class Hold(val untilMs: Long) : Fire()
+    }
+
+    /**
+     * A scheduled reminder came due: shown only while its window is still
+     * running on this phone (its token held, not ended), outside the quiet
+     * hours, and before it expires. In the quiet hours it waits for 07:00,
+     * unless it would have expired by then.
+     */
+    fun onDue(prompt: LocalPrompt, store: AddressStore, nowMs: Long): Fire {
+        if (plan(prompt, nowMs) == Plan.DROP) return Fire.Drop
+        if (!store.windowActive(prompt.windowId, nowMs)) return Fire.Drop
+        val until = quietUntil(prompt, nowMs) ?: return Fire.Show
+        return if (prompt.expiresAtMs in 1..until) Fire.Drop else Fire.Hold(until)
+    }
+
     /**
      * Schedules [prompts] (replacing one with the same id) and shows any
      * that are due. What is still to come is remembered in [store].
@@ -90,6 +142,32 @@ internal object AddressNotifications {
             }
         }
         store.saveScheduled(keep.filter { plan(it, nowMs) == Plan.SCHEDULE })
+    }
+
+    /**
+     * Cancels the alarms and notifications for one window: its token was
+     * refused or forgotten, or it ended. Other windows keep theirs.
+     */
+    fun cancelWindow(context: Context, store: AddressStore, windowId: String) {
+        val all = store.scheduled()
+        val mine = all.filter { it.windowId == windowId }
+        mine.forEach {
+            cancelAlarm(context, it.id)
+            runCatching { NotificationManagerCompat.from(context).cancel(TAG, it.id.hashCode()) }
+        }
+        store.saveScheduled(all - mine.toSet())
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        runCatching {
+            nm.activeNotifications.filter { it.tag == TAG && it.notification.extras.getString(EXTRA_WINDOW) == windowId }
+                .forEach { nm.cancel(TAG, it.id) }
+        }
+    }
+
+    /** Holds a due reminder until [untilMs] (the quiet hours end). */
+    fun hold(context: Context, store: AddressStore, prompt: LocalPrompt, untilMs: Long) {
+        val held = prompt.copy(dueAtMs = untilMs)
+        store.saveScheduled(store.scheduled().filter { it.id != prompt.id } + held)
+        setAlarm(context, held)
     }
 
     /** Sets the remembered alarms again (after a restart of the app or the phone). */
@@ -146,6 +224,8 @@ internal object AddressNotifications {
         val open = Intent(context, AddressProgressActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             .putExtra(EXTRA_ACTION, prompt.action)
+            .putExtra(EXTRA_NOTIFICATION, prompt.id)
+            .putExtra(EXTRA_WINDOW, prompt.windowId)
         val tap = PendingIntent.getActivity(context, prompt.id.hashCode(), open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val builder = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.usesense_ic_notification)
@@ -156,6 +236,8 @@ internal object AddressNotifications {
             .setAutoCancel(true)
             // NT-6: the lock screen shows the title only.
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            // Which window it is about, so ending one window removes only its own.
+            .addExtras(android.os.Bundle().apply { putString(EXTRA_WINDOW, prompt.windowId) })
         if (prompt.expiresAtMs > 0) builder.setTimeoutAfter((prompt.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(1L))
         runCatching { NotificationManagerCompat.from(context).notify(TAG, prompt.id.hashCode(), builder.build()) }
     }
@@ -165,14 +247,21 @@ internal object AddressNotifications {
 
 /** Shows a scheduled prompt when its alarm fires. Not exported. */
 internal class AddressNotificationReceiver : BroadcastReceiver() {
+    companion object {
+        /** Tests only: the time the alarm fires. */
+        @Volatile internal var clock: () -> Long = { System.currentTimeMillis() }
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
         val id = AddressNotifications.promptId(intent) ?: return
         val store = AddressStore(context)
         val all = store.scheduled()
         val prompt = all.firstOrNull { it.id == id } ?: return
         store.saveScheduled(all - prompt)
-        if (AddressNotifications.plan(prompt, System.currentTimeMillis()) != AddressNotifications.Plan.DROP) {
-            AddressNotifications.show(context, prompt)
+        when (val fire = AddressNotifications.onDue(prompt, store, clock())) {
+            AddressNotifications.Fire.Show -> AddressNotifications.show(context, prompt)
+            AddressNotifications.Fire.Drop -> Unit
+            is AddressNotifications.Fire.Hold -> AddressNotifications.hold(context, store, prompt, fire.untilMs)
         }
     }
 }

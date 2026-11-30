@@ -53,6 +53,31 @@ internal class ProgressScreenState {
     /** The server's answer to the last check-in, in words. */
     var checkInResult by mutableStateOf<String?>(null)
     var checkInGood by mutableStateOf(false)
+    /**
+     * A link opened a different address check than the one this phone
+     * follows: what the person is asked before switching (A3).
+     */
+    var switchOffer by mutableStateOf<SwitchOffer?>(null)
+}
+
+/** The other check a link opened, in short: whose address and who asked (R12). Null parts were not sent. */
+internal data class SwitchOffer(val place: String?, val operator: String?, val currentPlace: String?) {
+    fun text(): String {
+        val other = listOfNotNull(place?.let { "for $it" }, operator?.let { "asked for by $it" }).joinToString(", ")
+        val head = if (other.isEmpty()) "This link is for a different address check." else "This link is for a different address check, $other."
+        val now = currentPlace?.let { "This phone is following the check for $it." } ?: "This phone is already following another address check."
+        return "$head $now Open the new one? The other check keeps running."
+    }
+}
+
+/**
+ * What outlives one instance of the screen in this process (A8): the state
+ * on screen and an out-of-run check-in under way. A check-in's selfie runs
+ * in another activity; if this one is destroyed meanwhile, its answer still
+ * lands here and the new instance shows it.
+ */
+internal class ProgressSession {
+    val state = ProgressScreenState()
 }
 
 /**
@@ -62,7 +87,8 @@ internal class ProgressScreenState {
  * own code starts it.
  */
 internal class AddressProgressActivity : ComponentActivity() {
-    private val state = ProgressScreenState()
+    private lateinit var session: ProgressSession
+    private val state: ProgressScreenState get() = session.state
     private lateinit var store: AddressStore
 
     /** POST_NOTIFICATIONS, asked only after our own explanation (PR-3). */
@@ -74,34 +100,61 @@ internal class AddressProgressActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = AddressStore(this)
+        // A recreated screen keeps the session of the one it replaces (A8);
+        // a fresh one starts clean and forgets a claim token left behind.
+        val kept = retained
+        session = if (savedInstanceState != null && kept != null) kept else ProgressSession()
+        retained = session
+        if (savedInstanceState == null) {
+            store.saveClaimToken(null)
+            store.savePendingToken(null)
+        }
         setContent { UseSenseTheme { ProgressScreen() } }
         // The code is used once, here, and not kept in the saved state.
         val link = AddressDeepLink.parse(intent.getStringExtra(EXTRA_LINK)?.let(Uri::parse))
+            ?: notificationTap(intent)
         val api = intent.getStringExtra(EXTRA_API) ?: AddressDefaults.API_BASE_URL
         intent.removeExtra(EXTRA_LINK)
-        lifecycleScope.launch { start(link?.takeIf { savedInstanceState == null }, api) }
+        if (savedInstanceState == null) {
+            lifecycleScope.launch { start(link, api) }
+        } else if (state.loading && state.checkInStatus == null) {
+            lifecycleScope.launch { load() }
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (isFinishing && retained === session) {
+            retained = null
+            // The claim token and an unconfirmed switch are for this screen only.
+            store.saveClaimToken(null)
+            store.savePendingToken(null)
+        }
+    }
+
+    /** A tap on one of our notifications: its window, and its id to mark handled (NT-2). */
+    private fun notificationTap(intent: Intent): AddressDeepLink? {
+        val n = intent.getStringExtra(AddressNotifications.EXTRA_NOTIFICATION)
+        val w = intent.getStringExtra(AddressNotifications.EXTRA_WINDOW)
+        if (n == null && w == null) return null
+        return AddressDeepLink(n, intent.getStringExtra(AddressNotifications.EXTRA_ACTION), w, null, null)
     }
 
     private suspend fun start(link: AddressDeepLink?, api: String) {
         state.loading = true
         state.error = null
+        val linkWindow = link?.windowId
+        // A native SDK that already holds the window's token ignores the link's code.
+        if (linkWindow != null && store.tokenFor(linkWindow) != null) {
+            store.setCurrent(linkWindow)
+            markHandled(link)
+            load()
+            return
+        }
         val code = link?.exchangeCode
-        if (code != null && !holdsWindowToken(link)) {
-            try {
-                val body = withContext(Dispatchers.IO) { AddressClient(api).exchange(code, store.bindingId()) }
-                val token = AddressToken.fromExchange(body, api, link.windowId, link.claimId)
-                if (token == null) {
-                    fail("Something went wrong opening this link. Please try again.", retry = false)
-                    return
-                }
-                if (token.isObservation) {
-                    // The window's token: the one this module keeps.
-                    store.saveToken(token)
-                } else {
-                    // An address token is for a claim prompt; it never replaces the window's token.
-                    claimToken = token
-                }
-                AddressNotifications.schedule(this, store, LocalPrompt.decodeList(body, System.currentTimeMillis()))
+        if (code != null) {
+            val body = try {
+                withContext(Dispatchers.IO) { AddressClient(api).exchange(code, store.bindingId()) }
             } catch (e: FlowError) {
                 val expired = e.serverCode == "code_invalid" || e.serverCode == "gone"
                 fail(
@@ -116,18 +169,79 @@ internal class AddressProgressActivity : ComponentActivity() {
                 )
                 return
             }
+            val token = AddressToken.fromExchange(body, api, link.windowId, link.claimId)
+            if (token == null) {
+                fail("Something went wrong opening this link. Please try again.", retry = false)
+                return
+            }
+            if (!token.isObservation || token.windowId == null) {
+                // An address token is for a claim prompt; it never replaces a window's token.
+                store.saveClaimToken(token)
+            } else {
+                val held = store.token()
+                if (held != null && held.windowId != token.windowId) {
+                    // Never replace the check this phone follows without the person saying so (A3).
+                    pendingLink = link
+                    offerSwitch(token, held, body)
+                    return
+                }
+                store.saveToken(token)
+                AddressNotifications.schedule(applicationContext, store, LocalPrompt.decodeList(body, System.currentTimeMillis(), token.windowId))
+            }
         }
+        markHandled(link)
         load()
     }
 
-    /** An address token from a claim prompt, for this screen only. */
-    private var claimToken: AddressToken? = null
+    /**
+     * Holds the new window's token (sealed, not yet kept), reads its
+     * progress only to say whose address and who asked, and asks the person.
+     * The check on screen meanwhile is the one this phone already follows.
+     */
+    private suspend fun offerSwitch(token: AddressToken, held: AddressToken, exchangeBody: org.json.JSONObject) {
+        store.savePendingToken(token)
+        pendingPrompts = LocalPrompt.decodeList(exchangeBody, System.currentTimeMillis(), token.windowId)
+        val client = AddressClient(token.apiBaseUrl)
+        val theirs = withContext(Dispatchers.IO) { runCatching { ProgressView.decode(client.progress(token)) }.getOrNull() }
+        val ours = withContext(Dispatchers.IO) { runCatching { ProgressView.decode(AddressClient(held.apiBaseUrl).progress(held)) }.getOrNull() }
+        state.switchOffer = SwitchOffer(theirs?.place(), theirs?.operatorName, ours?.place())
+        load()
+    }
 
-    /** A native SDK that already holds the window's observation token ignores the link's code. */
-    private fun holdsWindowToken(link: AddressDeepLink): Boolean {
-        val window = link.windowId ?: return false
-        val held = store.token() ?: return false
-        return held.isObservation && held.windowId == window
+    /** Reminders that came with a link for a check not yet switched to, and the link. */
+    private var pendingPrompts: List<LocalPrompt> = emptyList()
+    private var pendingLink: AddressDeepLink? = null
+
+    /** The person chose to open the link's check: its token is kept and becomes current; the other stays. */
+    private fun acceptSwitch() {
+        val token = store.pendingToken()
+        state.switchOffer = null
+        store.savePendingToken(null)
+        if (token != null) {
+            store.saveToken(token)
+            AddressNotifications.schedule(applicationContext, store, pendingPrompts)
+            markHandled(pendingLink)
+        }
+        pendingPrompts = emptyList()
+        pendingLink = null
+        state.loading = true
+        lifecycleScope.launch { load() }
+    }
+
+    /** The person kept the check this phone follows: the link's token is dropped. */
+    private fun declineSwitch() {
+        state.switchOffer = null
+        store.savePendingToken(null)
+        pendingPrompts = emptyList()
+        pendingLink = null
+    }
+
+    /** NT-2: tells the server the person opened this message, so its other channels stop. Best effort. */
+    private fun markHandled(link: AddressDeepLink?) {
+        val n = link?.notificationId ?: return
+        val w = link.windowId ?: store.token()?.windowId ?: return
+        val token = store.tokenFor(w) ?: return
+        workScope.launch(Dispatchers.IO) { runCatching { AddressClient(token.apiBaseUrl).promptHandled(token, n) } }
     }
 
     private var retryLink: AddressDeepLink? = null
@@ -141,40 +255,7 @@ internal class AddressProgressActivity : ComponentActivity() {
         retryApi = api
     }
 
-    private suspend fun load() {
-        val token = store.token() ?: claimToken
-        if (token == null) {
-            fail("There is nothing to show here yet. Open the link in your latest message from the app.", retry = false)
-            return
-        }
-        if (token.windowId == null) {
-            // An address token for a claim with no window: nothing to count yet.
-            state.loading = false
-            state.progress = null
-            state.error = "You do not have an address check running right now."
-            return
-        }
-        try {
-            val body = withContext(Dispatchers.IO) { AddressClient(token.apiBaseUrl).progress(token) }
-            state.progress = ProgressView.decode(body)
-            state.loading = false
-            state.withdrawn.clear()
-            state.withdrawn.addAll(store.withdrawn())
-            state.remindersOffer = AddressNotifications.canAsk(this)
-            AddressNotifications.schedule(this, store, LocalPrompt.decodeList(body, System.currentTimeMillis()))
-            reschedule()
-            if (state.progress?.state == "ended") AddressNotifications.cancelAll(this, store)
-        } catch (e: FlowError) {
-            if (e.code == FlowError.Code.TOKEN_EXPIRED || e.code == FlowError.Code.TOKEN_INVALID) {
-                // SDK-8: a revoked or expired token is forgotten with what it scheduled.
-                AddressNotifications.cancelAll(this, store)
-                store.clearToken()
-                fail("This check has finished, or its link has expired.", retry = false)
-            } else {
-                fail("We could not load your progress. Check your connection and try again.", retry = true)
-            }
-        }
-    }
+    private suspend fun load() = loadInto(applicationContext, store, state)
 
     // ── Check-in out of a run ────────────────────────────────────────────────
 
@@ -196,7 +277,7 @@ internal class AddressProgressActivity : ComponentActivity() {
         state.notice = null
         state.checkInStatus = "Checking where you are"
         // Our screen came first (PR-3): the grant is recorded, best effort, before any prompt.
-        lifecycleScope.launch(Dispatchers.IO) {
+        workScope.launch(Dispatchers.IO) {
             runCatching {
                 AddressClient(token.apiBaseUrl).consent(token, "address.check_in", "granted", CHECK_IN_COPY_VERSION, com.usesense.sdk.flows.ConsentLocale.tag(), CHECK_IN_SCREEN)
             }
@@ -223,7 +304,7 @@ internal class AddressProgressActivity : ComponentActivity() {
     }
 
     private suspend fun beginCheckInFace(burst: org.json.JSONObject) {
-        val token = store.token() ?: return endCheckIn(null)
+        val token = store.token() ?: return endCheckIn(state, null)
         state.checkInStatus = "Next, a selfie"
         val client = AddressClient(token.apiBaseUrl)
         val session = try {
@@ -231,7 +312,7 @@ internal class AddressProgressActivity : ComponentActivity() {
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Throwable) {
-            return endCheckIn("We could not start the check-in. Check your connection and try again.")
+            return endCheckIn(state, "We could not start the check-in. Check your connection and try again.")
         }
         val config = (com.usesense.sdk.UseSense.currentConfig ?: com.usesense.sdk.UseSenseConfig(apiKey = "address_check_in")).copy(
             apiKey = "address_check_in",
@@ -239,19 +320,9 @@ internal class AddressProgressActivity : ComponentActivity() {
             baseUrl = token.apiBaseUrl.trimEnd('/'),
             showResultScreens = false,
         )
-        val callback = object : com.usesense.sdk.UseSenseCallback {
-            override fun onSuccess(result: com.usesense.sdk.UseSenseResult) {
-                lifecycleScope.launch { submitCheckIn(token, burst, result.sessionId) }
-            }
-
-            override fun onError(error: com.usesense.sdk.UseSenseError) {
-                endCheckIn("The selfie did not work. Please try again.")
-            }
-
-            override fun onCancelled() {
-                endCheckIn(null)
-            }
-        }
+        // The answer may come back to another instance of this screen (A8):
+        // the callback holds the session, the store and the app, never this activity.
+        val callback = checkInCallback(applicationContext, store, this.session.state, token, burst)
         com.usesense.sdk.ui.HostedPageActivity.startWithPrebuiltSession(
             context = this,
             config = config,
@@ -262,28 +333,8 @@ internal class AddressProgressActivity : ComponentActivity() {
         )
     }
 
-    private suspend fun submitCheckIn(token: AddressToken, burst: org.json.JSONObject, sessionId: String) {
-        state.checkInStatus = "Sending your check-in"
-        val answer = try {
-            withContext(Dispatchers.IO) { AddressClient(token.apiBaseUrl).submitCheckIn(token, burst, sessionId) }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            return endCheckIn("We could not send your check-in. Check your connection and try again.")
-        }
-        val result = com.usesense.sdk.flows.CheckInCapture.decodeResult(answer)
-        state.checkInStatus = null
-        if (result != null) {
-            state.checkInResult = com.usesense.sdk.flows.CheckInCapture.resultText(result)
-            state.checkInGood = com.usesense.sdk.flows.CheckInCapture.isGood(result)
-        }
-        load()
-    }
-
-    private fun endCheckIn(notice: String?) {
-        state.checkInStatus = null
-        state.notice = notice
-    }
+    private suspend fun submitCheckIn(token: AddressToken, burst: org.json.JSONObject, sessionId: String) =
+        submitCheckInFor(applicationContext, store, state, token, burst, sessionId)
 
     private fun reschedule() {
         AddressNotifications.reschedule(this, store)
@@ -325,7 +376,7 @@ internal class AddressProgressActivity : ComponentActivity() {
             val ok = withContext(Dispatchers.IO) { runCatching { AddressClient(token.apiBaseUrl).stop(token) }.isSuccess }
             state.busy = false
             if (ok) {
-                AddressNotifications.cancelAll(this@AddressProgressActivity, store)
+                token.windowId?.let { AddressNotifications.cancelWindow(applicationContext, store, it) }
                 state.notice = "Your address check has stopped."
                 load()
             } else {
@@ -378,6 +429,24 @@ internal class AddressProgressActivity : ComponentActivity() {
                 dismissButton = { TextButton(onClick = { state.confirmStop = false }) { Text("Keep it running") } },
             )
         }
+        state.switchOffer?.let { offer ->
+            AlertDialog(
+                onDismissRequest = { declineSwitch() },
+                title = { Text("Open a different address check?") },
+                text = { Text(offer.text()) },
+                confirmButton = { TextButton(onClick = { acceptSwitch() }) { Text("Open the new check") } },
+                dismissButton = { TextButton(onClick = { declineSwitch() }) { Text("Keep the current one") } },
+            )
+        }
+    }
+
+    /** Whose address this check is about and who asked (R12), when the server says. */
+    @Composable
+    private fun Whose(p: ProgressView) {
+        val lines = listOfNotNull(p.place()?.let { "Address: $it" }, p.operatorName?.let { "Checked for: $it" })
+        if (lines.isEmpty()) return
+        lines.forEach { HaaBody(it) }
+        Spacer(Modifier.height(14.dp))
     }
 
     @Composable
@@ -393,6 +462,7 @@ internal class AddressProgressActivity : ComponentActivity() {
     @Composable
     private fun Progress(p: ProgressView) {
         val time = DateFormat.getTimeInstance(DateFormat.SHORT)
+        Whose(p)
         p.healthText()?.let { (text, needsFix) ->
             HaaStatus(text, good = !needsFix)
             if (needsFix) Link("Fix phone settings") { openAppSettings() }
@@ -415,7 +485,7 @@ internal class AddressProgressActivity : ComponentActivity() {
         HaaBody(
             when (p.nextAction) {
                 "check_in" -> if (p.nextAvailableNow) {
-                    "You can check in now, at the address. We read your location once, then take a selfie to confirm it is you."
+                    checkInExplanation(p)
                 } else {
                     "Your next check-in opens at ${time.format(java.util.Date(p.nextOpensAtMs))}."
                 }
@@ -474,6 +544,126 @@ internal class AddressProgressActivity : ComponentActivity() {
     private fun Link(text: String, onClick: () -> Unit) = HaaLink(text, onClick)
 
     companion object {
+        /** What a check-in does, naming the address and who asked when the server says (A3, R12). */
+        fun checkInExplanation(p: ProgressView): String {
+            val at = p.place()?.let { "at $it" } ?: "at the address"
+            val forWhom = p.operatorName?.let { " for $it" } ?: ""
+            return "You can check in now, $at$forWhom. We read your location once, then take a selfie to confirm it is you."
+        }
+
+        /** The session of the screen on show, kept across a recreation in this process (A8). */
+        @Volatile private var retained: ProgressSession? = null
+
+        /** Work that must finish even if the screen that started it is destroyed (a check-in's submission). */
+        private val workScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main.immediate)
+
+        private fun checkInCallback(
+            app: android.content.Context,
+            store: AddressStore,
+            state: ProgressScreenState,
+            token: AddressToken,
+            burst: org.json.JSONObject,
+        ) = object : com.usesense.sdk.UseSenseCallback {
+            override fun onSuccess(result: com.usesense.sdk.UseSenseResult) {
+                workScope.launch { submitCheckInFor(app, store, state, token, burst, result.sessionId) }
+            }
+
+            override fun onError(error: com.usesense.sdk.UseSenseError) {
+                endCheckIn(state, "The selfie did not work. Please try again.")
+            }
+
+            override fun onCancelled() {
+                endCheckIn(state, null)
+            }
+        }
+
+        private suspend fun submitCheckInFor(
+            app: android.content.Context,
+            store: AddressStore,
+            state: ProgressScreenState,
+            token: AddressToken,
+            burst: org.json.JSONObject,
+            sessionId: String,
+        ) {
+            state.checkInStatus = "Sending your check-in"
+            val answer = try {
+                withContext(Dispatchers.IO) { AddressClient(token.apiBaseUrl).submitCheckIn(token, burst, sessionId) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                return endCheckIn(state, "We could not send your check-in. Check your connection and try again.")
+            }
+            val result = com.usesense.sdk.flows.CheckInCapture.decodeResult(answer)
+            state.checkInStatus = null
+            if (result != null) {
+                state.checkInResult = com.usesense.sdk.flows.CheckInCapture.resultText(result)
+                state.checkInGood = com.usesense.sdk.flows.CheckInCapture.isGood(result)
+            }
+            loadInto(app, store, state)
+        }
+
+        private fun endCheckIn(state: ProgressScreenState, notice: String?) {
+            state.checkInStatus = null
+            state.notice = notice
+        }
+
+        /**
+         * Reads the progress of the window on show, then the reminders the
+         * server holds for this phone (A4, SDK-37), and schedules them.
+         */
+        private suspend fun loadInto(app: android.content.Context, store: AddressStore, state: ProgressScreenState) {
+            val token = store.token() ?: store.claimToken()
+            if (token == null) {
+                state.loading = false
+                state.error = "There is nothing to show here yet. Open the link in your latest message from the app."
+                state.canRetry = false
+                return
+            }
+            val window = token.windowId
+            if (window == null) {
+                // An address token for a claim with no window: nothing to count yet.
+                state.loading = false
+                state.progress = null
+                state.error = "You do not have an address check running right now."
+                state.canRetry = false
+                return
+            }
+            val client = AddressClient(token.apiBaseUrl)
+            try {
+                val body = withContext(Dispatchers.IO) { client.progress(token) }
+                state.progress = ProgressView.decode(body)
+                state.error = null
+                state.loading = false
+                state.withdrawn.clear()
+                state.withdrawn.addAll(store.withdrawn())
+                state.remindersOffer = AddressNotifications.canAsk(app)
+                val now = System.currentTimeMillis()
+                if (state.progress?.state == "ended") {
+                    store.markEnded(window)
+                    AddressNotifications.cancelWindow(app, store, window)
+                    return
+                }
+                AddressNotifications.schedule(app, store, LocalPrompt.decodeList(body, now, window))
+                // A4: the reminders waiting for this phone, handed out once each.
+                val prompts = withContext(Dispatchers.IO) { runCatching { client.prompts(token) }.getOrNull() }
+                prompts?.let { AddressNotifications.schedule(app, store, LocalPrompt.decodeList(it, now, window)) }
+                AddressNotifications.reschedule(app, store)
+            } catch (e: FlowError) {
+                if (e.code == FlowError.Code.TOKEN_EXPIRED || e.code == FlowError.Code.TOKEN_INVALID) {
+                    // SDK-8: a revoked or expired token is forgotten with what it scheduled.
+                    AddressNotifications.cancelWindow(app, store, window)
+                    store.clearToken(window)
+                    state.loading = false
+                    state.error = "This check has finished, or its link has expired."
+                    state.canRetry = false
+                } else {
+                    state.loading = false
+                    state.error = "We could not load your progress. Check your connection and try again."
+                    state.canRetry = true
+                }
+            }
+        }
+
         const val EXTRA_LINK = "usesense.address.link"
         const val EXTRA_API = "usesense.address.api"
         const val COPY_VERSION = "address_progress.v1"

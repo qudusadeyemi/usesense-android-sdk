@@ -130,10 +130,15 @@ internal data class LocalPrompt(
     val expiresAtMs: Long,
     /** The first action's id (`open_progress`, `check_in` ...), for the tap. */
     val action: String?,
+    /** The window it is about: a reminder for a window that has ended, or whose token went, is not shown. */
+    val windowId: String? = null,
+    /** The Place's IANA time zone, when the server gave it, for quiet hours (NT-4). */
+    val timeZone: String? = null,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("id", id).put("template", template).put("title", title).put("body", body)
         .put("due_at_ms", dueAtMs).put("expires_at_ms", expiresAtMs).put("action", action ?: JSONObject.NULL)
+        .put("window_id", windowId ?: JSONObject.NULL).put("time_zone", timeZone ?: JSONObject.NULL)
 
     companion object {
         const val FIRST_EVENING = "NT-FIRST-EVENING"
@@ -148,21 +153,25 @@ internal data class LocalPrompt(
                 dueAtMs = o.optLong("due_at_ms", 0L),
                 expiresAtMs = o.optLong("expires_at_ms", 0L),
                 action = o.optStringOrNull("action"),
+                windowId = o.optStringOrNull("window_id"),
+                timeZone = o.optStringOrNull("time_zone"),
             )
         }
 
         /**
-         * The prompts in a server answer: a `notifications` array of
-         * `{notification_id|id, template, title, body, due_at?, expires_at?,
-         * actions: [{id, label}]}` (the service's LocalPrompt, plus `due_at`).
+         * The prompts in a server answer: a `prompts` array (`GET
+         * /v1/address/windows/:id/prompts`, the service's takeLocalPrompts)
+         * or a `notifications` array, of `{notification_id|id, template,
+         * title, body, due_at?, expires_at?, time_zone?, actions: [{id,
+         * label}]}`. [windowId] is the window they were read for.
          *
          * NT-FIRST-EVENING is scheduled on the device (SDK-37, catalogue
          * `deviceScheduled`): when it comes without `due_at`, its time is
          * worked out here from `first_period_date`, `timezone` and `profile`
          * (on the entry or the answer), as the server's firstEveningDue does.
          */
-        fun decodeList(body: JSONObject, nowMs: Long): List<LocalPrompt> {
-            val arr: JSONArray = body.optJSONArray("notifications") ?: return emptyList()
+        fun decodeList(body: JSONObject, nowMs: Long, windowId: String? = null): List<LocalPrompt> {
+            val arr: JSONArray = body.optJSONArray("prompts") ?: body.optJSONArray("notifications") ?: return emptyList()
             val out = ArrayList<LocalPrompt>()
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
@@ -186,6 +195,8 @@ internal data class LocalPrompt(
                     dueAtMs = due,
                     expiresAtMs = o.optStringOrNull("expires_at")?.let(::parseIso) ?: 0L,
                     action = o.optJSONArray("actions")?.optJSONObject(0)?.optStringOrNull("id"),
+                    windowId = o.optStringOrNull("window_id") ?: windowId,
+                    timeZone = o.optStringOrNull("time_zone") ?: o.optStringOrNull("timezone") ?: body.optStringOrNull("timezone"),
                 )
             }
             return out
@@ -233,7 +244,16 @@ internal data class ProgressView(
     val nextClosesAtMs: Long,
     val nextAvailableNow: Boolean,
     val stopCode: String?,
+    /** R12 `subject_address.area`: the claimed address's area, never the street. */
+    val subjectArea: String? = null,
+    /** R12 `subject_address.region`. */
+    val subjectRegion: String? = null,
+    /** R12 `operator_name`: who asked for the check. */
+    val operatorName: String? = null,
 ) {
+    /** "Ikeja, Lagos": whose address this check is about, in short (A3, R12). Null when the server sent none. */
+    fun place(): String? = listOfNotNull(subjectArea, subjectRegion).joinToString(", ").ifBlank { null }
+
     /** "2 of 3 nights confirmed. Ends Sunday." Shop wording says trading days (17.2). */
     fun headline(zone: TimeZone = TimeZone.getDefault(), locale: Locale = Locale.getDefault()): String {
         val unit = if (profile == "shop") "trading days" else "nights"
@@ -285,6 +305,9 @@ internal data class ProgressView(
                 nextClosesAtMs = next?.optStringOrNull("closes_at")?.let(::parseIso) ?: 0L,
                 nextAvailableNow = next?.optBoolean("available_now", false) ?: false,
                 stopCode = o.optStringOrNull("stop_code"),
+                subjectArea = o.optJSONObject("subject_address")?.optStringOrNull("area"),
+                subjectRegion = o.optJSONObject("subject_address")?.optStringOrNull("region"),
+                operatorName = o.optStringOrNull("operator_name"),
             )
         }
     }

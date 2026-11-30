@@ -65,9 +65,10 @@ internal class KeystoreSecretBox(private val alias: String = ALIAS) : SecretBox 
 }
 
 /**
- * What the address module keeps on the device: the token (encrypted) and the
- * local notifications it has scheduled (so they can be cancelled, and set
- * again after the app restarts). Nothing else: no address, no position.
+ * What the address module keeps on the device: the tokens, one per window
+ * (encrypted), and the local notifications it has scheduled (so they can be
+ * cancelled, and set again after the app restarts). Nothing else: no
+ * address, no position.
  */
 internal class AddressStore(
     context: Context,
@@ -82,35 +83,178 @@ internal class AddressStore(
      */
     private val bindingFile = java.io.File(context.applicationContext.noBackupFilesDir, BINDING_FILE)
 
-    /** The held token, or null when there is none, it cannot be read, or it has expired. */
+    /**
+     * The tokens held, one per window, and which window the screen shows.
+     * A link for another window never replaces a held token: each window
+     * keeps its own (A3), and which one is current changes only when the
+     * person opens a check they already hold, or confirms the switch.
+     */
+    private class Tokens(val current: String?, val byWindow: Map<String, AddressToken>)
+
+    private fun readTokens(nowMs: Long): Tokens {
+        memoryTokens?.let { m -> return prune(m, nowMs, persist = false) }
+        val raw = prefs.getString(KEY_TOKENS, null)
+        if (raw != null) {
+            val t = runCatching {
+                val o = JSONObject(String(box.open(Base64.decode(raw, Base64.NO_WRAP)), Charsets.UTF_8))
+                val arr = o.optJSONArray("tokens") ?: JSONArray()
+                val map = LinkedHashMap<String, AddressToken>()
+                for (i in 0 until arr.length()) {
+                    val tok = arr.optJSONObject(i)?.let(AddressToken::fromJson) ?: continue
+                    map[tok.windowId ?: continue] = tok
+                }
+                Tokens(o.optStringOrNull("current"), map)
+            }.getOrNull()
+            if (t == null) {
+                // Unreadable (the key was lost with a backup restore): forget them.
+                prefs.edit().remove(KEY_TOKENS).apply()
+                return Tokens(null, emptyMap())
+            }
+            return prune(t, nowMs, persist = true)
+        }
+        // A single token kept by an earlier build of this branch.
+        val legacy = prefs.getString(KEY_TOKEN, null) ?: return Tokens(null, emptyMap())
+        prefs.edit().remove(KEY_TOKEN).apply()
+        val tok = runCatching {
+            AddressToken.fromJson(JSONObject(String(box.open(Base64.decode(legacy, Base64.NO_WRAP)), Charsets.UTF_8)))
+        }.getOrNull()
+        val w = tok?.windowId
+        if (tok == null || w == null || tok.isExpired(nowMs)) return Tokens(null, emptyMap())
+        val t = Tokens(w, mapOf(w to tok))
+        writeTokens(t)
+        return t
+    }
+
+    /** Expired tokens go, and a current window whose token went points at none. */
+    private fun prune(t: Tokens, nowMs: Long, persist: Boolean): Tokens {
+        val live = t.byWindow.filterValues { !it.isExpired(nowMs) }
+        if (live.size == t.byWindow.size) return t
+        val pruned = Tokens(t.current?.takeIf { it in live }, live)
+        if (persist) writeTokens(pruned) else memoryTokens = pruned
+        return pruned
+    }
+
+    /**
+     * Keeps the tokens sealed. On a phone whose Keystore cannot be used they
+     * are held in memory for this process only, never written in the clear;
+     * the person opens the link again after the app restarts.
+     */
+    private fun writeTokens(t: Tokens) {
+        if (t.byWindow.isEmpty()) {
+            memoryTokens = null
+            prefs.edit().remove(KEY_TOKENS).apply()
+            return
+        }
+        val json = JSONObject()
+            .put("current", t.current ?: JSONObject.NULL)
+            .put("tokens", JSONArray(t.byWindow.values.map { it.toJson() }))
+        val sealed = runCatching { box.seal(json.toString().toByteArray(Charsets.UTF_8)) }.getOrNull()
+        if (sealed == null) {
+            prefs.edit().remove(KEY_TOKENS).apply()
+            memoryTokens = t
+            return
+        }
+        memoryTokens = null
+        prefs.edit().putString(KEY_TOKENS, Base64.encodeToString(sealed, Base64.NO_WRAP)).apply()
+    }
+
+    /**
+     * The token of the window the screen shows: the current window's, or the
+     * only one held. Null when there is none, it cannot be read, or it has
+     * expired.
+     */
     fun token(nowMs: Long = System.currentTimeMillis()): AddressToken? {
-        memoryToken?.let { t -> if (t.isExpired(nowMs)) memoryToken = null else return t }
-        val raw = prefs.getString(KEY_TOKEN, null) ?: return null
+        val t = readTokens(nowMs)
+        t.current?.let { c -> t.byWindow[c]?.let { return it } }
+        return t.byWindow.values.singleOrNull()
+    }
+
+    /** The held token for [windowId], or null. */
+    fun tokenFor(windowId: String, nowMs: Long = System.currentTimeMillis()): AddressToken? = readTokens(nowMs).byWindow[windowId]
+
+    /** Every window token held. */
+    fun tokens(nowMs: Long = System.currentTimeMillis()): List<AddressToken> = readTokens(nowMs).byWindow.values.toList()
+
+    /**
+     * Keeps a window's token (replacing only that window's) and makes its
+     * window the current one. A token with no window is not kept here.
+     */
+    fun saveToken(token: AddressToken) {
+        val w = token.windowId ?: return
+        val t = readTokens(System.currentTimeMillis())
+        writeTokens(Tokens(w, LinkedHashMap(t.byWindow).apply { put(w, token) }))
+    }
+
+    /** Shows [windowId] from now on, when its token is held. */
+    fun setCurrent(windowId: String) {
+        val t = readTokens(System.currentTimeMillis())
+        if (windowId in t.byWindow && t.current != windowId) writeTokens(Tokens(windowId, t.byWindow))
+    }
+
+    /** Forgets [windowId]'s token (the current window's when null). */
+    fun clearToken(windowId: String? = null) {
+        val t = readTokens(System.currentTimeMillis())
+        val w = windowId ?: t.current ?: t.byWindow.keys.singleOrNull() ?: return
+        val left = LinkedHashMap(t.byWindow).apply { remove(w) }
+        writeTokens(Tokens(if (t.current == w) left.keys.singleOrNull() else t.current, left))
+    }
+
+    /**
+     * An address token from a claim prompt, kept sealed while its screen is
+     * open, so a recreated screen still has it (A9). The code it came from
+     * is single use. Forgotten when the screen closes for good.
+     */
+    fun claimToken(nowMs: Long = System.currentTimeMillis()): AddressToken? = sealedSlot(KEY_CLAIM, nowMs)
+
+    fun saveClaimToken(token: AddressToken?) = writeSlot(KEY_CLAIM, token)
+
+    /**
+     * A window token from a link for another window, waiting for the person
+     * to confirm the switch (A3). Sealed, like the others.
+     */
+    fun pendingToken(nowMs: Long = System.currentTimeMillis()): AddressToken? = sealedSlot(KEY_PENDING, nowMs)
+
+    fun savePendingToken(token: AddressToken?) = writeSlot(KEY_PENDING, token)
+
+    private fun sealedSlot(key: String, nowMs: Long): AddressToken? {
+        memorySlots[key]?.let { t -> return t.takeIf { !it.isExpired(nowMs) } }
+        val raw = prefs.getString(key, null) ?: return null
         val t = runCatching {
             AddressToken.fromJson(JSONObject(String(box.open(Base64.decode(raw, Base64.NO_WRAP)), Charsets.UTF_8)))
         }.getOrNull()
         if (t == null || t.isExpired(nowMs)) {
-            // Unreadable (the key was lost with a backup restore) or expired: forget it.
-            prefs.edit().remove(KEY_TOKEN).apply()
+            prefs.edit().remove(key).apply()
             return null
         }
         return t
     }
 
-    /**
-     * Keeps the token sealed. On a phone whose Keystore cannot be used, the
-     * token is held in memory for this process only, never written in the
-     * clear; the person opens the link again after the app restarts.
-     */
-    fun saveToken(token: AddressToken) {
-        val sealed = runCatching { box.seal(token.toJson().toString().toByteArray(Charsets.UTF_8)) }.getOrNull()
-        if (sealed == null) {
-            prefs.edit().remove(KEY_TOKEN).apply()
-            memoryToken = token
+    private fun writeSlot(key: String, token: AddressToken?) {
+        memorySlots.remove(key)
+        if (token == null) {
+            prefs.edit().remove(key).apply()
             return
         }
-        memoryToken = null
-        prefs.edit().putString(KEY_TOKEN, Base64.encodeToString(sealed, Base64.NO_WRAP)).apply()
+        val sealed = runCatching { box.seal(token.toJson().toString().toByteArray(Charsets.UTF_8)) }.getOrNull()
+        if (sealed == null) {
+            prefs.edit().remove(key).apply()
+            memorySlots[key] = token
+            return
+        }
+        prefs.edit().putString(key, Base64.encodeToString(sealed, Base64.NO_WRAP)).apply()
+    }
+
+    /** Windows the server said have ended: their reminders are not shown (A4). */
+    fun endedWindows(): Set<String> = prefs.getStringSet(KEY_ENDED, emptySet()).orEmpty()
+
+    fun markEnded(windowId: String) {
+        prefs.edit().putStringSet(KEY_ENDED, endedWindows() + windowId).apply()
+    }
+
+    /** True when a reminder for [windowId] may still be shown: its token is held and it has not ended. */
+    fun windowActive(windowId: String?, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (windowId == null) return token(nowMs) != null
+        return windowId !in endedWindows() && tokenFor(windowId, nowMs) != null
     }
 
     /**
@@ -125,11 +269,6 @@ internal class AddressStore(
         val id = "android:" + java.util.UUID.randomUUID().toString()
         runCatching { bindingFile.writeText(id) }
         return id
-    }
-
-    fun clearToken() {
-        memoryToken = null
-        prefs.edit().remove(KEY_TOKEN).apply()
     }
 
     /** The prompts still to show. Sealed too: a body may name the area (NT-6). */
@@ -160,20 +299,27 @@ internal class AddressStore(
 
     /** Everything the module holds goes. */
     fun clearAll() {
-        memoryToken = null
+        memoryTokens = null
+        memorySlots.clear()
         prefs.edit().clear().apply()
         runCatching { bindingFile.delete() }
     }
 
     companion object {
-        /** A token kept for this process only, when the Keystore cannot seal it. */
-        @Volatile private var memoryToken: AddressToken? = null
+        /** Tokens kept for this process only, when the Keystore cannot seal them. */
+        @Volatile private var memoryTokens: Tokens? = null
+        private val memorySlots = java.util.concurrent.ConcurrentHashMap<String, AddressToken>()
 
         /** Tests only: Robolectric has no AndroidKeyStore. */
         @Volatile internal var boxOverride: SecretBox? = null
 
         const val PREFS = "com.usesense.address"
+        /** One token, as an earlier build kept it; read once and moved to [KEY_TOKENS]. */
         private const val KEY_TOKEN = "token"
+        private const val KEY_TOKENS = "tokens"
+        private const val KEY_CLAIM = "claim_token"
+        private const val KEY_PENDING = "pending_token"
+        private const val KEY_ENDED = "ended_windows"
         private const val KEY_SCHEDULED = "scheduled"
         private const val KEY_WITHDRAWN = "withdrawn"
         private const val KEY_BINDING = "binding"

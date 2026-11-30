@@ -88,6 +88,27 @@ internal class AddressClient(
             ?: throw FlowError(FlowError.Code.UNKNOWN, "Empty progress answer")
     }
 
+    /**
+     * The window's reminders waiting for this phone (SDK-37):
+     * `GET /v1/address/windows/:id/prompts`, answered `{prompts: [...]}`.
+     * Each is handed out once; the server marks it delivered.
+     */
+    fun prompts(token: AddressToken): JSONObject {
+        val window = token.windowId ?: throw FlowError(FlowError.Code.UNKNOWN, "No window")
+        return send(builder("/v1/address/windows/${enc(window)}/prompts", token.token).get().build()) ?: JSONObject()
+    }
+
+    /**
+     * The person opened a reminder (NT-2):
+     * `POST /v1/address/windows/:id/prompts/:nid/handled` with `{how}`, 204.
+     * The server then cancels that message's other channels.
+     */
+    fun promptHandled(token: AddressToken, notificationId: String, how: String = "opened") {
+        val window = token.windowId ?: return
+        val body = JSONObject().put("how", how)
+        send(builder("/v1/address/windows/${enc(window)}/prompts/${enc(notificationId)}/handled", token.token).post(body.toString().toRequestBody(json)).build())
+    }
+
     /** A withdrawal from "What's collected and how to stop" (PR-4, 16.3). */
     fun withdraw(token: AddressToken, purpose: String, textVersion: String, locale: String, screenId: String) =
         consent(token, purpose, "withdrawn", textVersion, locale, screenId)
