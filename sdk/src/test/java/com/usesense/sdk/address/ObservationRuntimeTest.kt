@@ -9,6 +9,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -544,6 +545,52 @@ class ObservationRuntimeTest {
         server.enqueue(envelope())
         AddressObservation.upload(app, W)
         assertEquals(2, JSONObject(String(rawBody(server.takeRequest()))).getLong("seq"))
+    }
+
+    @Test
+    fun `an upload enqueued while one waits never cancels it (no REPLACE of a running upload)`() {
+        WorkManagerTestInitHelper.initializeTestWorkManager(app, Configuration.Builder().setExecutor(SynchronousExecutor()).build())
+        val real = WorkObservationScheduler(app)
+        val wm = WorkManager.getInstance(app)
+        real.enqueueUpload(W, 3_600_000L)
+        val first = wm.getWorkInfosForUniqueWork(WorkObservationScheduler.name(W, "upload")).get().single().id
+        real.enqueueUpload(W, 0L)
+        assertEquals("the waiting upload is not cancelled", WorkInfo.State.ENQUEUED, wm.getWorkInfoById(first).get()!!.state)
+        val infos = wm.getWorkInfosForUniqueWork(WorkObservationScheduler.name(W, "upload")).get()
+        assertEquals("one upload waits", 1, infos.count { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED })
+    }
+
+    @Test
+    fun `a batch whose signing was cancelled is never posted, unsigned or otherwise`() = runBlocking {
+        AddressObservation.begin(app, window(), setupTest = false)
+        platform.fixes = listOf(fix(1_000))
+        AddressObservation.takeBurst(app, W, "periodic")
+        val signing = kotlinx.coroutines.CompletableDeferred<Unit>()
+        AddressObservation.signer = { _, _, _ ->
+            signing.complete(Unit)
+            kotlinx.coroutines.awaitCancellation()
+        }
+        server.enqueue(envelope())
+        val job = launch(kotlinx.coroutines.Dispatchers.IO) { AddressObservation.upload(app, W) }
+        signing.await()
+        job.cancel()
+        job.join()
+        assertEquals("nothing posted", 0, server.requestCount)
+        assertEquals("the batch waits for the next upload", 1, ObservationQueue.shared(app).depth(W))
+    }
+
+    @Test
+    fun `two uploads at once send the waiting batch once`() = runBlocking {
+        AddressObservation.begin(app, window(), setupTest = false)
+        platform.fixes = listOf(fix(1_000))
+        AddressObservation.takeBurst(app, W, "periodic")
+        server.enqueue(envelope().setBodyDelay(300, java.util.concurrent.TimeUnit.MILLISECONDS))
+        server.enqueue(envelope())
+        val a = launch(kotlinx.coroutines.Dispatchers.IO) { AddressObservation.upload(app, W) }
+        val b = launch(kotlinx.coroutines.Dispatchers.IO) { AddressObservation.upload(app, W) }
+        a.join()
+        b.join()
+        assertEquals(1, server.requestCount)
     }
 
     @Test

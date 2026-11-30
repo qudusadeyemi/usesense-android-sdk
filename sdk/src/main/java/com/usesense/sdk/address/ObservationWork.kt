@@ -16,6 +16,7 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.google.android.gms.location.ActivityTransition
@@ -79,7 +80,21 @@ internal class WorkObservationScheduler(context: Context) : ObservationScheduler
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 60, TimeUnit.SECONDS)
             .addTag(tag(windowId)).addTag(TAG_ALL)
             .build()
-        wm.enqueueUniqueWork(name(windowId, "upload"), ExistingWorkPolicy.REPLACE, req)
+        enqueueSerial(name(windowId, "upload"), req)
+    }
+
+    /**
+     * Never REPLACE an upload: replacing cancels one that may be mid-POST
+     * (OkHttp does not stop), and the next one sends the same batch again.
+     * One already waiting (enqueued or blocked) is kept; one running gets
+     * this one appended after it, so a follow-up asked for from inside an
+     * upload still runs. [AddressObservation.upload] holds a lock as well.
+     */
+    private fun enqueueSerial(name: String, req: androidx.work.OneTimeWorkRequest) {
+        val infos = runCatching { wm.getWorkInfosForUniqueWork(name).get() }.getOrDefault(emptyList())
+        if (infos.any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED }) return
+        val running = infos.any { it.state == WorkInfo.State.RUNNING }
+        wm.enqueueUniqueWork(name, if (running) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP, req)
     }
 
     override fun enqueueHeartbeat(windowId: String, reason: String) {

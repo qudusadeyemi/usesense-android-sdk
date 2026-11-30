@@ -3,6 +3,8 @@ package com.usesense.sdk.address
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.withLock
 import com.usesense.sdk.flows.HaaBurst
 import com.usesense.sdk.signals.DeviceSignalCollector
 import org.json.JSONArray
@@ -458,7 +460,30 @@ internal object AddressObservation {
      * returns its bursts to be sent in smaller batches, 429 and failures wait
      * (backoff 1 minute to 1 hour).
      */
-    suspend fun upload(context: Context, windowId: String) {
+    suspend fun upload(context: Context, windowId: String) = uploadLock.withLock { uploadLocked(context, windowId) }
+
+    /** One upload at a time in this process, so a batch is never posted twice at once. */
+    private val uploadLock = kotlinx.coroutines.sync.Mutex()
+
+    /**
+     * Runs [block] (a signature, an integrity token): null when it fails,
+     * but a cancellation of the caller is rethrown, never read as "no
+     * signature", so a cancelled upload posts nothing.
+     */
+    private suspend fun <T> unlessCancelled(block: suspend () -> T?): T? {
+        val r = try {
+            block()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            kotlin.coroutines.coroutineContext.ensureActive()
+            null
+        } catch (e: Throwable) {
+            null
+        }
+        kotlin.coroutines.coroutineContext.ensureActive()
+        return r
+    }
+
+    private suspend fun uploadLocked(context: Context, windowId: String) {
         val obs = store(context)
         val w = obs.window(windowId) ?: return
         val token = addressStore(context).tokenFor(windowId) ?: return
@@ -476,7 +501,8 @@ internal object AddressObservation {
         val batch = q.pendingBatch(windowId) ?: q.makeBatch(windowId, limits, now) { batchId, seq, bursts, dropped, since ->
             batchBody(context, batchId, windowId, seq, w.pepperVersion, bursts, dropped, since)
         } ?: return
-        val signed = runCatching { signer(addressStore(context), AddressDeviceKey.windowScope(windowId), BatchAttestation.signedText(batch.batchId, windowId, batch.seq, batch.body)) }.getOrNull()
+        // A signing cancelled with the upload stops here: the batch waits, unposted, for the next upload.
+        val signed = unlessCancelled { signer(addressStore(context), AddressDeviceKey.windowScope(windowId), BatchAttestation.signedText(batch.batchId, windowId, batch.seq, batch.body)) }
         val answer = apiFactory(token.apiBaseUrl).postBatch(token.token, appId(context), batch.gzip(), signed?.let(BatchAttestation::header))
         obs.putLong(ObservationStore.LAST_UPLOAD, now, windowId)
         when (answer) {
@@ -587,7 +613,7 @@ internal object AddressObservation {
      */
     internal suspend fun integrityAttestation(context: Context, windowId: String, nonce: String): JSONObject? {
         val keyId = deviceKeyId(addressStore(context), AddressDeviceKey.windowScope(windowId)) ?: return null
-        val token = runCatching { integrityToken(context, BatchAttestation.integrityData(nonce, windowId, keyId)) }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return null
+        val token = unlessCancelled { integrityToken(context, BatchAttestation.integrityData(nonce, windowId, keyId)) }?.takeIf { it.isNotEmpty() } ?: return null
         return JSONObject().put("kind", "play_integrity").put("nonce", nonce).put("token", token).put("device_key_id", keyId).put("package_name", context.packageName)
     }
 
