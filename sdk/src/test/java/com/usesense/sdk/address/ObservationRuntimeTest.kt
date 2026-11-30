@@ -441,6 +441,20 @@ class ObservationRuntimeTest {
     }
 
     @Test
+    fun `last_fix_at comes only from fresh fixes that are not mocked`() = runBlocking {
+        AddressObservation.begin(app, window(), setupTest = false)
+        // A system-batched delivery of a fix five minutes old says nothing about now.
+        AddressObservation.onLocations(app, listOf(fix(300_000)))
+        assertEquals(0L, ObservationStore(app).long(ObservationStore.LAST_FIX))
+        AddressObservation.onLocations(app, listOf(fix(0, mock = true)))
+        assertEquals(0L, ObservationStore(app).long(ObservationStore.LAST_FIX))
+        // A burst with a real fix and a newer mocked one: the real one's time.
+        platform.fixes = listOf(fix(10_000), fix(0, mock = true))
+        AddressObservation.takeBurst(app, W, "periodic")
+        assertEquals(now - 10_000, ObservationStore(app).long(ObservationStore.LAST_FIX))
+    }
+
+    @Test
     fun `without the activity consent no activity block is sent`() = runBlocking {
         AddressObservation.begin(app, window(activity = false), setupTest = false)
         AddressObservation.onActivity(app, "still", entered = true)

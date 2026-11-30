@@ -258,10 +258,10 @@ internal object AddressObservation {
         val obs = store(context)
         obs.putLong(ObservationStore.LAST_WAKE, now)
         if (fixes.isNotEmpty()) {
-            fixes.filter { !it.mock }.maxOfOrNull { it.timeMs }?.let { obs.putLong(ObservationStore.LAST_FIX, it) }
+            val nowNanos = elapsedNanos()
+            lastRealFix(fixes, now, nowNanos)?.let { obs.putLong(ObservationStore.LAST_FIX, it) }
             synchronized(recentFixes) {
                 recentFixes += fixes
-                val nowNanos = elapsedNanos()
                 recentFixes.retainAll { BurstAssembler.fresh(it, now, nowNanos) }
             }
         }
@@ -387,10 +387,14 @@ internal object AddressObservation {
             cells = if (pepper != null && w.radioCell) platform.cells() else null,
             pepper = pepper,
         ) ?: return
-        if (all.any { !it.mock && BurstAssembler.fresh(it, now, nowNanos) }) obs.putLong(ObservationStore.LAST_FIX, all.maxOf { it.timeMs })
+        lastRealFix(all, now, nowNanos)?.let { obs.putLong(ObservationStore.LAST_FIX, it) }
         queue(context).addBurst(windowId, burst, now)
         maybeUpload(context, w, trigger)
     }
+
+    /** `last_fix_at`: the newest fix that is fresh (SDK-13) and not mocked, or null when there is none. */
+    internal fun lastRealFix(fixes: List<ObsFix>, nowMs: Long, nowElapsedNanos: Long): Long? =
+        fixes.filter { !it.mock && it.timeMs > 0L && BurstAssembler.fresh(it, nowMs, nowElapsedNanos) }.maxOfOrNull { it.timeMs }
 
     private fun maybeUpload(context: Context, w: ObservationWindow, trigger: String) {
         val q = queue(context)
