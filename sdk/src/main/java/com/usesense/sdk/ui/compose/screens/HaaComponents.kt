@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -263,6 +265,29 @@ internal fun HaaPickerRow(label: String, value: String?, placeholder: String, on
 }
 
 /** A small status line, announced as it changes. */
+/** The smallest touch target for a control (Android accessibility guidance, Material). */
+internal val HaaMinTouchTarget = 48.dp
+
+/**
+ * A text link that acts as a button. Its touch target is at least
+ * [HaaMinTouchTarget] high and wide, whatever the text size.
+ */
+@Composable
+internal fun HaaLink(text: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .sizeIn(minWidth = HaaMinTouchTarget, minHeight = HaaMinTouchTarget)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(
+            text,
+            style = USType.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+            color = UseSenseTheme.colors.primary,
+        )
+    }
+}
+
 @Composable
 internal fun HaaStatus(text: String, good: Boolean = false) {
     val colors = UseSenseTheme.colors

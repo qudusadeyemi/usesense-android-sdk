@@ -6,9 +6,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.AlertDialog
@@ -20,7 +18,6 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -31,6 +28,7 @@ import com.usesense.sdk.flows.FlowError
 import com.usesense.sdk.ui.compose.USType
 import com.usesense.sdk.ui.compose.UseSenseTheme
 import com.usesense.sdk.ui.compose.screens.HaaBody
+import com.usesense.sdk.ui.compose.screens.HaaLink
 import com.usesense.sdk.ui.compose.screens.HaaScreen
 import com.usesense.sdk.ui.compose.screens.HaaStatus
 import kotlinx.coroutines.Dispatchers
@@ -471,17 +469,9 @@ internal class AddressProgressActivity : ComponentActivity() {
         }
     }
 
+    /** A link with a touch target of at least 48 dp (A13). */
     @Composable
-    private fun Link(text: String, onClick: () -> Unit) {
-        Text(
-            text,
-            style = USType.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
-            color = UseSenseTheme.colors.primary,
-            modifier = Modifier
-                .clickable(role = Role.Button) { onClick() }
-                .padding(vertical = 8.dp),
-        )
-    }
+    private fun Link(text: String, onClick: () -> Unit) = HaaLink(text, onClick)
 
     companion object {
         const val EXTRA_LINK = "usesense.address.link"
