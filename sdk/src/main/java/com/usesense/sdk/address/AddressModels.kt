@@ -23,8 +23,13 @@ internal data class AddressToken(
     /** UTC milliseconds, 0 when the server gave none. */
     val expiresAtMs: Long,
     val apiBaseUrl: String,
+    /** The exchange's `token_type`: [OBSERVATION] (a window) or [ADDRESS] (a claim). */
+    val type: String = OBSERVATION,
 ) {
     fun isExpired(nowMs: Long): Boolean = expiresAtMs in 1..nowMs
+
+    /** An observation token is the window's token: the one this module keeps. */
+    val isObservation: Boolean get() = type == OBSERVATION
 
     fun toJson(): JSONObject = JSONObject()
         .put("token", token)
@@ -32,8 +37,12 @@ internal data class AddressToken(
         .put("claim_id", claimId ?: JSONObject.NULL)
         .put("expires_at_ms", expiresAtMs)
         .put("api", apiBaseUrl)
+        .put("token_type", type)
 
     companion object {
+        const val OBSERVATION = "observation"
+        const val ADDRESS = "address"
+
         fun fromJson(o: JSONObject): AddressToken? {
             val token = o.optString("token", "").takeIf { it.isNotEmpty() } ?: return null
             return AddressToken(
@@ -42,23 +51,32 @@ internal data class AddressToken(
                 claimId = o.optStringOrNull("claim_id"),
                 expiresAtMs = o.optLong("expires_at_ms", 0L),
                 apiBaseUrl = o.optString("api", AddressDefaults.API_BASE_URL),
+                type = o.optStringOrNull("token_type") ?: OBSERVATION,
             )
         }
 
         /**
-         * The exchange answer (API-20, `POST /v1/address/tokens/exchange`).
-         * The spec names no field for the token, so `token`,
-         * `address_token` and `observation_token` are all read.
+         * The exchange answer (`POST /v1/address/tokens/exchange`):
+         * `{token, token_type, window_id?, claim_id?, expires_at,
+         * attestation_tier}`. The token is read from `token` only. A missing
+         * `token_type` falls back to the token's prefix (`obs_`, `adt_`).
+         * Null when there is no token or its type is not one we know.
          */
         fun fromExchange(body: JSONObject, apiBaseUrl: String, fallbackWindow: String?, fallbackClaim: String?): AddressToken? {
-            val token = listOf("token", "address_token", "observation_token")
-                .firstNotNullOfOrNull { body.optStringOrNull(it) } ?: return null
+            val token = body.optStringOrNull("token") ?: return null
+            val type = body.optStringOrNull("token_type") ?: when {
+                token.startsWith("obs_") -> OBSERVATION
+                token.startsWith("adt_") -> ADDRESS
+                else -> null
+            }
+            if (type != OBSERVATION && type != ADDRESS) return null
             return AddressToken(
                 token = token,
                 windowId = body.optStringOrNull("window_id") ?: fallbackWindow,
                 claimId = body.optStringOrNull("claim_id") ?: fallbackClaim,
                 expiresAtMs = body.optStringOrNull("expires_at")?.let(::parseIso) ?: 0L,
                 apiBaseUrl = apiBaseUrl,
+                type = type,
             )
         }
     }

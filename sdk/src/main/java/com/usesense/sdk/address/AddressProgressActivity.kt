@@ -51,6 +51,11 @@ internal class ProgressScreenState {
     var remindersOffer by mutableStateOf(false)
     var notice by mutableStateOf<String?>(null)
     val withdrawn = mutableStateListOf<String>()
+    /** The out-of-run check-in, while one is under way: what it is doing, in words. */
+    var checkInStatus by mutableStateOf<String?>(null)
+    /** The server's answer to the last check-in, in words. */
+    var checkInResult by mutableStateOf<String?>(null)
+    var checkInGood by mutableStateOf(false)
 }
 
 /**
@@ -84,15 +89,21 @@ internal class AddressProgressActivity : ComponentActivity() {
         state.loading = true
         state.error = null
         val code = link?.exchangeCode
-        if (code != null) {
+        if (code != null && !holdsWindowToken(link)) {
             try {
-                val body = withContext(Dispatchers.IO) { AddressClient(api).exchange(code) }
+                val body = withContext(Dispatchers.IO) { AddressClient(api).exchange(code, store.bindingId()) }
                 val token = AddressToken.fromExchange(body, api, link.windowId, link.claimId)
                 if (token == null) {
                     fail("Something went wrong opening this link. Please try again.", retry = false)
                     return
                 }
-                store.saveToken(token)
+                if (token.isObservation) {
+                    // The window's token: the one this module keeps.
+                    store.saveToken(token)
+                } else {
+                    // An address token is for a claim prompt; it never replaces the window's token.
+                    claimToken = token
+                }
                 AddressNotifications.schedule(this, store, LocalPrompt.decodeList(body, System.currentTimeMillis()))
             } catch (e: FlowError) {
                 val expired = e.serverCode == "code_invalid" || e.serverCode == "gone"
@@ -112,6 +123,16 @@ internal class AddressProgressActivity : ComponentActivity() {
         load()
     }
 
+    /** An address token from a claim prompt, for this screen only. */
+    private var claimToken: AddressToken? = null
+
+    /** A native SDK that already holds the window's observation token ignores the link's code. */
+    private fun holdsWindowToken(link: AddressDeepLink): Boolean {
+        val window = link.windowId ?: return false
+        val held = store.token() ?: return false
+        return held.isObservation && held.windowId == window
+    }
+
     private var retryLink: AddressDeepLink? = null
     private var retryApi: String = AddressDefaults.API_BASE_URL
 
@@ -124,7 +145,7 @@ internal class AddressProgressActivity : ComponentActivity() {
     }
 
     private suspend fun load() {
-        val token = store.token()
+        val token = store.token() ?: claimToken
         if (token == null) {
             fail("There is nothing to show here yet. Open the link in your latest message from the app.", retry = false)
             return
@@ -156,6 +177,115 @@ internal class AddressProgressActivity : ComponentActivity() {
                 fail("We could not load your progress. Check your connection and try again.", retry = true)
             }
         }
+    }
+
+    // ── Check-in out of a run ────────────────────────────────────────────────
+
+    /** Location for the check-in, asked only after the person tapped Check in on our screen (PR-3). */
+    private val askCheckInLocation = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        runCheckInBurst()
+    }
+
+    /**
+     * From the progress screen: a location burst (up to 20 s), then the face
+     * session from `.../check-ins/init-session` with the observation token,
+     * the face capture, and `POST .../check-ins` with `{burst, session_id}`.
+     * A refused location still goes on: the server answers `no_location`.
+     */
+    private fun startCheckIn() {
+        val token = store.token() ?: return
+        if (!token.isObservation || token.windowId == null || state.checkInStatus != null) return
+        state.checkInResult = null
+        state.notice = null
+        state.checkInStatus = "Checking where you are"
+        // Our screen came first (PR-3): the grant is recorded, best effort, before any prompt.
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching {
+                AddressClient(token.apiBaseUrl).consent(token, "address.check_in", "granted", CHECK_IN_COPY_VERSION, Locale.getDefault().toLanguageTag())
+            }
+        }
+        val missing = com.usesense.sdk.flows.LocationFixer.requestable(this).filter {
+            androidx.core.content.ContextCompat.checkSelfPermission(this, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) askCheckInLocation.launch(missing.toTypedArray()) else runCheckInBurst()
+    }
+
+    private fun runCheckInBurst() {
+        val burstId = com.usesense.sdk.flows.HaaBurst.newId()
+        val fixer = com.usesense.sdk.flows.LocationFixer(this)
+        lifecycleScope.launch {
+            if (fixer.currentGrant().canLocate) {
+                fixer.start(com.usesense.sdk.flows.CheckInCapture.BURST_WAIT_MS, null) { _, _ -> }
+                val deadline = android.os.SystemClock.elapsedRealtime() + com.usesense.sdk.flows.CheckInCapture.BURST_WAIT_MS + 500
+                while (fixer.isRunning && android.os.SystemClock.elapsedRealtime() < deadline) kotlinx.coroutines.delay(200)
+                fixer.cancel()
+            }
+            val burst = com.usesense.sdk.flows.HaaBurst.encode(burstId, fixer.keptReadings)
+            beginCheckInFace(burst)
+        }
+    }
+
+    private suspend fun beginCheckInFace(burst: org.json.JSONObject) {
+        val token = store.token() ?: return endCheckIn(null)
+        state.checkInStatus = "Next, a selfie"
+        val client = AddressClient(token.apiBaseUrl)
+        val session = try {
+            withContext(Dispatchers.IO) { com.usesense.sdk.flows.FlowsClient.decodeSession(client.checkInInitSession(token)) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            return endCheckIn("We could not start the check-in. Check your connection and try again.")
+        }
+        val config = (com.usesense.sdk.UseSense.currentConfig ?: com.usesense.sdk.UseSenseConfig(apiKey = "address_check_in")).copy(
+            apiKey = "address_check_in",
+            environment = com.usesense.sdk.UseSenseEnvironment.AUTO,
+            baseUrl = token.apiBaseUrl.trimEnd('/'),
+            showResultScreens = false,
+        )
+        val callback = object : com.usesense.sdk.UseSenseCallback {
+            override fun onSuccess(result: com.usesense.sdk.UseSenseResult) {
+                lifecycleScope.launch { submitCheckIn(token, burst, result.sessionId) }
+            }
+
+            override fun onError(error: com.usesense.sdk.UseSenseError) {
+                endCheckIn("The selfie did not work. Please try again.")
+            }
+
+            override fun onCancelled() {
+                endCheckIn(null)
+            }
+        }
+        com.usesense.sdk.ui.HostedPageActivity.startWithPrebuiltSession(
+            context = this,
+            config = config,
+            response = session,
+            sessionType = com.usesense.sdk.SessionType.ENROLLMENT,
+            callback = callback,
+            refreshSession = { withContext(Dispatchers.IO) { com.usesense.sdk.flows.FlowsClient.decodeSession(client.checkInInitSession(token)) } },
+        )
+    }
+
+    private suspend fun submitCheckIn(token: AddressToken, burst: org.json.JSONObject, sessionId: String) {
+        state.checkInStatus = "Sending your check-in"
+        val answer = try {
+            withContext(Dispatchers.IO) { AddressClient(token.apiBaseUrl).submitCheckIn(token, burst, sessionId) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            return endCheckIn("We could not send your check-in. Check your connection and try again.")
+        }
+        val result = com.usesense.sdk.flows.CheckInCapture.decodeResult(answer)
+        state.checkInStatus = null
+        if (result != null) {
+            state.checkInResult = com.usesense.sdk.flows.CheckInCapture.resultText(result)
+            state.checkInGood = com.usesense.sdk.flows.CheckInCapture.isGood(result)
+        }
+        load()
+    }
+
+    private fun endCheckIn(notice: String?) {
+        state.checkInStatus = null
+        state.notice = notice
     }
 
     private fun reschedule() {
@@ -288,7 +418,7 @@ internal class AddressProgressActivity : ComponentActivity() {
         HaaBody(
             when (p.nextAction) {
                 "check_in" -> if (p.nextAvailableNow) {
-                    "You can check in at the address now, from the app's verification screen."
+                    "You can check in now, at the address. We read your location once, then take a selfie to confirm it is you."
                 } else {
                     "Your next check-in opens at ${time.format(java.util.Date(p.nextOpensAtMs))}."
                 }
@@ -296,6 +426,19 @@ internal class AddressProgressActivity : ComponentActivity() {
                 else -> if (p.state == "ended") "Nothing more to do." else "Nothing to do now. Keep your phone with you."
             },
         )
+        state.checkInResult?.let {
+            Spacer(Modifier.height(10.dp))
+            HaaStatus(it, good = state.checkInGood)
+        }
+        if (p.nextAction == "check_in" && p.nextAvailableNow && p.state != "ended" && "address.check_in" !in state.withdrawn) {
+            val status = state.checkInStatus
+            if (status != null) {
+                Spacer(Modifier.height(10.dp))
+                HaaStatus(status)
+            } else {
+                Link("Check in now") { startCheckIn() }
+            }
+        }
         if (state.remindersOffer) {
             Spacer(Modifier.height(14.dp))
             SectionTitle("Reminders")
@@ -345,6 +488,7 @@ internal class AddressProgressActivity : ComponentActivity() {
         const val EXTRA_LINK = "usesense.address.link"
         const val EXTRA_API = "usesense.address.api"
         const val COPY_VERSION = "address_progress.v1"
+        const val CHECK_IN_COPY_VERSION = "address_progress.check_in.v1"
 
         /** PR-4: the purposes a window collects under, with what stopping does (20.1). */
         val COLLECTED: List<Pair<String, Pair<String, String>>> = listOf(

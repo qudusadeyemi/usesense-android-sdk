@@ -283,7 +283,7 @@ class FlowsActivityHaaTest {
             val bmp = android.graphics.Bitmap.createBitmap(2000, 1500, android.graphics.Bitmap.Config.ARGB_8888)
             file.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, it) }
             state.photos.add(com.usesense.sdk.ui.compose.screens.HeldPhoto(file, 1_764_000_000_000L + i * 5_000L))
-            bursts[file.path] = HaaBurst.encode("burst_${i + 1}", listOf(LocationReading(6.5, 3.3, accuracyM = 9f, capturedAtMs = 1_764_000_000_200L)))
+            bursts[file.path] = HaaBurst.encode("burst_${i + 1}", listOf(LocationReading(6.5, 3.3, accuracyM = 9f, capturedAtMs = 1_764_000_000_200L)), endedAtMs = 1_764_000_010_000L)
         }
         state.stage = com.usesense.sdk.ui.compose.screens.DoorScreenState.Stage.REVIEW
         return state
@@ -386,5 +386,49 @@ class FlowsActivityHaaTest {
         val inputs = JSONObject(requests.single { it.second.endsWith("/advance") }.third).getJSONObject("inputs")
         assertEquals("""{"capability":"photo","photos":[],"camera_error":"denied"}""", inputs.toString())
         assertFalse(requests.any { it.second.endsWith("/documents") })
+    }
+
+    // ── Check-in in a run: exactly {burst, session_id}, result from check_in ─
+
+    private val checkInAction = """{"kind":"capture","capture":"check_in","toolId":"residency_digital","window_id":"win_1"}"""
+
+    private fun submitCheckIn(activity: FlowsActivity, burst: JSONObject) {
+        waitFor("the check-in surface") { activity.read<Any?>("checkInState") != null }
+        val state: com.usesense.sdk.ui.compose.screens.CheckInScreenState = activity.read("checkInState")
+        FlowsActivity::class.java.getDeclaredMethod(
+            "submitCheckIn",
+            com.usesense.sdk.ui.compose.screens.CheckInScreenState::class.java,
+            JSONObject::class.java,
+            com.usesense.sdk.UseSenseResult::class.java,
+        ).apply { isAccessible = true }.invoke(activity, state, burst, com.usesense.sdk.UseSenseResult("ses_9", "enrollment", "idn_1", "APPROVE", "t"))
+    }
+
+    @Test
+    fun `an in-run check-in advances with exactly the burst and session, and shows the server's check_in result`() {
+        currentView = view("step_c", checkInAction)
+        onAdvance = {
+            ok(
+                view("step_n", """{"kind":"capture","capture":"form","fields":["x"]}""").trimEnd().removeSuffix("}") +
+                    ""","check_in":{"result":"counted","unit_date":"2026-12-01","message_key":"check_in.counted"}}""",
+            )
+        }
+        val activity = launch().get()
+        val burst = HaaBurst.encode("b_1", emptyList())
+        submitCheckIn(activity, burst)
+        val state: com.usesense.sdk.ui.compose.screens.CheckInScreenState = activity.read("checkInState")
+        waitFor("the result") { state.stage == com.usesense.sdk.ui.compose.screens.CheckInScreenState.Stage.RESULT }
+        assertEquals("Thanks. Your check-in counted.", state.resultText)
+        assertTrue(state.resultGood)
+        val inputs = JSONObject(requests.single { it.second.endsWith("/advance") }.third).getJSONObject("inputs")
+        assertEquals("""{"burst":{"burst_id":"b_1","readings":[]},"session_id":"ses_9"}""", inputs.toString())
+    }
+
+    @Test
+    fun `an in-run check-in with no check_in in the response moves straight on`() {
+        currentView = view("step_c", checkInAction)
+        val activity = launch().get()
+        submitCheckIn(activity, HaaBurst.encode("b_1", emptyList()))
+        waitFor("the check-in surface to go") { activity.read<Any?>("checkInState") == null }
+        assertEquals(emptyList<String>(), recorder.events.toList())
     }
 }

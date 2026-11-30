@@ -24,6 +24,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowChoreographer
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.reflect.full.callSuspend
+import kotlin.reflect.jvm.isAccessible
 
 /** The progress screen against a mock server: the link's code swapped once, then progress under the token. */
 @RunWith(RobolectricTestRunner::class)
@@ -34,9 +36,13 @@ class AddressProgressActivityTest {
     private val app: Application get() = ApplicationProvider.getApplicationContext()
     private lateinit var server: MockWebServer
     private val requests = CopyOnWriteArrayList<RecordedRequest>()
-    @Volatile private var exchange: MockResponse = MockResponse().setBody("""{"token":"obs_tok","window_id":"win_1","expires_at":"2099-01-01T00:00:00Z"}""")
+    @Volatile private var exchange: MockResponse = MockResponse().setBody("""{"token":"obs_tok","token_type":"observation","window_id":"win_1","expires_at":"2099-01-01T00:00:00Z","attestation_tier":"none"}""")
 
-    private val progress = """{"window_id":"win_1","profile":"home","route":"passive","state":"observing","units":{"confirmed":1,"needed":3},
+    @Volatile private var initSession: MockResponse = MockResponse().setBody(
+        """{"session_id":"ses_1","session_token":"t","nonce":"n","policy":{"requires_audio":false,"requires_stepup":false,"challenge_type":"none"},
+           "upload":{"max_frames":24,"target_fps":6,"capture_duration_ms":4000}}""",
+    )
+    @Volatile private var progress = """{"window_id":"win_1","profile":"home","route":"passive","state":"observing","units":{"confirmed":1,"needed":3},
         "days":[],"ends_at":"2026-12-06T22:00:00Z","health":{"state":"working"},"next_action":{"kind":"none"}}"""
 
     @Before
@@ -56,6 +62,8 @@ class AddressProgressActivityTest {
                     return when {
                         path.endsWith("/tokens/exchange") -> exchange
                         path.endsWith("/progress") -> MockResponse().setBody(progress)
+                        path.endsWith("/check-ins/init-session") -> initSession
+                        path.endsWith("/check-ins") -> MockResponse().setBody("""{"result":"not_at_place","message_key":"check_in.not_at_place"}""")
                         path.endsWith("/consents") || path.endsWith("/stop") -> MockResponse().setResponseCode(204)
                         else -> MockResponse().setResponseCode(404)
                     }
@@ -97,6 +105,9 @@ class AddressProgressActivityTest {
         waitFor("progress") { a.state().progress != null }
 
         assertEquals("/v1/address/tokens/exchange", requests[0].path)
+        val ex = JSONObject(requests[0].body.readUtf8())
+        assertEquals(setOf("code", "binding"), ex.keys().asSequence().toSet())
+        assertEquals(AddressStore(app).bindingId(), ex.getString("binding"))
         val pr = requests[1]
         assertEquals("/v1/address/windows/win_1/progress", pr.path)
         assertEquals("Bearer obs_tok", pr.getHeader("Authorization"))
@@ -128,5 +139,74 @@ class AddressProgressActivityTest {
         val body = JSONObject(w.body.readUtf8())
         assertEquals("address.physical_activity", body.getString("purpose"))
         assertEquals("withdrawn", body.getString("action"))
+    }
+
+    private fun hold(token: AddressToken) = AddressStore(app).saveToken(token)
+
+    @Test
+    fun `with the window's observation token held, a link's code is ignored`() {
+        hold(AddressToken("obs_held", "win_1", null, 0, server.url("/").toString().trimEnd('/')))
+        val a = launch("usesense-address://prompt?n=n1&w=win_1&code=abcDEF123456")
+        waitFor("progress") { a.state().progress != null }
+        assertTrue("no exchange", requests.none { it.path!!.endsWith("/tokens/exchange") })
+        assertEquals("Bearer obs_held", requests.single { it.path!!.endsWith("/progress") }.getHeader("Authorization"))
+    }
+
+    @Test
+    fun `a code for another window is still exchanged, and the new observation token becomes the window's token`() {
+        hold(AddressToken("obs_old", "win_0", null, 0, server.url("/").toString().trimEnd('/')))
+        val a = launch("usesense-address://prompt?n=n1&w=win_1&code=abcDEF123456")
+        waitFor("progress") { a.state().progress != null }
+        assertEquals(1, requests.count { it.path!!.endsWith("/tokens/exchange") })
+        assertEquals("obs_tok", AddressStore(app).token()!!.token)
+        assertEquals("win_1", AddressStore(app).token()!!.windowId)
+    }
+
+    @Test
+    fun `an address token from a claim prompt never replaces the window's token`() {
+        hold(AddressToken("obs_held", "win_1", null, 0, server.url("/").toString().trimEnd('/')))
+        exchange = MockResponse().setBody("""{"token":"adt_1","token_type":"address","claim_id":"clm_1","expires_at":"2099-01-01T00:00:00Z","attestation_tier":"none"}""")
+        val a = launch("usesense-address://prompt?n=n1&c=clm_1&code=abcDEF123456")
+        waitFor("progress") { a.state().progress != null }
+        assertEquals(1, requests.count { it.path!!.endsWith("/tokens/exchange") })
+        assertEquals("obs_held", AddressStore(app).token()!!.token)
+    }
+
+    @Test
+    fun `check in now records the consent and starts the face session on the window with the observation token`() {
+        progress = progress.replace(""""next_action":{"kind":"none"}""", """"next_action":{"kind":"check_in","available_now":true}""")
+        val a = launch("usesense-address://prompt?n=n1&w=win_1&code=abcDEF123456")
+        waitFor("progress") { a.state().progress != null }
+        AddressProgressActivity::class.java.getDeclaredMethod("startCheckIn").apply { isAccessible = true }.invoke(a)
+        // The test app declares no location permission: the burst is empty and the check-in goes on.
+        waitFor("the face capture") { shadowOf(a).peekNextStartedActivity() != null }
+        val consent = requests.single { it.path!!.endsWith("/consents") }
+        assertEquals("/v1/address/windows/win_1/consents", consent.path)
+        assertEquals("Bearer obs_tok", consent.getHeader("Authorization"))
+        val c = JSONObject(consent.body.readUtf8())
+        assertEquals("address.check_in", c.getString("purpose"))
+        assertEquals("granted", c.getString("action"))
+        val init = requests.single { it.path!!.endsWith("/check-ins/init-session") }
+        assertEquals("/v1/address/windows/win_1/check-ins/init-session", init.path)
+        assertEquals("Bearer obs_tok", init.getHeader("Authorization"))
+        assertEquals("""{"purpose":"check_in"}""", init.body.readUtf8())
+        assertEquals(com.usesense.sdk.ui.HostedPageActivity::class.java.name, shadowOf(a).nextStartedActivity.component!!.className)
+    }
+
+    @Test
+    fun `the face session's id goes to the window's check-ins with the burst, and the answer is shown`() {
+        val a = launch("usesense-address://prompt?n=n1&w=win_1&code=abcDEF123456")
+        waitFor("progress") { a.state().progress != null }
+        val token = AddressStore(app).token()!!
+        val burst = com.usesense.sdk.flows.HaaBurst.encode("b_1", emptyList())
+        val fn = AddressProgressActivity::class.members.first { it.name == "submitCheckIn" }
+        fn.isAccessible = true
+        kotlinx.coroutines.runBlocking { fn.callSuspend(a, token, burst, "ses_7") }
+        val sub = requests.single { it.path!!.endsWith("/check-ins") }
+        assertEquals("/v1/address/windows/win_1/check-ins", sub.path)
+        assertEquals("Bearer obs_tok", sub.getHeader("Authorization"))
+        assertEquals("""{"burst":{"burst_id":"b_1","readings":[]},"session_id":"ses_7"}""", sub.body.readUtf8())
+        assertTrue(a.state().checkInResult!!.contains("did not match"))
+        assertEquals(false, a.state().checkInGood)
     }
 }

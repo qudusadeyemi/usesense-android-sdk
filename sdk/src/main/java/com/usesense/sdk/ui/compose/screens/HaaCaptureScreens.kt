@@ -49,11 +49,14 @@ import java.io.File
 
 /** Where a check-in is, for its screen. */
 internal class CheckInScreenState {
-    enum class Stage { INTRO, LOCATING, SUBMITTING }
+    enum class Stage { INTRO, LOCATING, SUBMITTING, RESULT }
 
     var stage by mutableStateOf(Stage.INTRO)
     var status by mutableStateOf<String?>(null)
     var busy by mutableStateOf(false)
+    /** The server's result in words, on the RESULT stage. */
+    var resultText by mutableStateOf<String?>(null)
+    var resultGood by mutableStateOf(false)
 }
 
 /**
@@ -61,26 +64,32 @@ internal class CheckInScreenState {
  * then the selfie on the existing face screens. The result is the server's.
  */
 @Composable
-internal fun CheckInScreen(state: CheckInScreenState, displayName: String?, onStart: () -> Unit) {
+internal fun CheckInScreen(state: CheckInScreenState, displayName: String?, onStart: () -> Unit, onContinue: () -> Unit = {}) {
     HaaScreen(
         screenKey = state.stage,
         title = when (state.stage) {
             CheckInScreenState.Stage.INTRO -> "Check in"
             CheckInScreenState.Stage.LOCATING -> "Checking where you are"
             CheckInScreenState.Stage.SUBMITTING -> "Sending your check-in"
+            CheckInScreenState.Stage.RESULT -> "Your check-in"
         },
-        primaryText = if (state.stage == CheckInScreenState.Stage.INTRO) "Start check-in" else null,
-        onPrimary = onStart,
+        primaryText = when (state.stage) {
+            CheckInScreenState.Stage.INTRO -> "Start check-in"
+            CheckInScreenState.Stage.RESULT -> "Continue"
+            else -> null
+        },
+        onPrimary = if (state.stage == CheckInScreenState.Stage.RESULT) onContinue else onStart,
         busy = state.busy,
     ) {
         when (state.stage) {
             CheckInScreenState.Stage.INTRO -> {
-                HaaBody("A check-in takes about ten seconds. We check your location once, then take a selfie to confirm it is you.")
+                HaaBody("A check-in takes about twenty seconds. We check your location once, then take a selfie to confirm it is you.")
                 Spacer(Modifier.height(10.dp))
                 HaaBody("${displayName ?: "We"} use this to confirm the address. Your location is read only now, never in the background.")
                 Spacer(Modifier.height(10.dp))
                 HaaBody("Next, your phone may ask to share your location and use the camera.")
             }
+            CheckInScreenState.Stage.RESULT -> state.resultText?.let { HaaStatus(it, good = state.resultGood) }
             else -> state.status?.let { HaaStatus(it) }
         }
     }
@@ -90,8 +99,15 @@ internal fun CheckInScreen(state: CheckInScreenState, displayName: String?, onSt
 internal class HeldPhoto(val file: File, val takenAtMs: Long)
 
 /** Where a door capture is, for its screens. */
-internal class DoorScreenState {
+internal class DoorScreenState(
+    /** The action's `min_photos` and `max_photos`. */
+    val minPhotos: Int = DoorPhotoCapture.MIN_PHOTOS,
+    val maxPhotos: Int = DoorPhotoCapture.MAX_PHOTOS,
+) {
     enum class Stage { INTRO, CAMERA, REVIEW, SENDING, RESULT }
+
+    fun canTakeAnother(): Boolean = DoorPhotoCapture.canTakeAnother(photos.size, maxPhotos)
+    fun canSubmit(): Boolean = DoorPhotoCapture.canSubmit(photos.size, minPhotos, maxPhotos)
 
     var stage by mutableStateOf(Stage.INTRO)
     val photos = mutableStateListOf<HeldPhoto>()
@@ -149,14 +165,14 @@ internal fun DoorPhotoScreen(state: DoorScreenState, actions: DoorScreenActions)
             busy = state.stage == DoorScreenState.Stage.SENDING,
             notice = state.notice,
             secondaryText = when {
-                state.stage == DoorScreenState.Stage.REVIEW && DoorPhotoCapture.canTakeAnother(state.photos.size) -> "Take another photo"
+                state.stage == DoorScreenState.Stage.REVIEW && state.canTakeAnother() -> "Take another photo"
                 state.stage == DoorScreenState.Stage.REVIEW -> "Take them again"
                 state.stage == DoorScreenState.Stage.INTRO && state.cameraError != null -> "Continue without photos"
                 else -> null
             },
             onSecondary = when {
                 state.stage == DoorScreenState.Stage.INTRO -> actions.continueWithout
-                state.stage == DoorScreenState.Stage.REVIEW && DoorPhotoCapture.canTakeAnother(state.photos.size) -> actions.another
+                state.stage == DoorScreenState.Stage.REVIEW && state.canTakeAnother() -> actions.another
                 state.stage == DoorScreenState.Stage.REVIEW -> actions.retakeAll
                 else -> actions.done
             },
@@ -186,7 +202,7 @@ internal fun DoorPhotoScreen(state: DoorScreenState, actions: DoorScreenActions)
                         }
                     }
                     Spacer(Modifier.height(10.dp))
-                    HaaBody("${state.photos.size} of up to ${DoorPhotoCapture.MAX_PHOTOS} photos.")
+                    HaaBody("${state.photos.size} of up to ${state.maxPhotos} photos.")
                 }
                 else -> state.resultText?.let { HaaStatus(it, good = !state.canRetake) }
             }
@@ -244,7 +260,7 @@ private fun DoorCamera(state: DoorScreenState, actions: DoorScreenActions) {
         }
         Column(Modifier.fillMaxWidth().align(Alignment.BottomCenter).background(Color(0x99000000)).padding(16.dp)) {
             Text(
-                "Photo ${state.photos.size + 1} of up to ${DoorPhotoCapture.MAX_PHOTOS}",
+                "Photo ${state.photos.size + 1} of up to ${state.maxPhotos}",
                 style = USType.body.copy(fontSize = 13.sp),
                 color = Color.White,
             )

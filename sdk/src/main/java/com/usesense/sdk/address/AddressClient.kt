@@ -48,14 +48,37 @@ internal class AddressClient(
     }
 
     /**
-     * Swaps a deep link's one-time code for an address token (API-20).
-     * Repeating it returns the same token until it expires, so a lost
-     * answer does not strand the person.
+     * Swaps a deep link's one-time code for a token: `{code, binding}`
+     * (API-20). Repeating it with the same binding returns the same token
+     * until it expires, so a lost answer does not strand the person.
      */
-    fun exchange(code: String): JSONObject {
-        val body = JSONObject().put("code", code).put("client", JSONObject().put("sdk", "android").put("version", DeviceSignalCollector.SDK_VERSION))
+    fun exchange(code: String, binding: String): JSONObject {
+        val body = JSONObject().put("code", code).put("binding", binding)
         return send(builder("/v1/address/tokens/exchange", null).post(body.toString().toRequestBody(json)).build())
             ?: throw FlowError(FlowError.Code.UNKNOWN, "Empty exchange answer")
+    }
+
+    /**
+     * A check-in out of a run, step 1: the face session,
+     * `POST /v1/address/windows/:id/check-ins/init-session` with
+     * `{purpose: "check_in"}`. The answer has the in-run init-session shape.
+     */
+    fun checkInInitSession(token: AddressToken): JSONObject {
+        val window = token.windowId ?: throw FlowError(FlowError.Code.UNKNOWN, "No window to check in to")
+        val body = JSONObject().put("purpose", com.usesense.sdk.flows.CheckInCapture.FACE_PURPOSE)
+        return send(builder("/v1/address/windows/${enc(window)}/check-ins/init-session", token.token).post(body.toString().toRequestBody(json)).build())
+            ?: throw FlowError(FlowError.Code.UNKNOWN, "Empty init-session answer")
+    }
+
+    /**
+     * A check-in out of a run, step 3: `POST /v1/address/windows/:id/check-ins`
+     * with `{burst, session_id}`. Answers `{result, unit_date?, message_key}`.
+     */
+    fun submitCheckIn(token: AddressToken, burst: JSONObject, sessionId: String): JSONObject {
+        val window = token.windowId ?: throw FlowError(FlowError.Code.UNKNOWN, "No window to check in to")
+        val body = com.usesense.sdk.flows.CheckInCapture.encodeInputs(burst, sessionId)
+        return send(builder("/v1/address/windows/${enc(window)}/check-ins", token.token).post(body.toString().toRequestBody(json)).build())
+            ?: throw FlowError(FlowError.Code.UNKNOWN, "Empty check-in answer")
     }
 
     /** The progress object (16.4). */
@@ -66,9 +89,16 @@ internal class AddressClient(
     }
 
     /** A withdrawal from "What's collected and how to stop" (PR-4, 16.3). */
-    fun withdraw(token: AddressToken, purpose: String, textVersion: String, locale: String) {
+    fun withdraw(token: AddressToken, purpose: String, textVersion: String, locale: String) =
+        consent(token, purpose, "withdrawn", textVersion, locale)
+
+    /**
+     * A consent out of a run: `POST /v1/address/windows/:id/consents` with
+     * the observation token, answered 204.
+     */
+    fun consent(token: AddressToken, purpose: String, action: String, textVersion: String, locale: String) {
         val window = token.windowId ?: return
-        val body = JSONObject().put("purpose", purpose).put("action", "withdrawn").put("text_version", textVersion).put("locale", locale)
+        val body = JSONObject().put("purpose", purpose).put("action", action).put("text_version", textVersion).put("locale", locale)
         send(builder("/v1/address/windows/${enc(window)}/consents", token.token).post(body.toString().toRequestBody(json)).build())
     }
 

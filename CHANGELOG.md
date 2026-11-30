@@ -68,10 +68,19 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   is not offered yet; a step that offers only the map shows the retry
   screen.
 - **Check-in steps** (`check_in_v1`, announced when location is declared and
-  there is a front camera): a location burst and a selfie on the existing
-  face screens, sent together.
+  there is a front camera): a location burst of up to 20 seconds and a
+  selfie on the existing face screens (its session started with
+  `purpose: "check_in"`), sent together as exactly `{burst, session_id}`.
+  The server's answer (`check_in` in the advance response) is shown in
+  words before the run moves on.
+- Check-in and door bursts follow the shared contract: readings older than
+  60 seconds at the end of the burst, with no capture time, or within
+  0.0001 degrees of 0,0 are dropped, an unknown or negative accuracy is
+  sent as null, and a burst with no usable reading is sent with an empty
+  list.
 - **Door photo steps** (`door_photo_v1`, announced when location is declared
-  and there is a rear camera): one to three photos with the in-app camera,
+  and there is a rear camera): one to three photos (the step's
+  `min_photos` and `max_photos`) with the in-app camera,
   each tied to a location reading, scaled to 960 px with no EXIF, stored
   through the run's document upload as `frontage` documents and deleted
   from the phone once stored. The step then advances with
@@ -84,10 +93,16 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   `usesense-address://prompt` link and swaps its one-time code for the
   check's token (kept encrypted with an Android Keystore key), shows the
   check's progress and "What's collected and how to stop", and schedules
-  local reminders. No background location. The SDK manifest adds two
+  local reminders. The exchange sends `{code, binding}`, a random id kept
+  per install; a link for a window whose observation token is already held
+  is opened without exchanging its code, and an address token from a claim
+  prompt never replaces the window's token. When a check-in is due, the
+  progress screen offers "Check in now": a location burst, a selfie on a
+  session from the window's check-in route, and the server's answer in
+  words. No background location. The SDK manifest adds two
   activities/receivers that are not exported and no permission.
 - Public API: `PendingAction.CaptureAddress`, `CaptureCheckIn`,
-  `CaptureDoor`, `AddressCaptureConfig`, and `UseSenseAddress` (`handle`,
+  `CaptureDoor` (`toolId`, `minPhotos`, `maxPhotos`), `AddressCaptureConfig`, and `UseSenseAddress` (`handle`,
   `open`, `isActive`, `clear`).
 
 ### Fixed

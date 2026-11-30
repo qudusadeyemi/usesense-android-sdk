@@ -106,6 +106,18 @@ internal class AddressStore(
         prefs.edit().putString(KEY_TOKEN, Base64.encodeToString(sealed, Base64.NO_WRAP)).apply()
     }
 
+    /**
+     * The binding an exchange is tied to (`binding`, 8 to 128 of
+     * `A-Za-z0-9._:-`): a random id made once per install and kept until
+     * [clearAll]. Repeating an exchange with it returns the same token.
+     */
+    fun bindingId(): String {
+        prefs.getString(KEY_BINDING, null)?.takeIf { BINDING.matches(it) }?.let { return it }
+        val id = "android:" + java.util.UUID.randomUUID().toString()
+        prefs.edit().putString(KEY_BINDING, id).apply()
+        return id
+    }
+
     fun clearToken() {
         memoryToken = null
         prefs.edit().remove(KEY_TOKEN).apply()
@@ -154,5 +166,7 @@ internal class AddressStore(
         private const val KEY_TOKEN = "token"
         private const val KEY_SCHEDULED = "scheduled"
         private const val KEY_WITHDRAWN = "withdrawn"
+        private const val KEY_BINDING = "binding"
+        val BINDING = Regex("^[A-Za-z0-9._:-]{8,128}$")
     }
 }

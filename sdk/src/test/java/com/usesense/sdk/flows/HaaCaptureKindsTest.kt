@@ -14,47 +14,101 @@ import org.junit.Test
  */
 class HaaCaptureKindsTest {
 
+    private val end = 1_764_000_060_000L // 2025-11-24T16:01:00Z, when the burst ended
+
     @Test
     fun `a burst sends every usable reading with its own mock flag, accuracy and capture time`() {
         val burst = HaaBurst.encode(
             "b1",
             listOf(
-                LocationReading(6.5, 3.3, accuracyM = 12.5f, capturedAtMs = 1_764_000_000_000L),
-                LocationReading(6.6, 3.4, accuracyM = null, mock = true, capturedAtMs = 0L),
-                LocationReading(0.0, 0.0, accuracyM = 5f),
+                LocationReading(6.6, 3.4, accuracyM = null, mock = true, capturedAtMs = end - 1_000L),
+                LocationReading(6.5, 3.3, accuracyM = 12.5f, capturedAtMs = end - 30_000L),
             ),
-            nowMs = 1_764_000_001_000L,
+            endedAtMs = end,
         )
+        assertEquals(setOf("burst_id", "readings"), burst.keys().asSequence().toSet())
         assertEquals("b1", burst.getString("burst_id"))
         val readings = burst.getJSONArray("readings")
-        assertEquals("null island is not a reading", 2, readings.length())
+        assertEquals(2, readings.length())
         val first = readings.getJSONObject(0)
         assertEquals(setOf("lat", "lng", "accuracy_m", "captured_at", "mock"), first.keys().asSequence().toSet())
+        assertEquals(6.5, first.getDouble("lat"), 0.0)
+        assertEquals(3.3, first.getDouble("lng"), 0.0)
         assertEquals(12.5, first.getDouble("accuracy_m"), 0.0)
-        assertEquals("2025-11-24T16:00:00.000Z", first.getString("captured_at"))
+        assertEquals("oldest first", "2025-11-24T16:00:30.000Z", first.getString("captured_at"))
         assertFalse(first.getBoolean("mock"))
         val second = readings.getJSONObject(1)
-        assertTrue("a mocked reading is sent flagged: the engine counts it (RE-52)", second.getBoolean("mock"))
-        assertTrue(second.isNull("accuracy_m"))
-        assertEquals("a reading with no time takes the send time", "2025-11-24T16:00:01.000Z", second.getString("captured_at"))
-        assertFalse("no radio lists without the setup pepper", burst.has("wifi") || burst.has("cell"))
+        assertTrue("a mocked reading is sent flagged: the server decides (RE-52)", second.getBoolean("mock"))
+        assertTrue("unknown accuracy is null", second.isNull("accuracy_m"))
+        assertFalse("no attested, no radio lists", burst.has("attested") || burst.has("wifi") || burst.has("cell"))
     }
 
     @Test
-    fun `the check-in advance is the burst and the face session`() {
+    fun `the contract's drop rules`() {
+        fun kept(r: LocationReading) = HaaBurst.encode("b", listOf(r), endedAtMs = end).getJSONArray("readings").length() == 1
+        val ok = LocationReading(6.5, 3.3, accuracyM = 5f, capturedAtMs = end - 1_000L)
+        assertTrue(kept(ok))
+        assertFalse("NaN", kept(ok.copy(latitude = Double.NaN)))
+        assertFalse("infinite", kept(ok.copy(longitude = Double.POSITIVE_INFINITY)))
+        assertFalse("out of range", kept(ok.copy(latitude = 90.5)))
+        assertFalse("out of range", kept(ok.copy(longitude = -180.01)))
+        assertFalse("0,0", kept(ok.copy(latitude = 0.0, longitude = 0.0)))
+        assertFalse("within 0.0001 of 0,0", kept(ok.copy(latitude = 0.00009, longitude = -0.00009)))
+        assertTrue("just outside 0.0001 of 0,0", kept(ok.copy(latitude = 0.0002, longitude = 0.0)))
+        assertTrue("exactly 60 s before the end", kept(ok.copy(capturedAtMs = end - 60_000L)))
+        assertFalse("more than 60 s before the end", kept(ok.copy(capturedAtMs = end - 60_001L)))
+        assertFalse("no capture time cannot meet the age rule", kept(ok.copy(capturedAtMs = 0L)))
+        val negative = HaaBurst.encode("b", listOf(ok.copy(accuracyM = -1f)), endedAtMs = end).getJSONArray("readings").getJSONObject(0)
+        assertTrue("a negative accuracy is sent as null", negative.isNull("accuracy_m"))
+        val nan = HaaBurst.encode("b", listOf(ok.copy(accuracyM = Float.NaN)), endedAtMs = end).getJSONArray("readings").getJSONObject(0)
+        assertTrue(nan.isNull("accuracy_m"))
+    }
+
+    @Test
+    fun `a burst with no usable reading is still sent, with an empty list`() {
+        val burst = HaaBurst.encode("b9", listOf(LocationReading(0.0, 0.0, capturedAtMs = end)), endedAtMs = end)
+        assertEquals(setOf("burst_id", "readings"), burst.keys().asSequence().toSet())
+        assertEquals("b9", burst.getString("burst_id"))
+        assertEquals(0, burst.getJSONArray("readings").length())
+    }
+
+    @Test
+    fun `the check-in submission is exactly the burst and the face session`() {
         val burst = HaaBurst.encode("b1", emptyList())
-        val inputs = CheckInCapture.encodeInputs(burst, "ses_1", "idn_1")
-        assertEquals(setOf("burst", "session_id", "identity_id"), inputs.keys().asSequence().toSet())
+        val inputs = CheckInCapture.encodeInputs(burst, "ses_1")
+        assertEquals(setOf("burst", "session_id"), inputs.keys().asSequence().toSet())
         assertEquals("ses_1", inputs.getString("session_id"))
-        assertFalse(CheckInCapture.encodeInputs(burst, "ses_1", null).has("identity_id"))
+        assertEquals("check_in", CheckInCapture.FACE_PURPOSE)
+        assertEquals("the native burst runs up to 20 s", 20_000, CheckInCapture.BURST_WAIT_MS)
     }
 
     @Test
-    fun `one to three door photos`() {
+    fun `the check-in result is read from check_in at the top level of the advance response`() {
+        val r = CheckInCapture.decodeAdvance(JSONObject("""{"flowRun":{"id":"fr_1"},"check_in":{"result":"counted","unit_date":"2026-12-01","message_key":"check_in.counted"}}"""))!!
+        assertEquals(CheckInCapture.Result("counted", "2026-12-01", "check_in.counted"), r)
+        assertTrue(CheckInCapture.isGood(r))
+        assertEquals("Thanks. Your check-in counted.", CheckInCapture.resultText(r))
+        val failed = CheckInCapture.decodeResult(JSONObject("""{"result":"not_at_place","unit_date":null,"message_key":"check_in.location_too_coarse"}"""))!!
+        assertNull(failed.unitDate)
+        assertFalse(CheckInCapture.isGood(failed))
+        assertTrue(CheckInCapture.resultText(failed).contains("precise"))
+        assertNull("no check_in object: nothing to show", CheckInCapture.decodeAdvance(JSONObject("""{"flowRun":{"id":"fr_1"}}""")))
+        assertNull(CheckInCapture.decodeAdvance(JSONObject("""{"check_in":{"message_key":"x"}}""")))
+    }
+
+    @Test
+    fun `one to three door photos, or what the action's min_photos and max_photos say`() {
         assertFalse(DoorPhotoCapture.canSubmit(0))
         assertTrue(DoorPhotoCapture.canSubmit(1))
         assertTrue(DoorPhotoCapture.canSubmit(3))
         assertFalse(DoorPhotoCapture.canTakeAnother(3))
+        assertFalse(DoorPhotoCapture.canSubmit(1, min = 2, max = 3))
+        assertFalse(DoorPhotoCapture.canTakeAnother(1, max = 1))
+        val door = PendingAction.decode(JSONObject("""{"kind":"capture","capture":"door","toolId":"residency_digital","min_photos":2,"max_photos":2}"""))
+        assertEquals(PendingAction.CaptureDoor("residency_digital", 2, 2), door)
+        val wild = PendingAction.decode(JSONObject("""{"kind":"capture","capture":"door","min_photos":9,"max_photos":7}"""))
+        assertEquals("held to 1..3", PendingAction.CaptureDoor(null, 3, 3), wild)
+        assertEquals(PendingAction.CaptureDoor(null, 1, 3), PendingAction.decode(JSONObject("""{"kind":"capture","capture":"door"}""")))
     }
 
     @Test
@@ -62,6 +116,7 @@ class HaaCaptureKindsTest {
         val burst = HaaBurst.encode(
             "8f0e4b1c-0000-4000-8000-000000000001",
             listOf(LocationReading(6.5, 3.3, accuracyM = 12.5f, capturedAtMs = 1_764_000_000_500L)),
+            endedAtMs = 1_764_000_010_000L,
         )
         val inputs = DoorPhotoCapture.buildInputs(
             listOf(

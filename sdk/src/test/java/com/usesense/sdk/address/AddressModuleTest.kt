@@ -107,31 +107,59 @@ class AddressModuleTest {
     }
 
     @Test
-    fun `the exchange answer is read whatever the token field is called`() {
-        val t = AddressToken.fromExchange(JSONObject("""{"address_token":"obs_1","expires_at":"2026-12-07T22:00:00Z","claim_id":"clm_1"}"""), "https://api.test", "win_link", null)!!
-        assertEquals("obs_1", t.token)
-        assertEquals("win_link", t.windowId)
-        assertEquals("clm_1", t.claimId)
-        assertEquals(java.time.Instant.parse("2026-12-07T22:00:00Z").toEpochMilli(), t.expiresAtMs)
+    fun `the exchange answer is read from token, with token_type`() {
+        val obs = AddressToken.fromExchange(
+            JSONObject("""{"token":"obs_1","token_type":"observation","window_id":"win_1","expires_at":"2026-12-07T22:00:00Z","attestation_tier":"none"}"""),
+            "https://api.test", "win_link", null,
+        )!!
+        assertEquals("obs_1", obs.token)
+        assertEquals(AddressToken.OBSERVATION, obs.type)
+        assertTrue(obs.isObservation)
+        assertEquals("win_1", obs.windowId)
+        assertEquals(java.time.Instant.parse("2026-12-07T22:00:00Z").toEpochMilli(), obs.expiresAtMs)
+
+        val adt = AddressToken.fromExchange(JSONObject("""{"token":"adt_1","token_type":"address","claim_id":"clm_1","expires_at":"2026-12-07T22:00:00Z"}"""), "x", null, null)!!
+        assertEquals(AddressToken.ADDRESS, adt.type)
+        assertFalse(adt.isObservation)
+        assertEquals("clm_1", adt.claimId)
+
+        assertEquals("type from the prefix when token_type is missing", AddressToken.ADDRESS, AddressToken.fromExchange(JSONObject("""{"token":"adt_2"}"""), "x", null, null)!!.type)
+        assertNull("only token is read", AddressToken.fromExchange(JSONObject("""{"address_token":"obs_1","token_type":"observation"}"""), "x", null, null))
+        assertNull("an unknown type", AddressToken.fromExchange(JSONObject("""{"token":"obs_1","token_type":"other"}"""), "x", null, null))
         assertNull(AddressToken.fromExchange(JSONObject("{}"), "x", null, null))
+    }
+
+    @Test
+    fun `the token type survives the store`() {
+        val adt = AddressToken("adt_1", null, "clm_1", 0, "https://api.test", AddressToken.ADDRESS)
+        assertEquals(adt, AddressToken.fromJson(adt.toJson()))
+        assertEquals("an older stored token reads as an observation token", AddressToken.OBSERVATION, AddressToken.fromJson(JSONObject("""{"token":"obs_1"}"""))!!.type)
+    }
+
+    @Test
+    fun `the exchange binding is a stable id of 8 to 128 safe characters`() {
+        val id = store.bindingId()
+        assertTrue(Regex("^[A-Za-z0-9._:-]{8,128}$").matches(id))
+        assertEquals(id, AddressStore(app, FakeBox()).bindingId())
     }
 
     // ── Client (API-20, 16.4) ────────────────────────────────────────────────
 
     @Test
-    fun `the exchange sends the code with no credential, and progress sends the token as a bearer`() {
+    fun `the exchange sends exactly the code and binding with no credential, and progress sends the token as a bearer`() {
         val server = MockWebServer()
-        server.enqueue(MockResponse().setBody("""{"token":"obs_1","window_id":"win_1"}"""))
+        server.enqueue(MockResponse().setBody("""{"token":"obs_1","token_type":"observation","window_id":"win_1"}"""))
         server.enqueue(MockResponse().setBody("""{"window_id":"win_1","units":{"confirmed":1,"needed":3}}"""))
         server.enqueue(MockResponse().setResponseCode(410).setBody("""{"error":"gone","code":"code_invalid"}"""))
         server.start()
         try {
             val client = AddressClient(server.url("/").toString())
-            client.exchange("abcDEF123456")
+            client.exchange("abcDEF123456", "android:binding-1")
             val ex = server.takeRequest()
+            assertEquals("POST", ex.method)
             assertEquals("/v1/address/tokens/exchange", ex.path)
             assertNull(ex.getHeader("Authorization"))
-            assertEquals("abcDEF123456", JSONObject(ex.body.readUtf8()).getString("code"))
+            assertEquals("""{"code":"abcDEF123456","binding":"android:binding-1"}""", ex.body.readUtf8())
 
             client.progress(AddressToken("obs_1", "win_1", null, 0, ""))
             val pr = server.takeRequest()
@@ -139,12 +167,47 @@ class AddressModuleTest {
             assertEquals("Bearer obs_1", pr.getHeader("Authorization"))
 
             try {
-                client.exchange("abcDEF123456")
+                client.exchange("abcDEF123456", "android:binding-1")
                 fail()
             } catch (e: FlowError) {
                 assertEquals(FlowError.Code.TOKEN_EXPIRED, e.code)
                 assertEquals("code_invalid", e.serverCode)
             }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `a check-in out of a run uses the window's routes with the observation token`() {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setBody("""{"session_id":"ses_1"}"""))
+        server.enqueue(MockResponse().setBody("""{"result":"counted","unit_date":"2026-12-01","message_key":"check_in.counted"}"""))
+        server.enqueue(MockResponse().setResponseCode(204))
+        server.start()
+        try {
+            val client = AddressClient(server.url("/").toString())
+            val token = AddressToken("obs_1", "win_1", null, 0, "")
+            assertEquals("ses_1", client.checkInInitSession(token).getString("session_id"))
+            val init = server.takeRequest()
+            assertEquals("POST", init.method)
+            assertEquals("/v1/address/windows/win_1/check-ins/init-session", init.path)
+            assertEquals("Bearer obs_1", init.getHeader("Authorization"))
+            assertEquals("""{"purpose":"check_in"}""", init.body.readUtf8())
+
+            val burst = com.usesense.sdk.flows.HaaBurst.encode("b_1", emptyList())
+            val answer = client.submitCheckIn(token, burst, "ses_1")
+            val sub = server.takeRequest()
+            assertEquals("/v1/address/windows/win_1/check-ins", sub.path)
+            assertEquals("Bearer obs_1", sub.getHeader("Authorization"))
+            assertEquals("""{"burst":{"burst_id":"b_1","readings":[]},"session_id":"ses_1"}""", sub.body.readUtf8())
+            assertEquals("counted", com.usesense.sdk.flows.CheckInCapture.decodeResult(answer)!!.result)
+
+            client.consent(token, "address.check_in", "granted", "v1", "en")
+            val c = server.takeRequest()
+            assertEquals("/v1/address/windows/win_1/consents", c.path)
+            assertEquals("Bearer obs_1", c.getHeader("Authorization"))
+            assertEquals("granted", JSONObject(c.body.readUtf8()).getString("action"))
         } finally {
             server.shutdown()
         }

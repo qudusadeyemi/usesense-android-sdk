@@ -302,9 +302,10 @@ sealed class PendingAction {
     /**
      * Door photos (`door_photo_v1`): one to three photos of the front of the
      * place from the in-app camera. Only sent to a client that announced the
-     * capability.
+     * capability. [minPhotos] and [maxPhotos] are the action's `min_photos`
+     * and `max_photos`, held to 1..3.
      */
-    data class CaptureDoor(val toolId: String?) : PendingAction()
+    data class CaptureDoor(val toolId: String?, val minPhotos: Int = 1, val maxPhotos: Int = 3) : PendingAction()
 
     /** Device Trust with no camera: post the device's signals with [nonce]. */
     data class CaptureDevice(val toolId: String?, val nonce: String?) : PendingAction()
@@ -378,7 +379,14 @@ sealed class PendingAction {
                         }
                     }
                     "check_in" -> CaptureCheckIn(toolId = raw.opt("toolId") as? String)
-                    "door" -> CaptureDoor(toolId = raw.opt("toolId") as? String)
+                    "door" -> {
+                        val max = raw.optInt("max_photos", 3).coerceIn(1, 3)
+                        CaptureDoor(
+                            toolId = raw.opt("toolId") as? String,
+                            minPhotos = raw.optInt("min_photos", 1).coerceIn(1, max),
+                            maxPhotos = max,
+                        )
+                    }
                     "id_number" -> {
                         val arr = raw.optJSONArray("idTypes")
                         val types = ArrayList<IdTypeSpec>(arr?.length() ?: 0)

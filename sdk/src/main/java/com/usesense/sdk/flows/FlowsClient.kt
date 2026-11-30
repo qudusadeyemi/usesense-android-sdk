@@ -153,24 +153,16 @@ class FlowsClient(
      * lets the server reuse a Device Trust check from earlier in the run only
      * when it came from this device.
      */
-    fun initSession(toolId: String?, deviceBinding: JSONObject? = null): CreateSessionResponse {
+    fun initSession(toolId: String?, deviceBinding: JSONObject? = null, purpose: String? = null): CreateSessionResponse {
         val body = JSONObject().apply {
             toolId?.let { put("toolId", it) }
+            // `check_in` for a check-in's selfie (haa-phase1-contract.md).
+            purpose?.let { put("purpose", it) }
             // What this SDK can do, e.g. run a server step-up round.
             put("capabilities", org.json.JSONArray(com.usesense.sdk.finalization.StepUpCapability.ALL))
             deviceBinding?.let { put("device_binding", it) }
         }
-        val responseJson = send(request("POST", "/init-session", body))
-        if (!responseJson.has("expires_at") || responseJson.isNull("expires_at")) {
-            val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
-                timeZone = TimeZone.getTimeZone("UTC")
-            }
-            responseJson.put("expires_at", fmt.format(Date(System.currentTimeMillis() + 15 * 60_000)))
-        }
-        val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
-        val adapter = moshi.adapter(CreateSessionResponse::class.java)
-        return adapter.fromJson(responseJson.toString())
-            ?: throw FlowError(FlowError.Code.UNKNOWN, "Failed to decode init-session response")
+        return decodeSession(send(request("POST", "/init-session", body)))
     }
 
     /** `message` carries the server's instruction for the reasons where our
@@ -278,6 +270,21 @@ class FlowsClient(
     }
 
     companion object {
+        /** Decodes an init-session answer; the same shape in a run and out of one. */
+        @JvmStatic
+        internal fun decodeSession(responseJson: JSONObject): CreateSessionResponse {
+            if (!responseJson.has("expires_at") || responseJson.isNull("expires_at")) {
+                val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }
+                responseJson.put("expires_at", fmt.format(Date(System.currentTimeMillis() + 15 * 60_000)))
+            }
+            val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+            val adapter = moshi.adapter(CreateSessionResponse::class.java)
+            return adapter.fromJson(responseJson.toString())
+                ?: throw FlowError(FlowError.Code.UNKNOWN, "Failed to decode init-session response")
+        }
+
         /**
          * Every runner request is a blocking execute() on Dispatchers.IO, which
          * coroutine cancellation cannot interrupt, so the client itself must be

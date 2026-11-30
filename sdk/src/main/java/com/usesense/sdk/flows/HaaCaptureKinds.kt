@@ -54,31 +54,59 @@ internal object HaaBurst {
     @JvmStatic
     fun newId(): String = UUID.randomUUID().toString()
 
+    /** Contract: a reading captured more than this before the burst ended is dropped. */
+    const val MAX_READING_AGE_MS = 60_000L
+
+    /** Contract: a position within this many degrees of 0,0 is dropped. */
+    const val NULL_ISLAND_DEGREES = 0.0001
+
+    /**
+     * True when a reading may go in a check-in or door burst (the shared
+     * burst rules of haa-phase1-contract.md): finite, in-range coordinates
+     * not within [NULL_ISLAND_DEGREES] of 0,0, a known capture time, and
+     * captured at most [MAX_READING_AGE_MS] before [endedAtMs]. A reading
+     * with no capture time cannot be shown to meet the age rule, so it goes.
+     */
+    @JvmStatic
+    fun isUsable(r: LocationReading, endedAtMs: Long): Boolean {
+        val lat = r.latitude
+        val lng = r.longitude
+        if (lat.isNaN() || lng.isNaN() || lat.isInfinite() || lng.isInfinite()) return false
+        if (lat < -90.0 || lat > 90.0 || lng < -180.0 || lng > 180.0) return false
+        if (Math.abs(lat) < NULL_ISLAND_DEGREES && Math.abs(lng) < NULL_ISLAND_DEGREES) return false
+        if (r.capturedAtMs <= 0L) return false
+        return endedAtMs - r.capturedAtMs <= MAX_READING_AGE_MS
+    }
+
     /**
      * `{burst_id, readings: [{lat, lng, accuracy_m, captured_at, mock}]}`.
      *
-     * Every usable reading is sent with its own mock flag: the engine counts
-     * mocked readings (RE-52) and drops them itself. A reading without a
-     * capture time is sent with [nowMs]. No Wi-Fi or cell lists: their
-     * hashing needs the pepper from observation setup, which a foreground
-     * run does not have.
+     * Readings that fail [isUsable] are dropped; with none left the burst is
+     * still sent, as `{burst_id, readings: []}`. `accuracy_m` is null when the
+     * platform gave none or a negative, NaN or infinite value. Every reading
+     * carries the platform's own mock flag (Android isMock /
+     * isFromMockProvider): the server decides what a mocked reading means
+     * (SDK-34, RE-52). [endedAtMs] is when the burst ended. No Wi-Fi or cell
+     * lists, no `attested`: the server sets the attestation tier.
      */
     @JvmStatic
-    fun encode(burstId: String, readings: List<LocationReading>, nowMs: Long = System.currentTimeMillis()): JSONObject {
+    fun encode(burstId: String, readings: List<LocationReading>, endedAtMs: Long = System.currentTimeMillis()): JSONObject {
         val arr = JSONArray()
-        for (r in readings) {
-            if (!LocationCapture.isUsableFix(r.latitude, r.longitude)) continue
+        for (r in readings.filter { isUsable(it, endedAtMs) }.sortedBy { it.capturedAtMs }) {
             val o = JSONObject()
                 .put("lat", r.latitude)
                 .put("lng", r.longitude)
-                .put("captured_at", iso(if (r.capturedAtMs > 0L) r.capturedAtMs else nowMs))
-                .put("mock", r.mock)
             val acc = r.accuracyM
             if (acc != null && !acc.isNaN() && !acc.isInfinite() && acc >= 0f) o.put("accuracy_m", acc.toDouble()) else o.put("accuracy_m", JSONObject.NULL)
+            o.put("captured_at", iso(r.capturedAtMs)).put("mock", r.mock)
             arr.put(o)
         }
         return JSONObject().put("burst_id", burstId).put("readings", arr)
     }
+
+    /** ISO 8601 UTC, as every contract timestamp. */
+    @JvmStatic
+    fun isoTime(ms: Long): String = iso(ms)
 }
 
 /**
@@ -94,17 +122,67 @@ internal object CheckInCapture {
     const val CONSENT_SCREEN = "check_in.intro"
     const val COPY_VERSION = "check_in.v1"
 
-    /** SDK-32: about ten seconds of capture; the burst waits at most this long. */
-    const val BURST_WAIT_MS = 15_000
+    /** Contract: the check-in burst runs for up to 20 seconds. */
+    const val BURST_WAIT_MS = 20_000
+
+    /** The face init-session `purpose`, in a run and out of one. */
+    const val FACE_PURPOSE = "check_in"
 
     /**
-     * The advance inputs after the face session completes: the server's
-     * `{burst, session_id}` (engine.ts submitCheckIn, 16.3). `identity_id` is
-     * added when the face capture returned one, as on a face step.
+     * The check-in submission, in a run (advance inputs) and out of one
+     * (`POST /v1/address/windows/:id/check-ins`): exactly
+     * `{"burst": <burst>, "session_id": "<face session id>"}`.
      */
     @JvmStatic
-    fun encodeInputs(burst: JSONObject, sessionId: String, identityId: String?): JSONObject =
-        JSONObject().put("burst", burst).put("session_id", sessionId).apply { identityId?.let { put("identity_id", it) } }
+    fun encodeInputs(burst: JSONObject, sessionId: String): JSONObject =
+        JSONObject().put("burst", burst).put("session_id", sessionId)
+
+    /** The server's check-in result: `{result, unit_date?, message_key}`. */
+    data class Result(val result: String, val unitDate: String?, val messageKey: String?)
+
+    /** A result object, or null when there is none (or no `result` in it). */
+    @JvmStatic
+    fun decodeResult(o: JSONObject?): Result? {
+        val result = o?.optString("result", "")?.takeIf { it.isNotEmpty() } ?: return null
+        return Result(
+            result = result,
+            unitDate = o.optString("unit_date", "").takeIf { it.isNotEmpty() && !o.isNull("unit_date") },
+            messageKey = o.optString("message_key", "").takeIf { it.isNotEmpty() },
+        )
+    }
+
+    /** In a run: the `check_in` object at the top level of the advance response. */
+    @JvmStatic
+    fun decodeAdvance(response: JSONObject?): Result? = decodeResult(response?.optJSONObject("check_in"))
+
+    /** True when the server counted it, or had already counted that day. */
+    @JvmStatic
+    fun isGood(r: Result): Boolean = r.result == "counted" || r.result == "duplicate_date"
+
+    /**
+     * What the person reads. The server decides (SDK-34); the words follow
+     * its message_key (residency/check-in.ts), then its result.
+     */
+    @JvmStatic
+    fun resultText(r: Result): String = when (r.messageKey) {
+        "check_in.counted" -> "Thanks. Your check-in counted."
+        "check_in.already_counted", "check_in.recorded" -> "Thanks. We already have a check-in for this day, so this one is recorded only."
+        "check_in.face_failed" -> "We could not confirm it was you. Please try again in good light."
+        "check_in.out_of_slot" -> "This check-in was outside the time it was due, so it did not count."
+        "check_in.not_at_place" -> "Your location did not match the address, so this check-in did not count."
+        "check_in.no_location" -> "We could not find your location, so this check-in did not count. Turn on location and try again."
+        "check_in.location_too_coarse" -> "Your location was not precise enough. Turn on precise location and try again."
+        "check_in.outside_region" -> "Your location was outside the area of the address, so this check-in did not count."
+        "check_in.pending" -> "Thanks. We have your check-in."
+        else -> when (r.result) {
+            "counted" -> "Thanks. Your check-in counted."
+            "duplicate_date" -> "Thanks. We already have a check-in for this day."
+            "face_failed" -> "We could not confirm it was you. Please try again in good light."
+            "not_at_place" -> "Your location did not match the address, so this check-in did not count."
+            "out_of_slot" -> "This check-in was outside the time it was due, so it did not count."
+            else -> "Thanks. We have your check-in."
+        }
+    }
 }
 
 /**
@@ -148,10 +226,10 @@ internal object DoorPhotoCapture {
 
     /** True once there are enough photos to send, and while another may be taken. */
     @JvmStatic
-    fun canSubmit(count: Int): Boolean = count in MIN_PHOTOS..MAX_PHOTOS
+    fun canSubmit(count: Int, min: Int = MIN_PHOTOS, max: Int = MAX_PHOTOS): Boolean = count in min..max
 
     @JvmStatic
-    fun canTakeAnother(count: Int): Boolean = count < MAX_PHOTOS
+    fun canTakeAnother(count: Int, max: Int = MAX_PHOTOS): Boolean = count < max
 
     /**
      * The documentType the photos are uploaded as, through the run's document

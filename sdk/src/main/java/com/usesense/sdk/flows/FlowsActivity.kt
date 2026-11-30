@@ -1482,7 +1482,7 @@ internal class FlowsActivity : ComponentActivity() {
         lifecycleScope.launch { advance(inputs) }
     }
 
-    private fun launchFaceCapture(toolId: String?, onCaptured: (UseSenseResult) -> Unit = ::advanceWithFace) {
+    private fun launchFaceCapture(toolId: String?, purpose: String? = null, onCaptured: (UseSenseResult) -> Unit = ::advanceWithFace) {
         // Hosted parity: show the face primer first ("Take a selfie" + the do's),
         // then mint the capture session on the CTA and hand off to the existing
         // capture UI. The CTA shows progress while init-session is in flight.
@@ -1495,7 +1495,7 @@ internal class FlowsActivity : ComponentActivity() {
                     logoUrl = brandLogo(),
                     onStart = {
                         busy.value = true
-                        beginFaceCapture(toolId, onCaptured)
+                        beginFaceCapture(toolId, purpose, onCaptured)
                     },
                     isBusy = busy.value,
                     title = text(c?.face?.title, "Take a selfie"),
@@ -1519,12 +1519,12 @@ internal class FlowsActivity : ComponentActivity() {
         facePrimerView = null
     }
 
-    private fun beginFaceCapture(toolId: String?, onCaptured: (UseSenseResult) -> Unit) {
+    private fun beginFaceCapture(toolId: String?, purpose: String?, onCaptured: (UseSenseResult) -> Unit) {
         lifecycleScope.launch {
             try {
                 // Same-device proof for a Device Trust check earlier in the run (never blocks).
                 val binding = withContext(Dispatchers.IO) { collectDeviceBinding() }
-                val response = withContext(Dispatchers.IO) { client.initSession(toolId, binding) }
+                val response = withContext(Dispatchers.IO) { client.initSession(toolId, binding, purpose) }
                 // No version segment here: every path in UseSenseApiService
                 // carries its own. Appending "/v1" produced `/v1/v1/...`,
                 // which the server rejected before reading the request body --
@@ -1587,7 +1587,7 @@ internal class FlowsActivity : ComponentActivity() {
                 // the consumed one: it re-runs init-session for this step.
                 val runClient = client
                 val refreshSession: suspend () -> com.usesense.sdk.api.models.CreateSessionResponse = {
-                    withContext(Dispatchers.IO) { runClient.initSession(toolId, collectDeviceBinding()) }
+                    withContext(Dispatchers.IO) { runClient.initSession(toolId, collectDeviceBinding(), purpose) }
                 }
                 HostedPageActivity.startWithPrebuiltSession(
                     context = this@FlowsActivity,
@@ -2020,7 +2020,17 @@ internal class FlowsActivity : ComponentActivity() {
         checkInKey = key
         val toolId = action.toolId
         val v = ComposeView(this).apply {
-            themedContent { CheckInScreen(state, brandName()) { startCheckIn(toolId) } }
+            themedContent {
+                CheckInScreen(
+                    state,
+                    brandName(),
+                    onStart = { startCheckIn(toolId) },
+                    onContinue = {
+                        removeCheckInChrome()
+                        render()
+                    },
+                )
+            }
         }
         checkInView = v
         addOverlay(v)
@@ -2061,22 +2071,45 @@ internal class FlowsActivity : ComponentActivity() {
             checkInFixer = null
             val burst = HaaBurst.encode(burstId, fixer.keptReadings)
             state.status = "Next, a selfie"
-            launchFaceCapture(checkInToolId) { result -> submitCheckIn(state, burst, result) }
+            launchFaceCapture(checkInToolId, CheckInCapture.FACE_PURPOSE) { result -> submitCheckIn(state, burst, result) }
         }
     }
 
+    /**
+     * Advances with exactly `{burst, session_id}`. The server's result is in
+     * `check_in` at the top level of the response: shown when present
+     * (SDK-34: the server decides), and the run moves on from there.
+     */
     private fun submitCheckIn(state: CheckInScreenState, burst: JSONObject, result: UseSenseResult) {
         state.stage = CheckInScreenState.Stage.SUBMITTING
         state.status = "Sending your check-in"
         lifecycleScope.launch {
-            advance(CheckInCapture.encodeInputs(burst, result.sessionId, result.identityId))
-            if (checkInState !== state) return@launch
-            if (view?.pendingAction is PendingAction.CaptureCheckIn) {
-                state.stage = CheckInScreenState.Stage.INTRO
-                state.busy = false
-            } else {
+            val (next, body) = try {
+                withContext(Dispatchers.IO) { client.advanceWithBody(CheckInCapture.encodeInputs(burst, result.sessionId)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: FlowError) {
                 removeCheckInChrome()
+                reportError(e)
+                return@launch
+            } catch (e: Throwable) {
+                removeCheckInChrome()
+                reportError(FlowError(Code.UNKNOWN, e.message ?: "Unknown error"))
+                return@launch
             }
+            view = next
+            fieldErrors = emptyMap()
+            invalidInputMessage = null
+            val outcome = CheckInCapture.decodeAdvance(body)
+            if (checkInState !== state || outcome == null) {
+                if (checkInState === state) removeCheckInChrome()
+                render()
+                return@launch
+            }
+            state.resultText = CheckInCapture.resultText(outcome)
+            state.resultGood = CheckInCapture.isGood(outcome)
+            state.busy = false
+            state.stage = CheckInScreenState.Stage.RESULT
         }
     }
 
@@ -2084,7 +2117,7 @@ internal class FlowsActivity : ComponentActivity() {
         val key = FormSurface.key("door", view?.cursorStepId)
         if (doorState != null && doorKey == key) return
         removeDoorChrome()
-        val state = DoorScreenState()
+        val state = DoorScreenState(action.minPhotos, action.maxPhotos)
         doorState = state
         doorKey = key
         val actions = DoorScreenActions(
@@ -2167,7 +2200,7 @@ internal class FlowsActivity : ComponentActivity() {
     }
 
     private fun takeDoorPhoto(state: DoorScreenState, capture: androidx.camera.core.ImageCapture) {
-        if (state.shutterBusy || !DoorPhotoCapture.canTakeAnother(state.photos.size)) return
+        if (state.shutterBusy || !state.canTakeAnother()) return
         state.shutterBusy = true
         val file = runCatching { FrontagePhoto.newCaptureFile(this, "door") }.getOrNull()
         if (file == null) {
@@ -2190,7 +2223,7 @@ internal class FlowsActivity : ComponentActivity() {
                     state.photos.add(HeldPhoto(file, taken))
                     state.notice = null
                     startPhotoBurst(file)
-                    if (!DoorPhotoCapture.canTakeAnother(state.photos.size)) state.stage = DoorScreenState.Stage.REVIEW
+                    if (!state.canTakeAnother()) state.stage = DoorScreenState.Stage.REVIEW
                 }
 
                 override fun onError(exception: androidx.camera.core.ImageCaptureException) {
@@ -2228,7 +2261,10 @@ internal class FlowsActivity : ComponentActivity() {
      * A photo already stored is not sent again on a retry.
      */
     private fun sendDoorPhotos(state: DoorScreenState) {
-        if (!DoorPhotoCapture.canSubmit(state.photos.size)) return
+        if (!state.canSubmit()) {
+            if (state.photos.size < state.minPhotos) state.notice = "Take at least ${state.minPhotos} photos of the front."
+            return
+        }
         state.stage = DoorScreenState.Stage.SENDING
         state.notice = null
         val held = state.photos.toList()
