@@ -231,7 +231,7 @@ class HaaCaptureKindsTest {
     fun `the contract's worked example gives exactly its R, and D ends with hex SHA-256 of R (FS1)`() {
         val r = CheckInAttestation.readingsText(exampleBurst)
         assertEquals("6.601234,3.351511,12.5,2026-12-01T19:00:01.000Z,0\n-0.500000,3.350000,,2026-12-01T19:00:02.000Z,", r)
-        // Computed independently (Python hashlib) from the contract's R; the server's H is pinned alongside when published.
+        // The contract's worked example records these values (and they were computed independently here too).
         assertEquals("67637819fe0543c5b958f05221043072296de4d1d125ead0f7d68bd04cb2f3fa", CheckInAttestation.sha256Hex(r))
         assertEquals(
             "an_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|3f2b8c1e-9a4d-4e7b-8c2a-1d5e6f7a8b9c|ses_7Qx2Lm9Pz|67637819fe0543c5b958f05221043072296de4d1d125ead0f7d68bd04cb2f3fa",
