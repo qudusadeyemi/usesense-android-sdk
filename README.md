@@ -789,6 +789,58 @@ A location step can also offer an optional photo of the building, taken with the
 
 Only the runner Activity (`UseSenseFlows.run`) renders location steps. A `FlowsClient` you drive yourself does not announce `location_v1` and is never sent one.
 
+### Address steps (Human at Address)
+
+The runner renders three more Flow steps. Each is announced to the server only when it can work in your app, so an app that cannot gets the server's fallback (a plain form, or a screen asking to update the app) instead of a step it cannot show.
+
+| Step | Capability | Announced when | What the person does |
+| --- | --- | --- | --- |
+| Address | `address_capture_v1` | Always (typing an address needs no permission) | Types the address: country and kind of place when the step asks, the regions picked from lists, street, area, landmark and "How would someone find you?", opening hours for a shop, and "Are you there now?" (only when location steps are possible). Map search is not offered yet. |
+| Check-in | `check_in_v1` | Location permissions declared (see above) and a front camera | A location burst, then a selfie on the usual face screens, sent together. |
+| Door photos | `door_photo_v1` | Location permissions declared and a rear camera | One to three photos of the front of the place with the in-app camera (no gallery), each tied to a location reading taken at the shutter. |
+
+Each step starts with our own screen saying what is collected; the system prompt (location, camera) comes only after the person taps on, and a refusal never fails the step. Photos are scaled to 960 px, re-encoded (no EXIF) and deleted from the phone once sent. Nothing new is declared in the SDK manifest for these steps: the camera permission was already there, and location is yours to declare as above.
+
+### Address prompts and reminders
+
+After an address step a check can run for a few days (for example confirming where someone lives over three nights). The SDK can show its progress and remind the person, from `com.usesense.sdk.address.UseSenseAddress`:
+
+```kotlin
+// In the activity that receives your links (see the intent filter below):
+override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    if (UseSenseAddress.handle(this, intent)) { /* the progress screen is opening */ }
+}
+
+// Anywhere, e.g. a "Check progress" button:
+UseSenseAddress.open(activity)      // false when no check is running on this device
+UseSenseAddress.isActive(context)
+UseSenseAddress.clear(context)      // forget the token and reminders on this device
+```
+
+**Deep link.** The server's `address.capture_prompt_due` webhook carries a link `usesense-address://prompt?...` with a one-time code. If you relay those prompts (push, SMS, inbox), add the scheme to one of your own activities and pass the intent to `UseSenseAddress.handle`. The SDK does not register the scheme itself, so two apps with the SDK cannot both claim it.
+
+```xml
+<activity android:name=".MainActivity" android:exported="true">
+    <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data android:scheme="usesense-address" android:host="prompt" />
+    </intent-filter>
+</activity>
+```
+
+`handle` swaps the code for the check's token, which the SDK keeps encrypted with an Android Keystore key and sends only to the Sense API. Pass `apiBaseUrl` if your runs use a different API host.
+
+**Notifications.** The SDK can schedule reminders itself (for example the evening before the first night) and show results, with texts from the server. **The SDK does not declare `POST_NOTIFICATIONS`.** On Android 13 and later, declare it in your app if you use address steps:
+
+```xml
+<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+```
+
+Without it nothing is shown and nothing fails. With it, the progress screen offers "Turn on reminders" and explains why before the system prompt. Reminders use an inexact alarm (no exact-alarm permission), so one may arrive a few minutes late, and they are set again the next time the progress screen opens after a reboot. Tapping one opens the progress screen. No location is collected in the background.
+
 ## Server-Side Webhook Verification
 
 **This is the most important section for secure integration.**

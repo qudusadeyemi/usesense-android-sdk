@@ -15,13 +15,21 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   unaffected: no new permission, no capability announced, no location step
   sent. See README, Permissions.
 
+### Action required (only if you want address reminders on Android 13+)
+
+- **Declare `POST_NOTIFICATIONS` in your app** to let the SDK show address
+  reminders and results. The SDK does not declare it. Without it nothing is
+  shown and nothing fails. To open address prompts from links, add the
+  `usesense-address://prompt` intent filter to one of your activities and
+  call `UseSenseAddress.handle`. See README, Address prompts and reminders.
+
 ### Source-breaking
 
-- **`PendingAction` has a new subclass, `PendingAction.CaptureLocation`.** An
-  exhaustive `when` over `PendingAction` in your code no longer compiles. Add
-  one branch: `is PendingAction.CaptureLocation -> { /* not rendered here */ }`
-  or an `else ->` branch. Apps that only call `UseSenseFlows.run` are not
-  affected.
+- **`PendingAction` has new subclasses: `CaptureLocation`, `CaptureAddress`,
+  `CaptureCheckIn` and `CaptureDoor`.** An exhaustive `when` over
+  `PendingAction` in your code no longer compiles. Fix: add an `else ->`
+  branch (or one branch per new subclass). Apps that only call
+  `UseSenseFlows.run` are not affected.
 
 ### Added
 
@@ -53,6 +61,30 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   if the system recreates it anyway.
 - Public API: `PendingAction.CaptureLocation`, `LocationCaptureSpec` and
   `CaptureRung` (the decoded step). Nothing else is public.
+- **Address steps** (`address_capture_v1`, always announced by the runner):
+  typed address entry with region pickers read under the run, live hints
+  when what is typed looks wrong (never a block), shop opening hours, and
+  "Are you there now?", which hands over to the location step. Map search
+  is not offered yet; a step that offers only the map shows the retry
+  screen.
+- **Check-in steps** (`check_in_v1`, announced when location is declared and
+  there is a front camera): a location burst and a selfie on the existing
+  face screens, sent together.
+- **Door photo steps** (`door_photo_v1`, announced when location is declared
+  and there is a rear camera): one to three photos with the in-app camera,
+  each tied to a location reading, scaled to 960 px with no EXIF, deleted
+  from the phone once sent.
+- Each of these steps shows our own screen before any system prompt and
+  records the consent for its purpose.
+- **Address module** (`com.usesense.sdk.address.UseSenseAddress`): opens the
+  `usesense-address://prompt` link and swaps its one-time code for the
+  check's token (kept encrypted with an Android Keystore key), shows the
+  check's progress and "What's collected and how to stop", and schedules
+  local reminders. No background location. The SDK manifest adds two
+  activities/receivers that are not exported and no permission.
+- Public API: `PendingAction.CaptureAddress`, `CaptureCheckIn`,
+  `CaptureDoor`, `AddressCaptureConfig`, and `UseSenseAddress` (`handle`,
+  `open`, `isActive`, `clear`).
 
 ### Fixed
 
