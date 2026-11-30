@@ -26,6 +26,10 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowChoreographer
 import java.util.concurrent.CopyOnWriteArrayList
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
+import kotlin.reflect.full.callSuspend
+import kotlin.reflect.jvm.isAccessible
 
 /**
  * The address, check-in and door kinds in the real runner Activity, against
@@ -203,12 +207,32 @@ class FlowsActivityHaaTest {
         val activity = launch().get()
         waitFor("the form fallback") { requests.any { it.second.endsWith("/advance") } && activity.read<Any?>("formState") != null }
         val sent = JSONObject(requests.single { it.second.endsWith("/advance") }.third).getJSONObject("inputs")
-        assertEquals("form_fallback", sent.getString(AddressCapture.FORM_FALLBACK_KEY))
-        assertEquals(1, sent.length())
-        assertTrue("only addr_ keys", sent.keys().asSequence().all { it.startsWith("addr_") })
+        assertEquals("the contract's marker, exactly", """{"addr_entry_mode":"form_fallback"}""", sent.toString())
         assertNull(activity.address())
         assertEquals("no dead end, no retry screen", emptyList<String>(), recorder.events.toList())
         assertNull(activity.read<Any?>("pendingUnsupportedError"))
+    }
+
+    @Test
+    fun `the marker is sent again whenever the run shows the address step again, and an address answer to it shows retry`() {
+        val mapOnly = addressAction.replace(""""entry_modes":["map","typed"]""", """"entry_modes":["map"]""")
+        currentView = view("step_a", mapOnly)
+        // The server answers the marker with the address step itself: no loop, the retry screen.
+        onAdvance = { ok(view("step_a", mapOnly)) }
+        val activity = launch().get()
+        waitFor("the retry screen") { activity.read<Any?>("pendingUnsupportedError") != null }
+        assertEquals(1, requests.count { it.second.endsWith("/advance") })
+        // Retry re-reads the run, which shows the address step again: the marker goes again.
+        onAdvance = {
+            ok(view("step_a", """{"kind":"capture","capture":"form","toolId":"address_capture","fields":[
+                {"key":"addr_street","type":"text","label":"Street","required":false}]}"""))
+        }
+        val load = FlowsActivity::class.members.first { it.name == "load" }.apply { isAccessible = true }
+        activity.lifecycleScope.launch { load.callSuspend(activity) }
+        waitFor("a second marker") { requests.count { it.second.endsWith("/advance") } == 2 }
+        waitFor("the form") { activity.read<Any?>("formState") != null }
+        val second = JSONObject(requests.filter { it.second.endsWith("/advance") }[1].third).getJSONObject("inputs")
+        assertEquals("""{"addr_entry_mode":"form_fallback"}""", second.toString())
     }
 
     @Test

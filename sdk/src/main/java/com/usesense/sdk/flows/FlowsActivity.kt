@@ -2031,24 +2031,33 @@ internal class FlowsActivity : ComponentActivity() {
         addOverlay(v)
     }
 
-    /** The address step for which the server's form fallback was asked, so it is asked once. */
-    private var addressFormAskedFor: String? = null
+    /** True while the form-fallback marker is out: the answer to it must not be the address step again. */
+    private var addressFormAsking = false
 
     /**
-     * A map-only address step: this SDK draws no map, so it asks the server
-     * for the form fallback it gives clients without the address kind, and
-     * the person goes on through those form screens. Asked once per step: if
-     * the same step comes back, the retry screen is shown as before.
+     * A map-only address step: this SDK draws no map, so it advances the
+     * parked `address` capture with exactly `{"addr_entry_mode":
+     * "form_fallback"}` (contract, "The address step: asking for the form
+     * fallback") and the person goes on through the server's form screens.
+     * Each time the run is read and shows the address step again (before
+     * the first form screen was submitted) the marker is sent again. Only
+     * if the server answers the marker itself with the address step is the
+     * retry screen shown, so the two can never loop.
      */
     private fun askForAddressForm() {
         removeAddressChrome()
-        val key = FormSurface.key("address_form", view?.cursorStepId)
-        if (addressFormAskedFor == key) {
+        if (addressFormAsking) {
             showUnsupportedStep(PendingAction.Unsupported("capture:address", "This step offers map search only, and the server sent no form instead"))
             return
         }
-        addressFormAskedFor = key
-        lifecycleScope.launch { advance(AddressCapture.formFallbackInputs()) }
+        addressFormAsking = true
+        lifecycleScope.launch {
+            try {
+                advance(AddressCapture.formFallbackInputs())
+            } finally {
+                addressFormAsking = false
+            }
+        }
     }
 
     private fun installCheckInSurface(action: PendingAction.CaptureCheckIn) {
