@@ -680,6 +680,28 @@ class ObservationRuntimeTest {
     }
 
     @Test
+    fun `a 413 unbatch keeps each burst's queue id, order and created time`() {
+        val q = ObservationQueue.shared(app)
+        val t0 = now
+        fun burst(i: Int) = JSONObject().put("burst_id", "b$i").put("trigger", "periodic")
+            .put("readings", org.json.JSONArray().put(JSONObject().put("captured_at", com.usesense.sdk.flows.HaaBurst.isoTime(t0)).put("accuracy_m", JSONObject.NULL).put("mock", true)))
+        fun ids(b: ObservationQueue.Batch): List<String> = JSONObject(String(b.body)).getJSONArray("bursts").let { a -> (0 until a.length()).map { a.getJSONObject(it).getString("burst_id") } }
+        val build: (String, Long, org.json.JSONArray, Int, Long?) -> JSONObject = { _, _, arr, _, _ -> JSONObject().put("bursts", arr) }
+        (1..3).forEach { q.addBurst(W, burst(it), t0 + it * 1_000L) }
+        val sent = q.makeBatch(W, UploadLimits(maxReadings = 3), t0 + 4_000L, build)!!
+        assertEquals(listOf("b1", "b2", "b3"), ids(sent))
+        q.addBurst(W, burst(4), t0 + 5_000L)
+        q.unbatch(sent, t0 + 6_000L)
+        val again = q.makeBatch(W, UploadLimits(maxReadings = 3), t0 + 7_000L, build)!!
+        assertEquals("the returned bursts go first, in their order", listOf("b1", "b2", "b3"), ids(again))
+        q.unbatch(again, t0 + 8_000L)
+        // Ages count from when each burst was queued, not from the unbatch: b1 (t0 + 1 s) passes 7 days first.
+        q.enforceCaps(t0 + ObservationQueue.MAX_AGE_MS + 1_500L)
+        assertEquals(1, q.dropped(W).first)
+        assertEquals(3, q.depth(W))
+    }
+
+    @Test
     fun `409 idempotency_conflict resends the bursts under a fresh batch id`() = runBlocking {
         queuedAndUpload(MockResponse().setResponseCode(409).setBody("""{"error":"x","code":"idempotency_conflict"}"""))
         assertNull(ObservationQueue.shared(app).pendingBatch(W))

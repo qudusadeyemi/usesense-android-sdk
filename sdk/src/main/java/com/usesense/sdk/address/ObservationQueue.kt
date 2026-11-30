@@ -28,22 +28,30 @@ internal class ObservationQueue(
 ) {
     private val helper = Helper(context.applicationContext, name)
 
-    private class Helper(context: Context, name: String) : SQLiteOpenHelper(context, name, null, 1) {
+    private class Helper(context: Context, name: String) : SQLiteOpenHelper(context, name, null, 2) {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL("CREATE TABLE bursts (id INTEGER PRIMARY KEY AUTOINCREMENT, window_id TEXT NOT NULL, created_ms INTEGER NOT NULL, readings INTEGER NOT NULL, body BLOB NOT NULL)")
             db.execSQL("CREATE INDEX bursts_window ON bursts(window_id, id)")
             db.execSQL(
                 "CREATE TABLE batches (batch_id TEXT PRIMARY KEY, window_id TEXT NOT NULL, seq INTEGER NOT NULL, created_ms INTEGER NOT NULL, " +
-                    "readings INTEGER NOT NULL, bursts INTEGER NOT NULL, body BLOB NOT NULL)",
+                    "readings INTEGER NOT NULL, bursts INTEGER NOT NULL, body BLOB NOT NULL, burst_rows TEXT)",
             )
             db.execSQL("CREATE TABLE windows (window_id TEXT PRIMARY KEY, next_seq INTEGER NOT NULL DEFAULT 1, dropped INTEGER NOT NULL DEFAULT 0, dropped_since_ms INTEGER)")
         }
 
-        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            // 2: each batch remembers its bursts' queue ids and created times (not personal), for a 413.
+            if (oldVersion < 2) db.execSQL("ALTER TABLE batches ADD COLUMN burst_rows TEXT")
+        }
     }
 
-    /** A batch ready to send: its id, seq and the uncompressed body bytes exactly as sent. */
-    class Batch(val batchId: String, val windowId: String, val seq: Long, val readings: Int, val bursts: Int, val body: ByteArray) {
+    /**
+     * A batch ready to send: its id, seq and the uncompressed body bytes
+     * exactly as sent. [rows] holds each burst's queue id and created time,
+     * in order, so a 413 puts them back where they were (null for a batch
+     * made before they were kept).
+     */
+    class Batch(val batchId: String, val windowId: String, val seq: Long, val readings: Int, val bursts: Int, val body: ByteArray, val rows: List<Pair<Long, Long>>? = null) {
         fun gzip(): ByteArray = ObservationQueue.gzip(body)
     }
 
@@ -164,7 +172,7 @@ internal class ObservationQueue(
     /** The oldest batch not yet acknowledged, to send again with the same id and bytes. Null when there is none or it cannot be opened. */
     fun pendingBatch(windowId: String): Batch? = synchronized(lock) {
         val db = helper.writableDatabase
-        db.rawQuery("SELECT batch_id, seq, readings, bursts, body FROM batches WHERE window_id = ? ORDER BY seq ASC LIMIT 1", arrayOf(windowId)).use { c ->
+        db.rawQuery("SELECT batch_id, seq, readings, bursts, body, burst_rows FROM batches WHERE window_id = ? ORDER BY seq ASC LIMIT 1", arrayOf(windowId)).use { c ->
             if (!c.moveToFirst()) return@synchronized null
             val id = c.getString(0)
             val body = runCatching { box.open(c.getBlob(4)) }.getOrNull()
@@ -174,7 +182,7 @@ internal class ObservationQueue(
                 db.delete("batches", "batch_id = ?", arrayOf(id))
                 return@synchronized null
             }
-            Batch(id, windowId, c.getLong(1), c.getInt(2), c.getInt(3), body)
+            Batch(id, windowId, c.getLong(1), c.getInt(2), c.getInt(3), body, if (c.isNull(5)) null else decodeRows(c.getString(5)))
         }
     }
 
@@ -200,8 +208,9 @@ internal class ObservationQueue(
         val db = helper.writableDatabase
         ensureWindow(db, windowId)
         val rows = ArrayList<Triple<Long, Int, JSONObject>>()
+        val created = HashMap<Long, Long>()
         var readings = 0
-        db.rawQuery("SELECT id, readings, body FROM bursts WHERE window_id = ? ORDER BY id ASC", arrayOf(windowId)).use { c ->
+        db.rawQuery("SELECT id, readings, body, created_ms FROM bursts WHERE window_id = ? ORDER BY id ASC", arrayOf(windowId)).use { c ->
             while (c.moveToNext()) {
                 val n = c.getInt(1)
                 if (rows.isNotEmpty() && readings + n > limits.maxReadings) break
@@ -212,6 +221,7 @@ internal class ObservationQueue(
                     continue
                 }
                 rows += Triple(c.getLong(0), n, json)
+                created[c.getLong(0)] = c.getLong(3)
                 readings += n
             }
         }
@@ -241,13 +251,14 @@ internal class ObservationQueue(
                 put("readings", used.sumOf { it.second })
                 put("bursts", used.size)
                 put("body", sealed)
+                put("burst_rows", encodeRows(used.map { it.first to (created[it.first] ?: nowMs) }))
             })
             db.execSQL("UPDATE windows SET next_seq = ?, dropped = 0, dropped_since_ms = NULL WHERE window_id = ?", arrayOf<Any>(seq + 1, windowId))
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
-        Batch(batchId, windowId, seq, used.sumOf { it.second }, used.size, body)
+        Batch(batchId, windowId, seq, used.sumOf { it.second }, used.size, body, used.map { it.first to (created[it.first] ?: nowMs) })
     }
 
     /** The server acknowledged [batchId]: it goes. */
@@ -268,9 +279,11 @@ internal class ObservationQueue(
     }
 
     /**
-     * 413 `payload_too_large`: the batch goes and its bursts return to the
-     * queue, to be sent again in smaller batches with new ids. The drops it
-     * carried are counted again.
+     * 413 `payload_too_large` (and 409 `idempotency_conflict`): the batch
+     * goes and its bursts return to the queue, to be sent again in smaller
+     * batches with new ids. Each burst goes back under its own queue id and
+     * created time, so it keeps its place ahead of newer bursts and its age
+     * for the 7-day cap. The drops it carried are counted again.
      */
     fun unbatch(batch: Batch, nowMs: Long) = synchronized(lock) {
         val db = helper.writableDatabase
@@ -279,6 +292,7 @@ internal class ObservationQueue(
         val carried = body?.optJSONObject("dropped")?.optInt("readings", 0) ?: 0
         if (carried > 0) addDropped(db, batch.windowId, carried, nowMs)
         val bursts = body?.optJSONArray("bursts") ?: return@synchronized
+        val rows = batch.rows?.takeIf { it.size == bursts.length() }
         for (i in 0 until bursts.length()) {
             val b = bursts.optJSONObject(i) ?: continue
             val sealed = runCatching { box.seal(b.toString().toByteArray(Charsets.UTF_8)) }.getOrNull()
@@ -286,14 +300,26 @@ internal class ObservationQueue(
                 addDropped(db, batch.windowId, BurstAssembler.readingCount(b), nowMs)
                 continue
             }
-            db.insert("bursts", null, ContentValues().apply {
+            val row = rows?.get(i)
+            val values = ContentValues().apply {
                 put("window_id", batch.windowId)
-                put("created_ms", nowMs)
+                put("created_ms", row?.second ?: nowMs)
                 put("readings", BurstAssembler.readingCount(b))
                 put("body", sealed)
-            })
+            }
+            // Its old id, free since the batch took it; a new one only if that is somehow taken.
+            val placed = row != null && db.insertWithOnConflict("bursts", null, ContentValues(values).apply { put("id", row.first) }, SQLiteDatabase.CONFLICT_IGNORE) != -1L
+            if (!placed) db.insert("bursts", null, values)
         }
     }
+
+    private fun encodeRows(rows: List<Pair<Long, Long>>): String =
+        JSONArray().apply { rows.forEach { (id, at) -> put(JSONArray().put(id).put(at)) } }.toString()
+
+    private fun decodeRows(raw: String): List<Pair<Long, Long>>? = runCatching {
+        val a = JSONArray(raw)
+        (0 until a.length()).map { a.getJSONArray(it).let { r -> r.getLong(0) to r.getLong(1) } }
+    }.getOrNull()
 
     /** 410 `window_ended`: everything queued for the window goes (section 4). */
     fun deleteWindow(windowId: String) = synchronized(lock) {
