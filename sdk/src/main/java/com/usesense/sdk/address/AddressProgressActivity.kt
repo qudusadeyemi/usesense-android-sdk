@@ -201,7 +201,7 @@ internal class AddressProgressActivity : ComponentActivity() {
         // Our screen came first (PR-3): the grant is recorded, best effort, before any prompt.
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching {
-                AddressClient(token.apiBaseUrl).consent(token, "address.check_in", "granted", CHECK_IN_COPY_VERSION, Locale.getDefault().toLanguageTag())
+                AddressClient(token.apiBaseUrl).consent(token, "address.check_in", "granted", CHECK_IN_COPY_VERSION, Locale.getDefault().toLanguageTag(), CHECK_IN_SCREEN)
             }
         }
         val missing = com.usesense.sdk.flows.LocationFixer.requestable(this).filter {
@@ -307,7 +307,7 @@ internal class AddressProgressActivity : ComponentActivity() {
         state.busy = true
         lifecycleScope.launch {
             val ok = withContext(Dispatchers.IO) {
-                runCatching { AddressClient(token.apiBaseUrl).withdraw(token, purpose, COPY_VERSION, Locale.getDefault().toLanguageTag()) }.isSuccess
+                runCatching { AddressClient(token.apiBaseUrl).withdraw(token, purpose, COPY_VERSION, Locale.getDefault().toLanguageTag(), COLLECTED_SCREEN) }.isSuccess
             }
             state.busy = false
             if (ok) {
@@ -489,6 +489,10 @@ internal class AddressProgressActivity : ComponentActivity() {
         const val EXTRA_API = "usesense.address.api"
         const val COPY_VERSION = "address_progress.v1"
         const val CHECK_IN_COPY_VERSION = "address_progress.check_in.v1"
+
+        /** The screens a consent out of a run is given or withdrawn on (`screen_id`). */
+        const val CHECK_IN_SCREEN = "address_progress.check_in"
+        const val COLLECTED_SCREEN = "address_progress.collected"
 
         /** PR-4: the purposes a window collects under, with what stopping does (20.1). */
         val COLLECTED: List<Pair<String, Pair<String, String>>> = listOf(

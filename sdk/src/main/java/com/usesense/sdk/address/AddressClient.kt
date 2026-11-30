@@ -89,16 +89,23 @@ internal class AddressClient(
     }
 
     /** A withdrawal from "What's collected and how to stop" (PR-4, 16.3). */
-    fun withdraw(token: AddressToken, purpose: String, textVersion: String, locale: String) =
-        consent(token, purpose, "withdrawn", textVersion, locale)
+    fun withdraw(token: AddressToken, purpose: String, textVersion: String, locale: String, screenId: String) =
+        consent(token, purpose, "withdrawn", textVersion, locale, screenId)
 
     /**
      * A consent out of a run: `POST /v1/address/windows/:id/consents` with
-     * the observation token, answered 204.
+     * the observation token, answered 204. The body is the in-run one:
+     * `{purpose, action, text_version, locale, screen_id}` (the server needs
+     * the screen for a grant, PR-3).
      */
-    fun consent(token: AddressToken, purpose: String, action: String, textVersion: String, locale: String) {
+    fun consent(token: AddressToken, purpose: String, action: String, textVersion: String, locale: String, screenId: String) {
         val window = token.windowId ?: return
-        val body = JSONObject().put("purpose", purpose).put("action", action).put("text_version", textVersion).put("locale", locale)
+        val body = JSONObject()
+            .put("purpose", purpose)
+            .put("action", action)
+            .put("text_version", textVersion)
+            .put("locale", locale)
+            .put("screen_id", screenId)
         send(builder("/v1/address/windows/${enc(window)}/consents", token.token).post(body.toString().toRequestBody(json)).build())
     }
 

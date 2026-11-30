@@ -137,8 +137,10 @@ class AddressProgressActivityTest {
         assertEquals("/v1/address/windows/win_1/consents", w.path)
         assertEquals("Bearer obs_tok", w.getHeader("Authorization"))
         val body = JSONObject(w.body.readUtf8())
+        assertEquals(setOf("purpose", "action", "text_version", "locale", "screen_id"), body.keys().asSequence().toSet())
         assertEquals("address.physical_activity", body.getString("purpose"))
         assertEquals("withdrawn", body.getString("action"))
+        assertEquals(AddressProgressActivity.COLLECTED_SCREEN, body.getString("screen_id"))
     }
 
     private fun hold(token: AddressToken) = AddressStore(app).saveToken(token)
@@ -184,8 +186,10 @@ class AddressProgressActivityTest {
         assertEquals("/v1/address/windows/win_1/consents", consent.path)
         assertEquals("Bearer obs_tok", consent.getHeader("Authorization"))
         val c = JSONObject(consent.body.readUtf8())
+        assertEquals(setOf("purpose", "action", "text_version", "locale", "screen_id"), c.keys().asSequence().toSet())
         assertEquals("address.check_in", c.getString("purpose"))
         assertEquals("granted", c.getString("action"))
+        assertEquals(AddressProgressActivity.CHECK_IN_SCREEN, c.getString("screen_id"))
         val init = requests.single { it.path!!.endsWith("/check-ins/init-session") }
         assertEquals("/v1/address/windows/win_1/check-ins/init-session", init.path)
         assertEquals("Bearer obs_tok", init.getHeader("Authorization"))

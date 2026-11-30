@@ -203,11 +203,16 @@ class AddressModuleTest {
             assertEquals("""{"burst":{"burst_id":"b_1","readings":[]},"session_id":"ses_1"}""", sub.body.readUtf8())
             assertEquals("counted", com.usesense.sdk.flows.CheckInCapture.decodeResult(answer)!!.result)
 
-            client.consent(token, "address.check_in", "granted", "v1", "en")
+            client.consent(token, "address.check_in", "granted", "v1", "en-NG", "address_progress.check_in")
             val c = server.takeRequest()
+            assertEquals("POST", c.method)
             assertEquals("/v1/address/windows/win_1/consents", c.path)
             assertEquals("Bearer obs_1", c.getHeader("Authorization"))
-            assertEquals("granted", JSONObject(c.body.readUtf8()).getString("action"))
+            assertEquals(
+                "the in-run consent body, screen_id included (PR-3)",
+                """{"purpose":"address.check_in","action":"granted","text_version":"v1","locale":"en-NG","screen_id":"address_progress.check_in"}""",
+                c.body.readUtf8(),
+            )
         } finally {
             server.shutdown()
         }
