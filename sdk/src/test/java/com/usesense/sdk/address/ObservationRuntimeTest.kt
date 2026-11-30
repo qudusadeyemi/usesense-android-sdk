@@ -680,6 +680,25 @@ class ObservationRuntimeTest {
     }
 
     @Test
+    fun `an upload leaves out readings from long before collect_from and counts them in dropped`() = runBlocking {
+        AddressObservation.begin(app, window(), setupTest = false)
+        val from = ObservationStore(app).window(W)!!.collectFromMs
+        fun r(at: Long) = JSONObject().put("lat", 6.6).put("lng", 3.3).put("accuracy_m", 5.0).put("captured_at", com.usesense.sdk.flows.HaaBurst.isoTime(at)).put("mock", false)
+        val early = JSONObject().put("burst_id", "b-early").put("trigger", "periodic").put("readings", org.json.JSONArray().put(r(from - 20 * 60_000L)))
+        val mixed = JSONObject().put("burst_id", "b-mixed").put("trigger", "periodic").put("readings", org.json.JSONArray().put(r(from - 30 * 60_000L)).put(r(now - 1_000L)))
+        ObservationQueue.shared(app).addBurst(W, early, now - 2_000L)
+        ObservationQueue.shared(app).addBurst(W, mixed, now - 1_000L)
+        server.enqueue(envelope())
+        AddressObservation.upload(app, W)
+        val b = body(server.takeRequest())
+        val bursts = b.getJSONArray("bursts")
+        assertEquals("the burst with nothing left is not sent", 1, bursts.length())
+        assertEquals("b-mixed", bursts.getJSONObject(0).getString("burst_id"))
+        assertEquals(1, bursts.getJSONObject(0).getJSONArray("readings").length())
+        assertEquals(2, b.getJSONObject("dropped").getInt("readings"))
+    }
+
+    @Test
     fun `a 413 unbatch keeps each burst's queue id, order and created time`() {
         val q = ObservationQueue.shared(app)
         val t0 = now
@@ -688,11 +707,11 @@ class ObservationRuntimeTest {
         fun ids(b: ObservationQueue.Batch): List<String> = JSONObject(String(b.body)).getJSONArray("bursts").let { a -> (0 until a.length()).map { a.getJSONObject(it).getString("burst_id") } }
         val build: (String, Long, org.json.JSONArray, Int, Long?) -> JSONObject = { _, _, arr, _, _ -> JSONObject().put("bursts", arr) }
         (1..3).forEach { q.addBurst(W, burst(it), t0 + it * 1_000L) }
-        val sent = q.makeBatch(W, UploadLimits(maxReadings = 3), t0 + 4_000L, build)!!
+        val sent = q.makeBatch(W, UploadLimits(maxReadings = 3), t0 + 4_000L, build = build)!!
         assertEquals(listOf("b1", "b2", "b3"), ids(sent))
         q.addBurst(W, burst(4), t0 + 5_000L)
         q.unbatch(sent, t0 + 6_000L)
-        val again = q.makeBatch(W, UploadLimits(maxReadings = 3), t0 + 7_000L, build)!!
+        val again = q.makeBatch(W, UploadLimits(maxReadings = 3), t0 + 7_000L, build = build)!!
         assertEquals("the returned bursts go first, in their order", listOf("b1", "b2", "b3"), ids(again))
         q.unbatch(again, t0 + 8_000L)
         // Ages count from when each burst was queued, not from the unbatch: b1 (t0 + 1 s) passes 7 days first.

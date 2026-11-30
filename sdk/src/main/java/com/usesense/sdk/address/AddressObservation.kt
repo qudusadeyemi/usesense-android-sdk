@@ -508,7 +508,8 @@ internal object AddressObservation {
         }
         val q = queue(context)
         val limits = w.upload.copy(maxReadings = (w.upload.maxReadings shr obs.int("shrink", windowId)).coerceAtLeast(5))
-        val batch = q.pendingBatch(windowId) ?: q.makeBatch(windowId, limits, now) { batchId, seq, bursts, dropped, since ->
+        // Contract change (b): readings the server would drop on receipt are left out here and counted in `dropped`.
+        val batch = q.pendingBatch(windowId) ?: q.makeBatch(windowId, limits, now, { b -> BurstAssembler.forServer(b, now, w.collectFromMs) }) { batchId, seq, bursts, dropped, since ->
             batchBody(context, batchId, windowId, seq, w.pepperVersion, bursts, dropped, since)
         } ?: return
         // A signing cancelled with the upload stops here: the batch waits, unposted, for the next upload.

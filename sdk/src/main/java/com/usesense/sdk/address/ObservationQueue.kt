@@ -203,6 +203,11 @@ internal class ObservationQueue(
         windowId: String,
         limits: UploadLimits,
         nowMs: Long,
+        /**
+         * Each burst as it may be sent, and how many of its readings were
+         * left out (counted in `dropped`); a null burst is dropped whole.
+         */
+        prune: (JSONObject) -> Pair<JSONObject?, Int> = { it to 0 },
         build: (batchId: String, seq: Long, bursts: JSONArray, dropped: Int, droppedSinceMs: Long?) -> JSONObject,
     ): Batch? = synchronized(lock) {
         val db = helper.writableDatabase
@@ -212,14 +217,21 @@ internal class ObservationQueue(
         var readings = 0
         db.rawQuery("SELECT id, readings, body, created_ms FROM bursts WHERE window_id = ? ORDER BY id ASC", arrayOf(windowId)).use { c ->
             while (c.moveToNext()) {
-                val n = c.getInt(1)
-                if (rows.isNotEmpty() && readings + n > limits.maxReadings) break
-                val json = runCatching { JSONObject(String(box.open(c.getBlob(2)), Charsets.UTF_8)) }.getOrNull()
-                if (json == null) {
-                    addDropped(db, windowId, n, nowMs)
+                val stored = c.getInt(1)
+                if (rows.isNotEmpty() && readings + stored > limits.maxReadings) break
+                val opened = runCatching { JSONObject(String(box.open(c.getBlob(2)), Charsets.UTF_8)) }.getOrNull()
+                if (opened == null) {
+                    addDropped(db, windowId, stored, nowMs)
                     db.delete("bursts", "id = ?", arrayOf(c.getLong(0).toString()))
                     continue
                 }
+                val (json, left) = runCatching { prune(opened) }.getOrDefault(opened to 0)
+                if (left > 0) addDropped(db, windowId, left, nowMs)
+                if (json == null) {
+                    db.delete("bursts", "id = ?", arrayOf(c.getLong(0).toString()))
+                    continue
+                }
+                val n = BurstAssembler.readingCount(json)
                 rows += Triple(c.getLong(0), n, json)
                 created[c.getLong(0)] = c.getLong(3)
                 readings += n

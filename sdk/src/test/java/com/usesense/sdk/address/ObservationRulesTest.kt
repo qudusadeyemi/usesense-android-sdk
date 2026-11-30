@@ -131,6 +131,26 @@ class ObservationRulesTest {
         assertTrue("no timestamp, or no clock: none kept", BurstAssembler.freshWifi(aps, 0L, 60).isEmpty())
     }
 
+    @Test
+    fun `readings the server would drop are not sent - over 5 min after receipt, over 15 min before collect_from (contract change b)`() {
+        val now = 1_800_000_000_000L
+        val from = now - 3_600_000L
+        fun r(at: Long) = JSONObject().put("captured_at", com.usesense.sdk.flows.HaaBurst.isoTime(at)).put("accuracy_m", JSONObject.NULL).put("mock", true)
+        fun burst(trigger: String, vararg at: Long) = JSONObject().put("burst_id", "b").put("trigger", trigger).put("readings", org.json.JSONArray().apply { at.forEach { put(r(it)) } })
+        val edge = burst("periodic", now + 300_000L, now + 300_001L, from - 900_000L, from - 900_001L, now)
+        val (kept, removed) = BurstAssembler.forServer(edge, now, from)
+        assertEquals("exactly 5 min after and 15 min before are kept", 2, removed)
+        assertEquals(3, kept!!.getJSONArray("readings").length())
+        val (gone, n) = BurstAssembler.forServer(burst("periodic", from - 3_600_000L), now, from)
+        assertNull("nothing left to send", gone)
+        assertEquals(1, n)
+        val withRadio = burst("periodic", from - 3_600_000L).put("cell", org.json.JSONArray().put(JSONObject().put("h", "x")))
+        assertEquals("radio still goes", 0, BurstAssembler.forServer(withRadio, now, from).first!!.getJSONArray("readings").length())
+        assertNotNull("a setup_test burst still goes, to start the window (RE-32)", BurstAssembler.forServer(burst("setup_test", from - 3_600_000L), now, from).first)
+        val untouched = burst("periodic", now - 1_000L)
+        assertTrue(BurstAssembler.forServer(untouched, now, from).first === untouched)
+    }
+
     // ── Gates (SDK-19) ───────────────────────────────────────────────────────
 
     private val lagos: ZoneId = ZoneId.of("Africa/Lagos")

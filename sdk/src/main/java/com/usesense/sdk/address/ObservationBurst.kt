@@ -244,6 +244,40 @@ internal object BurstAssembler {
         return o
     }
 
+    /** The server drops readings captured more than this after it receives them (contract change b). */
+    const val SERVER_MAX_AHEAD_MS = 5 * 60_000L
+
+    /** ... or more than this before the window's `collect_from`. */
+    const val SERVER_MAX_BEFORE_COLLECT_MS = 15 * 60_000L
+
+    /**
+     * Contract change (b): the readings of [burst] the server would drop are
+     * not sent. A reading captured more than 5 minutes after [nowMs] (the
+     * upload, standing for the server's receipt) or more than 15 minutes
+     * before [collectFromMs] goes; the count of those is returned, for
+     * `dropped`. The burst itself goes when nothing is left to send (no
+     * reading, radio, activity, pressure or visit), except a `setup_test`
+     * burst, which the server needs to start the window (RE-32). The same
+     * object comes back when nothing was removed.
+     */
+    fun forServer(burst: JSONObject, nowMs: Long, collectFromMs: Long): Pair<JSONObject?, Int> {
+        val readings = burst.optJSONArray("readings") ?: return burst to 0
+        val kept = JSONArray()
+        var removed = 0
+        for (i in 0 until readings.length()) {
+            val r = readings.opt(i)
+            val at = (r as? JSONObject)?.optString("captured_at", "")?.let(::parseIso)
+            val late = at != null && at > nowMs + SERVER_MAX_AHEAD_MS
+            val early = at != null && collectFromMs > 0L && at < collectFromMs - SERVER_MAX_BEFORE_COLLECT_MS
+            if (late || early) removed++ else kept.put(r)
+        }
+        if (removed == 0) return burst to 0
+        val out = JSONObject(burst.toString()).put("readings", kept)
+        val extra = listOf("activity", "pressure_hpa", "wifi", "cell", "visit").any { out.has(it) }
+        if (kept.length() == 0 && !extra && out.optString("trigger") != "setup_test") return null to removed
+        return out to removed
+    }
+
     /** How many readings a burst carries (the queue counts them, SDK-27). */
     fun readingCount(burst: JSONObject): Int = burst.optJSONArray("readings")?.length() ?: 0
 }
