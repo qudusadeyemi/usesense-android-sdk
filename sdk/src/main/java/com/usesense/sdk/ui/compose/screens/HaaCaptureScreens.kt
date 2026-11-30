@@ -179,11 +179,10 @@ internal fun DoorPhotoScreen(state: DoorScreenState, actions: DoorScreenActions)
         ) {
             when (state.stage) {
                 DoorScreenState.Stage.INTRO -> {
-                    HaaBody("Take one to three photos of the front of the place from outside: the door, the gate or the shop front, and any sign or number.")
-                    Spacer(Modifier.height(10.dp))
-                    HaaBody("Only the camera in this app is used, and we check your location as each photo is taken. Faces and number plates are blurred before the photos are kept.")
-                    Spacer(Modifier.height(10.dp))
-                    HaaBody("Next, your phone may ask to use the camera and your location.")
+                    DoorPhotoCapture.INTRO_TEXT.forEachIndexed { i, line ->
+                        if (i > 0) Spacer(Modifier.height(10.dp))
+                        HaaBody(line)
+                    }
                 }
                 DoorScreenState.Stage.REVIEW, DoorScreenState.Stage.SENDING -> {
                     Row {

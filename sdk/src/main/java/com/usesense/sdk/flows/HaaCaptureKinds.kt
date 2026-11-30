@@ -233,7 +233,19 @@ internal object DoorPhotoCapture {
 
     const val CONSENT_PURPOSE = "address.door_capture"
     const val CONSENT_SCREEN = "door_capture.intro"
-    const val COPY_VERSION = "door_capture.v1"
+    /** v2: no claim that photos are blurred (no blur service exists, R13). */
+    const val COPY_VERSION = "door_capture.v2"
+
+    /**
+     * The words on our door screen before any system prompt (PR-3), the copy
+     * [COPY_VERSION] names. No line may say the photos are blurred or
+     * otherwise altered until a blur service exists (contract, R13).
+     */
+    val INTRO_TEXT: List<String> = listOf(
+        "Take one to three photos of the front of the place from outside: the door, the gate or the shop front, and any sign or number.",
+        "Only the camera in this app is used, and we check your location as each photo is taken. The photos are kept as they are taken, so avoid people and number plates where you can.",
+        "Next, your phone may ask to use the camera and your location.",
+    )
 
     const val MIN_PHOTOS = 1
     const val MAX_PHOTOS = 3

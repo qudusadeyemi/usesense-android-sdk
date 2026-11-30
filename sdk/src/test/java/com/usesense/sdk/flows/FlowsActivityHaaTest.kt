@@ -269,6 +269,24 @@ class FlowsActivityHaaTest {
         assertEquals("address.door_capture", JSONObject(requests.single { it.second.endsWith("/address/consents") }.third).getString("purpose"))
     }
 
+    @Test
+    fun `the door screen makes no blurring claim, and its consent names the copy without one (A14, R13)`() {
+        currentView = view("step_d", doorAction)
+        val activity = launch().get()
+        waitFor("the door surface") { activity.read<Any?>("doorState") != null }
+        waitFor("the door copy on screen") {
+            com.usesense.sdk.testing.ComposeSemantics.texts(activity.window.decorView).any { it.startsWith("Take one to three photos") }
+        }
+        val shown = com.usesense.sdk.testing.ComposeSemantics.texts(activity.window.decorView)
+        assertTrue(shown.toString(), shown.none { it.contains("blur", ignoreCase = true) })
+        assertTrue(DoorPhotoCapture.INTRO_TEXT.none { it.contains("blur", ignoreCase = true) })
+
+        FlowsActivity::class.java.getDeclaredMethod("startDoor").apply { isAccessible = true }.invoke(activity)
+        waitFor("the consent") { requests.any { it.second.endsWith("/address/consents") } }
+        val consent = JSONObject(requests.single { it.second.endsWith("/address/consents") }.third)
+        assertEquals("door_capture.v2", consent.getString("text_version"))
+    }
+
     // ── Door photos: stored as frontage documents, then one advance ─────────
 
     private val doorAction = """{"kind":"capture","capture":"door","toolId":"residency_digital"}"""
