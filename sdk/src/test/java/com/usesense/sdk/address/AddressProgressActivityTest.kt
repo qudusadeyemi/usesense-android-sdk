@@ -57,6 +57,7 @@ class AddressProgressActivityTest {
     @Before
     fun setUp() {
         com.usesense.sdk.ui.CaptureLaunches.clearForTest()
+        UseSenseAddress.configure("acmebank")
         ShadowChoreographer.setPaused(true)
         ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16))
         app.getSharedPreferences(AddressStore.PREFS, Context.MODE_PRIVATE).edit().clear().commit()
@@ -88,6 +89,7 @@ class AddressProgressActivityTest {
 
     @After
     fun tearDown() {
+        UseSenseAddress.resetForTest()
         AddressStore.boxOverride = null
         AddressStore(app).clearAll()
         server.shutdown()
@@ -114,12 +116,13 @@ class AddressProgressActivityTest {
 
     @Test
     fun `a link's code is swapped for the token, which is kept sealed and used for progress`() {
-        val a = launch("usesense-address://prompt?n=n1&w=win_1&code=abcDEF123456")
+        val a = launch("acmebank://prompt?n=n1&w=win_1&code=abcDEF123456")
         waitFor("progress") { a.state().progress != null }
 
         assertEquals("/v1/address/tokens/exchange", requests[0].path)
         val ex = JSONObject(requests[0].body.readUtf8())
-        assertEquals(setOf("code", "binding"), ex.keys().asSequence().toSet())
+        assertEquals(setOf("code", "binding", "scheme"), ex.keys().asSequence().toSet())
+        assertEquals("the scheme the link arrived on (D2)", "acmebank", ex.getString("scheme"))
         assertEquals(AddressStore(app).bindingId(), ex.getString("binding"))
         val pr = requests.first { it.path!!.endsWith("/progress") }
         assertEquals("/v1/address/windows/win_1/progress", pr.path)
@@ -132,7 +135,7 @@ class AddressProgressActivityTest {
     @Test
     fun `a used or lapsed code says so and offers no retry`() {
         exchange = MockResponse().setResponseCode(410).setBody("""{"error":"gone","code":"code_invalid"}""")
-        val a = launch("usesense-address://prompt?n=n1&code=abcDEF123456")
+        val a = launch("acmebank://prompt?n=n1&code=abcDEF123456")
         waitFor("the error") { a.state().error != null }
         assertTrue(a.state().error!!.contains("expired or has already been used"))
         assertEquals(false, a.state().canRetry)
@@ -140,8 +143,25 @@ class AddressProgressActivityTest {
     }
 
     @Test
+    fun `a code issued under another scheme says the link is for another app, offers no retry and keeps nothing (D2)`() {
+        exchange = MockResponse().setResponseCode(403).setBody("""{"error":"The link was issued for another app","code":"scheme_mismatch"}""")
+        val a = launch("acmebank://prompt?n=n1&w=win_1&code=abcDEF123456")
+        waitFor("the error") { a.state().error != null }
+        assertEquals("This link is not for this app. Open it from the app that sent it.", a.state().error)
+        assertEquals(false, a.state().canRetry)
+        assertNull(AddressStore(app).token())
+    }
+
+    @Test
+    fun `a link on another scheme reaching the screen is not exchanged (D2)`() {
+        val a = launch("usesense-address://prompt?n=n1&w=win_1&code=abcDEF123456")
+        waitFor("the screen") { !a.state().loading }
+        assertTrue(requests.none { it.path!!.endsWith("/tokens/exchange") })
+    }
+
+    @Test
     fun `stopping one purpose sends a withdrawal for that purpose only (PR-2, PR-4)`() {
-        val a = launch("usesense-address://prompt?code=abcDEF123456")
+        val a = launch("acmebank://prompt?code=abcDEF123456")
         waitFor("progress") { a.state().progress != null }
         AddressProgressActivity::class.java.getDeclaredMethod("withdraw", String::class.java).apply { isAccessible = true }
             .invoke(a, "address.physical_activity")
@@ -161,7 +181,7 @@ class AddressProgressActivityTest {
         val before = java.util.Locale.getDefault()
         java.util.Locale.setDefault(java.util.Locale.forLanguageTag("en-GB-u-ca-gregory-nu-latn"))
         try {
-            val a = launch("usesense-address://prompt?code=abcDEF123456")
+            val a = launch("acmebank://prompt?code=abcDEF123456")
             waitFor("progress") { a.state().progress != null }
             AddressProgressActivity::class.java.getDeclaredMethod("withdraw", String::class.java).apply { isAccessible = true }
                 .invoke(a, "address.physical_activity")
@@ -178,7 +198,7 @@ class AddressProgressActivityTest {
     @Test
     fun `with the window's observation token held, a link's code is ignored`() {
         hold(AddressToken("obs_held", "win_1", null, 0, server.url("/").toString().trimEnd('/')))
-        val a = launch("usesense-address://prompt?n=n1&w=win_1&code=abcDEF123456")
+        val a = launch("acmebank://prompt?n=n1&w=win_1&code=abcDEF123456")
         waitFor("progress") { a.state().progress != null }
         assertTrue("no exchange", requests.none { it.path!!.endsWith("/tokens/exchange") })
         assertEquals("Bearer obs_held", requests.single { it.path!!.endsWith("/progress") }.getHeader("Authorization"))
@@ -203,7 +223,7 @@ class AddressProgressActivityTest {
     fun `a link for another window never replaces the held token without the person saying so, and says whose check it is (A3)`() {
         withWhose()
         hold(AddressToken("obs_old", "win_0", null, 0, api()))
-        val a = launch("usesense-address://prompt?n=n1&w=win_1&code=abcDEF123456")
+        val a = launch("acmebank://prompt?n=n1&w=win_1&code=abcDEF123456")
         waitFor("the question") { a.state().switchOffer != null }
         assertEquals(1, requests.count { it.path!!.endsWith("/tokens/exchange") })
         val store = AddressStore(app)
@@ -224,7 +244,7 @@ class AddressProgressActivityTest {
     @Test
     fun `confirming the switch keeps a token per window and shows the new one (A3)`() {
         hold(AddressToken("obs_old", "win_0", null, 0, api()))
-        val a = launch("usesense-address://prompt?n=n1&w=win_1&code=abcDEF123456")
+        val a = launch("acmebank://prompt?n=n1&w=win_1&code=abcDEF123456")
         waitFor("the question") { a.state().switchOffer != null }
         AddressProgressActivity::class.java.getDeclaredMethod("acceptSwitch").apply { isAccessible = true }.invoke(a)
         waitFor("the new check's progress") { a.state().progress?.windowId == "win_1" }
@@ -233,7 +253,7 @@ class AddressProgressActivityTest {
         assertEquals("the other window keeps its token", "obs_old", store.tokenFor("win_0")!!.token)
         // A later link for the first window opens it with no exchange and no question.
         requests.clear()
-        val b = launch("usesense-address://prompt?n=n2&w=win_0&code=zzzZZZ123456")
+        val b = launch("acmebank://prompt?n=n2&w=win_0&code=zzzZZZ123456")
         waitFor("progress") { b.state().progress?.windowId == "win_0" }
         assertTrue(requests.none { it.path!!.endsWith("/tokens/exchange") })
         assertNull(b.state().switchOffer)
@@ -243,7 +263,7 @@ class AddressProgressActivityTest {
     fun `progress says whose address and who asked, and the check-in explanation names them (A3, R12)`() {
         withWhose()
         progress = progress.replace(""""next_action":{"kind":"none"}""", """"next_action":{"kind":"check_in","available_now":true}""")
-        val a = launch("usesense-address://prompt?n=n1&w=win_1&code=abcDEF123456")
+        val a = launch("acmebank://prompt?n=n1&w=win_1&code=abcDEF123456")
         waitFor("progress") { a.state().progress != null }
         val p = a.state().progress!!
         assertEquals("Ikeja, Lagos", p.place())
@@ -263,7 +283,7 @@ class AddressProgressActivityTest {
         exchange = MockResponse().setBody("""{"token":"adt_1","token_type":"address","claim_id":"clm_1","expires_at":"2099-01-01T00:00:00Z","attestation_tier":"none"}""")
         val intent = Intent(app, AddressProgressActivity::class.java)
             .putExtra(AddressProgressActivity.EXTRA_API, api())
-            .putExtra(AddressProgressActivity.EXTRA_LINK, "usesense-address://prompt?n=n1&c=clm_1&code=abcDEF123456")
+            .putExtra(AddressProgressActivity.EXTRA_LINK, "acmebank://prompt?n=n1&c=clm_1&code=abcDEF123456")
         val controller = Robolectric.buildActivity(AddressProgressActivity::class.java, intent).setup()
         waitFor("the claim screen") { controller.get().state().error != null }
         assertEquals("You do not have an address check running right now.", controller.get().state().error)
@@ -280,7 +300,7 @@ class AddressProgressActivityTest {
         progress = progress.replace(""""next_action":{"kind":"none"}""", """"next_action":{"kind":"check_in","available_now":true}""")
         val intent = Intent(app, AddressProgressActivity::class.java)
             .putExtra(AddressProgressActivity.EXTRA_API, api())
-            .putExtra(AddressProgressActivity.EXTRA_LINK, "usesense-address://prompt?n=n1&w=win_1&code=abcDEF123456")
+            .putExtra(AddressProgressActivity.EXTRA_LINK, "acmebank://prompt?n=n1&w=win_1&code=abcDEF123456")
         val controller = Robolectric.buildActivity(AddressProgressActivity::class.java, intent).setup()
         waitFor("progress") { controller.get().state().progress != null }
         AddressProgressActivity::class.java.getDeclaredMethod("startCheckIn").apply { isAccessible = true }.invoke(controller.get())
@@ -300,7 +320,7 @@ class AddressProgressActivityTest {
     fun `progress reads the window's waiting reminders and marks the link's message opened (A4)`() {
         prompts = """{"prompts":[{"notification_id":"ntf_7","template":"NT-CHECKIN-SLOT","title":"Check in now","body":"It takes a minute.",
             "actions":[{"id":"check_in","label":"Check in"}],"expires_at":"2099-01-01T00:00:00Z"}]}"""
-        val a = launch("usesense-address://prompt?n=ntf_1&w=win_1&code=abcDEF123456")
+        val a = launch("acmebank://prompt?n=ntf_1&w=win_1&code=abcDEF123456")
         waitFor("the prompts") { requests.any { it.path!!.endsWith("/prompts") } }
         waitFor("the opened mark") { requests.any { it.path!!.endsWith("/handled") } }
         val read = requests.first { it.path!!.endsWith("/prompts") }
@@ -317,7 +337,7 @@ class AddressProgressActivityTest {
     fun `an address token from a claim prompt never replaces the window's token`() {
         hold(AddressToken("obs_held", "win_1", null, 0, server.url("/").toString().trimEnd('/')))
         exchange = MockResponse().setBody("""{"token":"adt_1","token_type":"address","claim_id":"clm_1","expires_at":"2099-01-01T00:00:00Z","attestation_tier":"none"}""")
-        val a = launch("usesense-address://prompt?n=n1&c=clm_1&code=abcDEF123456")
+        val a = launch("acmebank://prompt?n=n1&c=clm_1&code=abcDEF123456")
         waitFor("progress") { a.state().progress != null }
         assertEquals(1, requests.count { it.path!!.endsWith("/tokens/exchange") })
         assertEquals("obs_held", AddressStore(app).token()!!.token)
@@ -326,7 +346,7 @@ class AddressProgressActivityTest {
     @Test
     fun `check in now records the consent and starts the face session on the window with the observation token`() {
         progress = progress.replace(""""next_action":{"kind":"none"}""", """"next_action":{"kind":"check_in","available_now":true}""")
-        val a = launch("usesense-address://prompt?n=n1&w=win_1&code=abcDEF123456")
+        val a = launch("acmebank://prompt?n=n1&w=win_1&code=abcDEF123456")
         waitFor("progress") { a.state().progress != null }
         AddressProgressActivity::class.java.getDeclaredMethod("startCheckIn").apply { isAccessible = true }.invoke(a)
         // The test app declares no location permission: the burst is empty and the check-in goes on.
@@ -348,7 +368,7 @@ class AddressProgressActivityTest {
 
     @Test
     fun `the face session's id goes to the window's check-ins with the burst, and the answer is shown`() {
-        val a = launch("usesense-address://prompt?n=n1&w=win_1&code=abcDEF123456")
+        val a = launch("acmebank://prompt?n=n1&w=win_1&code=abcDEF123456")
         waitFor("progress") { a.state().progress != null }
         val token = AddressStore(app).token()!!
         val burst = com.usesense.sdk.flows.HaaBurst.encode("b_1", emptyList())
@@ -367,7 +387,7 @@ class AddressProgressActivityTest {
         progress = progress.replace(""""next_action":{"kind":"none"}""", """"next_action":{"kind":"check_in","available_now":true}""")
         val intent = Intent(app, AddressProgressActivity::class.java)
             .putExtra(AddressProgressActivity.EXTRA_API, api())
-            .putExtra(AddressProgressActivity.EXTRA_LINK, "usesense-address://prompt?n=n1&w=win_1&code=abcDEF123456")
+            .putExtra(AddressProgressActivity.EXTRA_LINK, "acmebank://prompt?n=n1&w=win_1&code=abcDEF123456")
         val controller = Robolectric.buildActivity(AddressProgressActivity::class.java, intent).setup()
         waitFor("progress") { controller.get().state().progress != null }
         AddressProgressActivity::class.java.getDeclaredMethod("startCheckIn").apply { isAccessible = true }.invoke(controller.get())

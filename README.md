@@ -806,6 +806,10 @@ Each step starts with our own screen saying what is collected; the system prompt
 After an address step a check can run for a few days (for example confirming where someone lives over three nights). The SDK can show its progress and remind the person, from `com.usesense.sdk.address.UseSenseAddress`:
 
 ```kotlin
+// Once, for example in Application.onCreate: your organisation's deep link scheme,
+// the deep_link_scheme set in the dashboard (Address settings).
+UseSenseAddress.configure("acmebank")
+
 // In the activity that receives your links (see the intent filter below):
 override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -818,7 +822,7 @@ UseSenseAddress.isActive(context)
 UseSenseAddress.clear(context)      // forget the tokens and reminders on this device (only ours)
 ```
 
-**Deep link.** The server's `address.capture_prompt_due` webhook carries a link `usesense-address://prompt?...` with a one-time code. If you relay those prompts (push, SMS, inbox), add the scheme to one of your own activities and pass the intent to `UseSenseAddress.handle`. The SDK does not register the scheme itself, so two apps with the SDK cannot both claim it.
+**Deep link.** Each organisation has its own deep link scheme (`deep_link_scheme`, set in the dashboard); there is no scheme shared between apps. The server's `address.capture_prompt_due` webhook carries a link `<your scheme>://prompt?...` with a one-time code (with no scheme set, it carries no link). If you relay those prompts (push, SMS, inbox), declare **your own scheme** in an intent filter on one of your activities, give the same value to `UseSenseAddress.configure`, and pass each intent to `UseSenseAddress.handle`. The SDK registers no scheme itself, and `handle` takes only links on the configured scheme (none until `configure` is called). The code is bound to your scheme: the SDK sends the scheme with the exchange, and a code from another app's link is refused.
 
 ```xml
 <activity android:name=".MainActivity" android:exported="true">
@@ -826,7 +830,8 @@ UseSenseAddress.clear(context)      // forget the tokens and reminders on this d
         <action android:name="android.intent.action.VIEW" />
         <category android:name="android.intent.category.DEFAULT" />
         <category android:name="android.intent.category.BROWSABLE" />
-        <data android:scheme="usesense-address" android:host="prompt" />
+        <!-- Your organisation's scheme, the same value you pass to UseSenseAddress.configure. -->
+        <data android:scheme="acmebank" android:host="prompt" />
     </intent-filter>
 </activity>
 ```

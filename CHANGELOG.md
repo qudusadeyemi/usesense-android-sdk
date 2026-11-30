@@ -19,9 +19,12 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 - **Declare `POST_NOTIFICATIONS` in your app** to let the SDK show address
   reminders and results. The SDK does not declare it. Without it nothing is
-  shown and nothing fails. To open address prompts from links, add the
-  `usesense-address://prompt` intent filter to one of your activities and
-  call `UseSenseAddress.handle`. See README, Address prompts and reminders.
+  shown and nothing fails. To open address prompts from links, set your
+  organisation's deep link scheme in the dashboard, add an intent filter
+  for `<that scheme>://prompt` to one of your activities, call
+  `UseSenseAddress.configure("<that scheme>")` once and pass intents to
+  `UseSenseAddress.handle`. There is no shared `usesense-address` scheme.
+  See README, Address prompts and reminders.
 
 ### Source-breaking
 
@@ -94,7 +97,9 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   Unicode extensions. The door screen makes no claim that photos are
   blurred (copy `door_capture.v2`).
 - **Address module** (`com.usesense.sdk.address.UseSenseAddress`): opens the
-  `usesense-address://prompt` link and swaps its one-time code for the
+  reminder link on the organisation's own scheme (`configure`; links on any
+  other scheme are ignored, and the exchange sends the scheme) and swaps
+  its one-time code for the
   check's token (kept encrypted with an Android Keystore key), shows the
   check's progress and "What's collected and how to stop", and schedules
   local reminders. The exchange sends `{code, binding}`, a random id kept
@@ -111,12 +116,19 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   session from the window's check-in route, and the server's answer in
   words. No background location. The SDK manifest adds two
   activities/receivers that are not exported and no permission.
+- **Check-in attestation.** Every check-in carries a Play Integrity token
+  over the server's nonce, the burst and the selfie's session, so the
+  server can set its attestation tier. No token (no Play services, no
+  network, an expired nonce) sends the check-in without one; it is never
+  blocked. A check-in out of a run takes its selfie in the window's
+  environment.
 - `FlowsClient.initSession(toolId, deviceBinding)` keeps the signature it
   shipped with (Java and Kotlin binaries compiled against an earlier
   release still link).
-- Public API: `PendingAction.CaptureAddress`, `CaptureCheckIn`,
-  `CaptureDoor` (`toolId`, `minPhotos`, `maxPhotos`), `AddressCaptureConfig`, and `UseSenseAddress` (`handle`,
-  `open`, `isActive`, `clear`).
+- Public API: `PendingAction.CaptureAddress`, `CaptureCheckIn` (`toolId`,
+  `attestationNonce`, `attestationNonceExpiresAtMs`),
+  `CaptureDoor` (`toolId`, `minPhotos`, `maxPhotos`), `AddressCaptureConfig`, and `UseSenseAddress` (`configure`,
+  `handle`, `open`, `isActive`, `clear`).
 
 ### Fixed
 

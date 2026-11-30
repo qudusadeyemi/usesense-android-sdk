@@ -48,12 +48,14 @@ internal class AddressClient(
     }
 
     /**
-     * Swaps a deep link's one-time code for a token: `{code, binding}`
-     * (API-20). Repeating it with the same binding returns the same token
-     * until it expires, so a lost answer does not strand the person.
+     * Swaps a deep link's one-time code for a token: `{code, binding,
+     * scheme}` (API-20; `scheme` is the scheme the link arrived on, and a
+     * code issued under another one is refused 403 `scheme_mismatch`).
+     * Repeating it with the same binding returns the same token until it
+     * expires, so a lost answer does not strand the person.
      */
-    fun exchange(code: String, binding: String): JSONObject {
-        val body = JSONObject().put("code", code).put("binding", binding)
+    fun exchange(code: String, binding: String, scheme: String?): JSONObject {
+        val body = JSONObject().put("code", code).put("binding", binding).apply { scheme?.let { put("scheme", it) } }
         return send(builder("/v1/address/tokens/exchange", null).post(body.toString().toRequestBody(json)).build())
             ?: throw FlowError(FlowError.Code.UNKNOWN, "Empty exchange answer")
     }

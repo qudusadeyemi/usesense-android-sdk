@@ -7,21 +7,52 @@ import android.content.Intent
 /**
  * The address module, first cut (HaA spec 8.3, 8.10, 8.11): the address
  * token held encrypted on the device, the progress screen, local
- * notifications for the window, and the `usesense-address://prompt` deep
- * link. No background location is collected.
+ * notifications for the window, and the reminder deep link. No background
+ * location is collected.
  *
- * Deep links: the SDK does not register the `usesense-address` scheme (two
- * apps with the SDK would then both claim it). An app that relays address
- * prompts adds an intent filter for it to one of its own activities and
- * passes the intent to [handle]. See README, "Address prompts".
+ * Deep links use the organisation's own scheme (`deep_link_scheme`, set in
+ * the dashboard), never a scheme shared between apps. The host app registers
+ * that scheme in an intent filter on one of its activities, gives the same
+ * value to [configure], and passes each intent to [handle]. See README,
+ * "Address prompts".
  */
 object UseSenseAddress {
 
+    @Volatile private var scheme: String? = null
+
     /**
-     * Opens the progress screen for a `usesense-address://prompt` link,
+     * Sets the deep link scheme of your organisation's reminder links
+     * (`addressDeepLinkScheme`: the `deep_link_scheme` set in the
+     * dashboard), for example in `Application.onCreate`. [handle] takes only
+     * links on this scheme. It must be lowercase, 3 to 64 characters, start
+     * with a letter and use only `a-z`, `0-9`, `+`, `.` and `-`; shared and
+     * reserved schemes (`http`, `usesense-address`, `usesense-...` and the
+     * like) are refused.
+     *
+     * @throws IllegalArgumentException for a scheme the server would refuse.
+     */
+    @JvmStatic
+    fun configure(addressDeepLinkScheme: String) {
+        require(AddressScheme.valid(addressDeepLinkScheme)) {
+            "addressDeepLinkScheme \"$addressDeepLinkScheme\" is not a scheme the address module accepts"
+        }
+        scheme = addressDeepLinkScheme
+    }
+
+    /** The configured scheme, or null when [configure] has not been called. */
+    internal val deepLinkScheme: String? get() = scheme
+
+    /** Tests only. */
+    internal fun resetForTest() {
+        scheme = null
+    }
+
+    /**
+     * Opens the progress screen for a `<your scheme>://prompt` link,
      * swapping its one-time code for the address token first. Returns false,
-     * and does nothing, for any other intent, so it can be called on every
-     * intent an activity receives.
+     * and does nothing, for any other intent (and for every intent until
+     * [configure] has set the scheme), so it can be called on every intent
+     * an activity receives.
      *
      * @param apiBaseUrl the API the run used; the default is production.
      */
@@ -29,7 +60,7 @@ object UseSenseAddress {
     @JvmOverloads
     fun handle(activity: Activity, intent: Intent?, apiBaseUrl: String = AddressDefaults.API_BASE_URL): Boolean {
         val uri = intent?.data ?: return false
-        AddressDeepLink.parse(uri) ?: return false
+        AddressDeepLink.parse(uri, scheme) ?: return false
         activity.startActivity(
             Intent(activity, AddressProgressActivity::class.java)
                 .putExtra(AddressProgressActivity.EXTRA_LINK, uri.toString())
@@ -56,9 +87,9 @@ object UseSenseAddress {
     fun isActive(context: Context): Boolean = AddressStore(context).token() != null
 
     /**
-     * Forgets everything the module holds on this device: the token, the
-     * scheduled reminders and the notifications shown. It does not stop the
-     * check on the server; the person does that from the progress screen.
+     * Forgets everything the module holds on this device: the tokens, the
+     * scheduled reminders and the notifications it showed. It does not stop
+     * the check on the server; the person does that from the progress screen.
      */
     @JvmStatic
     fun clear(context: Context) {

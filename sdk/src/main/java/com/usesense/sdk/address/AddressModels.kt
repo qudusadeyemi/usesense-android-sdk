@@ -87,8 +87,11 @@ internal object AddressDefaults {
 }
 
 /**
- * `usesense-address://prompt?n=&a=&w=&c=&code=` (notifications/relay.ts).
- * Ids and a one-time exchange code only; never a token.
+ * `<deep_link_scheme>://prompt?n=&a=&w=&c=&code=` (contract, "Reminder links
+ * and the token exchange", decided D2): each organisation has its own scheme,
+ * which the host app registers and gives the SDK. Ids and a one-time exchange
+ * code only; never a token. [scheme] is the scheme the link arrived on; the
+ * exchange sends it.
  */
 internal data class AddressDeepLink(
     val notificationId: String?,
@@ -96,16 +99,21 @@ internal data class AddressDeepLink(
     val windowId: String?,
     val claimId: String?,
     val exchangeCode: String?,
+    val scheme: String? = null,
 ) {
     companion object {
-        const val SCHEME = "usesense-address"
         const val HOST = "prompt"
         private val ID = Regex("^[A-Za-z0-9:._-]{1,128}$")
         private val CODE = Regex("^[A-Za-z0-9._~-]{8,512}$")
 
-        /** Null when [uri] is not one of ours. Values of an unexpected shape are dropped. */
-        fun parse(uri: Uri?): AddressDeepLink? {
-            if (uri == null || uri.scheme != SCHEME || uri.host != HOST) return null
+        /**
+         * Null when [uri] is not one of ours: its scheme must equal
+         * [scheme] (the host's configured one) and its host be `prompt`.
+         * With no scheme configured nothing is taken. Values of an
+         * unexpected shape are dropped.
+         */
+        fun parse(uri: Uri?, scheme: String?): AddressDeepLink? {
+            if (uri == null || scheme == null || uri.scheme != scheme || uri.host != HOST) return null
             fun q(name: String, shape: Regex) = runCatching { uri.getQueryParameter(name) }.getOrNull()?.takeIf { shape.matches(it) }
             return AddressDeepLink(
                 notificationId = q("n", ID),
@@ -113,9 +121,27 @@ internal data class AddressDeepLink(
                 windowId = q("w", ID),
                 claimId = q("c", ID),
                 exchangeCode = q("code", CODE),
+                scheme = scheme,
             )
         }
     }
+}
+
+/**
+ * The organisation's deep link scheme as the server accepts it
+ * (`deep_link_scheme`): lowercase, 3 to 64 characters, a letter first, then
+ * `a-z`, `0-9`, `+`, `.`, `-`, and none of the schemes the contract refuses.
+ */
+internal object AddressScheme {
+    private val SHAPE = Regex("^[a-z][a-z0-9+.-]{2,63}$")
+    private val REFUSED = setOf(
+        "usesense-address", "http", "https", "file", "ftp", "mailto", "tel", "telprompt", "sms", "facetime",
+        "facetime-audio", "maps", "itms", "itms-apps", "itms-services", "market", "intent", "content", "android-app",
+        "javascript", "data", "about", "blob", "ws", "wss", "geo", "shareddocuments", "prefs", "app-settings", "usesense",
+    )
+
+    fun valid(scheme: String): Boolean =
+        SHAPE.matches(scheme) && scheme !in REFUSED && !scheme.startsWith("x-apple-") && !scheme.startsWith("usesense-")
 }
 
 /** One local notification the module shows (SDK-37). Texts come from the server. */

@@ -65,8 +65,9 @@
              receiver that shows a scheduled reminder. Neither is exported:
              only this app's own code (UseSenseAddress, a notification it
              posted, an alarm it set) can reach them. The SDK declares no
-             POST_NOTIFICATIONS permission and no usesense-address intent
-             filter: a host app that uses address steps declares both itself
+             POST_NOTIFICATIONS permission and no deep link intent filter: a
+             host app that uses address steps declares both itself, the
+             filter on its organisation's own scheme
              (README, "Address prompts"). -->
         <activity
             android:name=".address.AddressProgressActivity"

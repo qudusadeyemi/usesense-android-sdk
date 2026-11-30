@@ -111,7 +111,7 @@ internal class AddressProgressActivity : ComponentActivity() {
         }
         setContent { UseSenseTheme { ProgressScreen() } }
         // The code is used once, here, and not kept in the saved state.
-        val link = AddressDeepLink.parse(intent.getStringExtra(EXTRA_LINK)?.let(Uri::parse))
+        val link = AddressDeepLink.parse(intent.getStringExtra(EXTRA_LINK)?.let(Uri::parse), UseSenseAddress.deepLinkScheme)
             ?: notificationTap(intent)
         val api = intent.getStringExtra(EXTRA_API) ?: AddressDefaults.API_BASE_URL
         intent.removeExtra(EXTRA_LINK)
@@ -154,8 +154,13 @@ internal class AddressProgressActivity : ComponentActivity() {
         val code = link?.exchangeCode
         if (code != null) {
             val body = try {
-                withContext(Dispatchers.IO) { AddressClient(api).exchange(code, store.bindingId()) }
+                withContext(Dispatchers.IO) { AddressClient(api).exchange(code, store.bindingId(), link.scheme) }
             } catch (e: FlowError) {
+                if (e.serverCode == "scheme_mismatch") {
+                    // The code was issued under another app's scheme; it stays unused.
+                    fail("This link is not for this app. Open it from the app that sent it.", retry = false)
+                    return
+                }
                 val expired = e.serverCode == "code_invalid" || e.serverCode == "gone"
                 fail(
                     if (expired) {

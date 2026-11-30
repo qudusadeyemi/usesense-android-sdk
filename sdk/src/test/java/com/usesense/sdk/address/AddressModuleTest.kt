@@ -12,13 +12,13 @@ import com.usesense.sdk.flows.FlowError
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.json.JSONObject
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -45,7 +45,11 @@ class AddressModuleTest {
     fun setUp() {
         app.getSharedPreferences(AddressStore.PREFS, Context.MODE_PRIVATE).edit().clear().commit()
         store = AddressStore(app, FakeBox())
+        UseSenseAddress.configure("acmebank")
     }
+
+    @After
+    fun resetScheme() = UseSenseAddress.resetForTest()
 
     private fun declare(vararg permissions: String) {
         shadowOf(app.packageManager).getInternalMutablePackageInfo(app.packageName).requestedPermissions = arrayOf(*permissions)
@@ -54,27 +58,50 @@ class AddressModuleTest {
     // ── Deep link (relay.ts) ─────────────────────────────────────────────────
 
     @Test
-    fun `the relay's deep link is parsed, and nothing else is taken for one`() {
-        val link = AddressDeepLink.parse(Uri.parse("usesense-address://prompt?n=ntf_1&a=open_progress&w=win_1&c=clm_1&code=abcDEF123456"))!!
-        assertEquals(AddressDeepLink("ntf_1", "open_progress", "win_1", "clm_1", "abcDEF123456"), link)
-        assertNull(AddressDeepLink.parse(Uri.parse("https://prompt?code=abcDEF123456")))
-        assertNull(AddressDeepLink.parse(Uri.parse("usesense-address://other?code=abcDEF123456")))
-        val odd = AddressDeepLink.parse(Uri.parse("usesense-address://prompt?n=ntf_1&code=%3Cscript%3E&w=a%20b"))!!
+    fun `the relay's deep link is parsed on the configured scheme only, and nothing else is taken for one (D2)`() {
+        val link = AddressDeepLink.parse(Uri.parse("acmebank://prompt?n=ntf_1&a=open_progress&w=win_1&c=clm_1&code=abcDEF123456"), "acmebank")!!
+        assertEquals(AddressDeepLink("ntf_1", "open_progress", "win_1", "clm_1", "abcDEF123456", "acmebank"), link)
+        assertNull("no scheme configured: nothing is taken", AddressDeepLink.parse(Uri.parse("acmebank://prompt?code=abcDEF123456"), null))
+        assertNull("the old shared scheme is not ours", AddressDeepLink.parse(Uri.parse("usesense-address://prompt?code=abcDEF123456"), "acmebank"))
+        assertNull("another app's scheme", AddressDeepLink.parse(Uri.parse("otherbank://prompt?code=abcDEF123456"), "acmebank"))
+        assertNull(AddressDeepLink.parse(Uri.parse("https://prompt?code=abcDEF123456"), "acmebank"))
+        assertNull(AddressDeepLink.parse(Uri.parse("acmebank://other?code=abcDEF123456"), "acmebank"))
+        val odd = AddressDeepLink.parse(Uri.parse("acmebank://prompt?n=ntf_1&code=%3Cscript%3E&w=a%20b"), "acmebank")!!
         assertNull("a value of the wrong shape is dropped", odd.exchangeCode)
         assertNull(odd.windowId)
     }
 
     @Test
-    fun `handle takes only its own links and opens the progress screen for them`() {
+    fun `configure takes only a scheme the server accepts as deep_link_scheme (D2)`() {
+        for (ok in listOf("acmebank", "acme-bank.app", "a1+b", "abc", "x".repeat(64))) UseSenseAddress.configure(ok)
+        for (bad in listOf(
+            "usesense-address", "usesense", "usesense-foo", "http", "https", "intent", "market", "content", "tel", "geo",
+            "x-apple-health", "AcmeBank", "1bank", "ab", "x".repeat(65), "acme_bank", "acme bank", "",
+        )) {
+            try {
+                UseSenseAddress.configure(bad)
+                fail("accepted \"$bad\"")
+            } catch (_: IllegalArgumentException) {
+            }
+        }
+    }
+
+    @Test
+    fun `handle takes only links on the configured scheme and opens the progress screen for them (D2)`() {
         val activity = Robolectric.buildActivity(android.app.Activity::class.java).setup().get()
         assertFalse(UseSenseAddress.handle(activity, Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))))
         assertFalse(UseSenseAddress.handle(activity, null))
+        assertFalse(UseSenseAddress.handle(activity, Intent(Intent.ACTION_VIEW, Uri.parse("usesense-address://prompt?n=n1&code=abcDEF123456"))))
+        assertFalse(UseSenseAddress.handle(activity, Intent(Intent.ACTION_VIEW, Uri.parse("otherbank://prompt?n=n1&code=abcDEF123456"))))
         assertNull(shadowOf(activity).nextStartedActivity)
 
-        assertTrue(UseSenseAddress.handle(activity, Intent(Intent.ACTION_VIEW, Uri.parse("usesense-address://prompt?n=n1&code=abcDEF123456")), "https://api.test"))
+        assertTrue(UseSenseAddress.handle(activity, Intent(Intent.ACTION_VIEW, Uri.parse("acmebank://prompt?n=n1&code=abcDEF123456")), "https://api.test"))
         val started = shadowOf(activity).nextStartedActivity
         assertEquals(AddressProgressActivity::class.java.name, started.component!!.className)
         assertEquals("https://api.test", started.getStringExtra(AddressProgressActivity.EXTRA_API))
+
+        UseSenseAddress.resetForTest()
+        assertFalse("not configured: nothing is taken", UseSenseAddress.handle(activity, Intent(Intent.ACTION_VIEW, Uri.parse("acmebank://prompt?n=n1&code=abcDEF123456"))))
     }
 
     @Test
@@ -162,7 +189,7 @@ class AddressModuleTest {
     // ── Client (API-20, 16.4) ────────────────────────────────────────────────
 
     @Test
-    fun `the exchange sends exactly the code and binding with no credential, and progress sends the token as a bearer`() {
+    fun `the exchange sends exactly the code, binding and scheme with no credential, and progress sends the token as a bearer`() {
         val server = MockWebServer()
         server.enqueue(MockResponse().setBody("""{"token":"obs_1","token_type":"observation","window_id":"win_1"}"""))
         server.enqueue(MockResponse().setBody("""{"window_id":"win_1","units":{"confirmed":1,"needed":3}}"""))
@@ -170,12 +197,12 @@ class AddressModuleTest {
         server.start()
         try {
             val client = AddressClient(server.url("/").toString())
-            client.exchange("abcDEF123456", "android:binding-1")
+            client.exchange("abcDEF123456", "android:binding-1", "acmebank")
             val ex = server.takeRequest()
             assertEquals("POST", ex.method)
             assertEquals("/v1/address/tokens/exchange", ex.path)
             assertNull(ex.getHeader("Authorization"))
-            assertEquals("""{"code":"abcDEF123456","binding":"android:binding-1"}""", ex.body.readUtf8())
+            assertEquals("""{"code":"abcDEF123456","binding":"android:binding-1","scheme":"acmebank"}""", ex.body.readUtf8())
 
             client.progress(AddressToken("obs_1", "win_1", null, 0, ""))
             val pr = server.takeRequest()
@@ -183,7 +210,7 @@ class AddressModuleTest {
             assertEquals("Bearer obs_1", pr.getHeader("Authorization"))
 
             try {
-                client.exchange("abcDEF123456", "android:binding-1")
+                client.exchange("abcDEF123456", "android:binding-1", "acmebank")
                 fail()
             } catch (e: FlowError) {
                 assertEquals(FlowError.Code.TOKEN_EXPIRED, e.code)
