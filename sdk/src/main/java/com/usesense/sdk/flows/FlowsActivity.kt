@@ -437,20 +437,50 @@ internal class FlowsActivity : ComponentActivity() {
     /** The uploaded frontage photo, if the subject provided one. */
     private var frontageDocumentId: String? = null
 
+    /** The file the camera app is writing the frontage photo into. */
+    private var frontageCaptureFile: java.io.File? = null
+
     /**
-     * Picks a frontage photo and uploads it WITHOUT advancing the run.
+     * Takes a frontage photo with the camera app and uploads it WITHOUT
+     * advancing the run.
+     *
+     * The camera app is given a file to write to (see FrontagePhoto): launched
+     * without one it returns only a thumbnail and no URI, and the photo was
+     * silently dropped.
      *
      * Separate from pickDocument, which cancels the run when the subject backs
      * out and advances as soon as an upload lands. Neither is right here: the
      * photo is one input among several on the same form, and declining to take
      * it is a normal outcome rather than a cancellation.
      */
+    private val takeFrontagePhoto = registerForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { saved ->
+        val file = frontageCaptureFile
+        frontageCaptureFile = null
+        if (FrontagePhoto.wasCaptured(saved, file)) {
+            uploadFrontagePhoto(Uri.fromFile(file), CAPTURE_CAMERA)
+        } else {
+            // Backing out leaves the form exactly as it was. The subject continues.
+            FrontagePhoto.clear(this)
+        }
+    }
+
+    /** The gallery fallback, for a device with no camera app or a refused camera. */
     private val pickFrontagePhoto = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         val uri = if (result.resultCode == Activity.RESULT_OK) result.data?.data else null
-        if (uri != null) uploadFrontagePhoto(uri)
+        if (uri != null) uploadFrontagePhoto(uri, CAPTURE_UPLOAD)
         // Backing out leaves the form exactly as it was. The subject continues.
+    }
+
+    /** Camera permission for the frontage photo. A refusal falls back to the gallery. */
+    private val requestCameraForFrontage = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (locationSpec == null) return@registerForActivityResult
+        if (granted) launchFrontageCamera() else launchFrontageGallery()
     }
 
     /** The person went to Settings from the blocked state; re-check on return. */
@@ -647,14 +677,51 @@ internal class FlowsActivity : ComponentActivity() {
 
     /** Camera first, since the subject is photographing the dwelling. */
     private fun launchFrontagePicker() {
-        val intent = Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE)
-        val fallback = Intent(Intent.ACTION_GET_CONTENT).apply {
+        val camera = android.Manifest.permission.CAMERA
+        val declared = runCatching {
+            packageManager.getPackageInfo(packageName, android.content.pm.PackageManager.GET_PERMISSIONS)
+                .requestedPermissions?.contains(camera)
+        }.getOrNull() ?: false
+        val source = FrontagePhoto.source(
+            hasCameraApp = Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE).resolveActivity(packageManager) != null,
+            cameraDeclared = declared,
+            cameraGranted = androidx.core.content.ContextCompat.checkSelfPermission(this, camera) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED,
+        )
+        when (source) {
+            FrontagePhoto.Source.CAMERA -> launchFrontageCamera()
+            FrontagePhoto.Source.ASK_CAMERA_PERMISSION -> requestCameraForFrontage.launch(camera)
+            FrontagePhoto.Source.GALLERY -> launchFrontageGallery()
+        }
+    }
+
+    /** Hands the camera app a file to write the photo into. */
+    private fun launchFrontageCamera() {
+        val launched = runCatching {
+            val file = FrontagePhoto.newCaptureFile(this)
+            frontageCaptureFile = file
+            takeFrontagePhoto.launch(FrontagePhoto.uriFor(this, file))
+        }
+        if (launched.isFailure) {
+            // No camera app after all, or it refused the launch.
+            frontageCaptureFile = null
+            FrontagePhoto.clear(this)
+            launchFrontageGallery()
+        }
+    }
+
+    private fun launchFrontageGallery() {
+        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
             type = "image/*"
             addCategory(Intent.CATEGORY_OPENABLE)
         }
-        val chooser = if (intent.resolveActivity(packageManager) != null) intent else fallback
-        runCatching { pickFrontagePhoto.launch(chooser) }
-            .onFailure { formState?.statusLine = "No camera or gallery available. You can continue without a photo." }
+        runCatching { pickFrontagePhoto.launch(intent) }
+            .onFailure { showFrontageAction("Add a photo of the building", "No camera or gallery available. You can continue without a photo.") }
+    }
+
+    /** The photo row under the status line. It never gates the continue button. */
+    private fun showFrontageAction(title: String, hint: String?) {
+        formState?.secondaryAction = FormState.SecondaryAction(title = title, hint = hint) { launchFrontagePicker() }
     }
 
     /**
@@ -665,35 +732,37 @@ internal class FlowsActivity : ComponentActivity() {
      * failing here would throw away a completed position capture to protect a
      * supporting artefact.
      */
-    private fun uploadFrontagePhoto(uri: android.net.Uri) {
-        formState?.statusLine = "Adding your photo…"
-        formState?.statusIsGood = false
+    private fun uploadFrontagePhoto(uri: Uri, captureMethod: String) {
+        val form = formState ?: return
+        showFrontageAction("Adding your photo…", null)
         lifecycleScope.launch {
-            try {
-                val base64 = withContext(Dispatchers.IO) {
-                    contentResolver.openInputStream(uri).use { input ->
-                        requireNotNull(input) { "Failed to open photo" }
-                        Base64.encodeToString(input.readBytes(), Base64.NO_WRAP)
-                    }
-                }
-                val mime = contentResolver.getType(uri) ?: "image/jpeg"
+            val documentId = try {
+                val upload = withContext(Dispatchers.IO) { FrontagePhoto.prepareUpload(this@FlowsActivity, uri) }
                 val response = withContext(Dispatchers.IO) {
                     client.uploadDocument(
-                        data = base64, mimeType = mime, side = "single",
-                        documentType = "frontage", captureMethod = "camera",
+                        data = Base64.encodeToString(upload.bytes, Base64.NO_WRAP),
+                        mimeType = upload.mimeType,
+                        side = "single",
+                        documentType = "frontage",
+                        captureMethod = captureMethod,
                     )
                 }
-                if (response.status == "failed") {
-                    formState?.statusLine = "That photo did not upload. You can continue without it."
-                    formState?.statusIsGood = false
-                } else {
-                    frontageDocumentId = response.documentId
-                    formState?.statusLine = "Photo added."
-                    formState?.statusIsGood = true
-                }
+                response.documentId.takeIf { response.status != "failed" }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Throwable) {
-                formState?.statusLine = "That photo did not upload. You can continue without it."
-                formState?.statusIsGood = false
+                null
+            } finally {
+                // The capture file is only needed until the upload returns.
+                withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { FrontagePhoto.clear(this@FlowsActivity) }
+            }
+            // The step moved on while the photo was uploading.
+            if (formState !== form) return@launch
+            if (documentId != null) {
+                frontageDocumentId = documentId
+                showFrontageAction("Photo added", "Tap to take it again.")
+            } else {
+                showFrontageAction("Add a photo of the building", "That photo did not upload. You can continue without it, or try again.")
             }
         }
     }
