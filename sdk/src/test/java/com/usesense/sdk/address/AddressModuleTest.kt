@@ -1,0 +1,249 @@
+package com.usesense.sdk.address
+
+import android.Manifest
+import android.app.AlarmManager
+import android.app.Application
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.test.core.app.ApplicationProvider
+import com.usesense.sdk.flows.FlowError
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+/** Reverses its input: enough to prove nothing is written in the clear. Robolectric has no AndroidKeyStore. */
+private class FakeBox : SecretBox {
+    override fun seal(plain: ByteArray) = plain.reversedArray()
+    override fun open(sealed: ByteArray) = sealed.reversedArray()
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class AddressModuleTest {
+
+    private val app: Application get() = ApplicationProvider.getApplicationContext()
+    private lateinit var store: AddressStore
+    private val now = 1_764_500_000_000L // 2025-11-30T10:53:20Z
+
+    @Before
+    fun setUp() {
+        app.getSharedPreferences(AddressStore.PREFS, Context.MODE_PRIVATE).edit().clear().commit()
+        store = AddressStore(app, FakeBox())
+    }
+
+    private fun declare(vararg permissions: String) {
+        shadowOf(app.packageManager).getInternalMutablePackageInfo(app.packageName).requestedPermissions = arrayOf(*permissions)
+    }
+
+    // ── Deep link (relay.ts) ─────────────────────────────────────────────────
+
+    @Test
+    fun `the relay's deep link is parsed, and nothing else is taken for one`() {
+        val link = AddressDeepLink.parse(Uri.parse("usesense-address://prompt?n=ntf_1&a=open_progress&w=win_1&c=clm_1&code=abcDEF123456"))!!
+        assertEquals(AddressDeepLink("ntf_1", "open_progress", "win_1", "clm_1", "abcDEF123456"), link)
+        assertNull(AddressDeepLink.parse(Uri.parse("https://prompt?code=abcDEF123456")))
+        assertNull(AddressDeepLink.parse(Uri.parse("usesense-address://other?code=abcDEF123456")))
+        val odd = AddressDeepLink.parse(Uri.parse("usesense-address://prompt?n=ntf_1&code=%3Cscript%3E&w=a%20b"))!!
+        assertNull("a value of the wrong shape is dropped", odd.exchangeCode)
+        assertNull(odd.windowId)
+    }
+
+    @Test
+    fun `handle takes only its own links and opens the progress screen for them`() {
+        val activity = Robolectric.buildActivity(android.app.Activity::class.java).setup().get()
+        assertFalse(UseSenseAddress.handle(activity, Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))))
+        assertFalse(UseSenseAddress.handle(activity, null))
+        assertNull(shadowOf(activity).nextStartedActivity)
+
+        assertTrue(UseSenseAddress.handle(activity, Intent(Intent.ACTION_VIEW, Uri.parse("usesense-address://prompt?n=n1&code=abcDEF123456")), "https://api.test"))
+        val started = shadowOf(activity).nextStartedActivity
+        assertEquals(AddressProgressActivity::class.java.name, started.component!!.className)
+        assertEquals("https://api.test", started.getStringExtra(AddressProgressActivity.EXTRA_API))
+    }
+
+    @Test
+    fun `open does nothing without a token`() {
+        val activity = Robolectric.buildActivity(android.app.Activity::class.java).setup().get()
+        assertFalse(UseSenseAddress.open(activity))
+        assertNull(shadowOf(activity).nextStartedActivity)
+    }
+
+    // ── Token store (SDK-8) ──────────────────────────────────────────────────
+
+    @Test
+    fun `the token is stored sealed, read back, and forgotten when expired or unreadable`() {
+        val token = AddressToken("obs_secret_token", "win_1", "clm_1", now + 3_600_000, "https://api.test")
+        store.saveToken(token)
+        val raw = app.getSharedPreferences(AddressStore.PREFS, Context.MODE_PRIVATE).all.values.joinToString()
+        assertFalse("never in the clear", raw.contains("obs_secret_token"))
+        assertEquals(token, store.token(now))
+
+        assertNull("expired", store.token(now + 3_600_001))
+        assertNull("and gone", store.token(now))
+
+        store.saveToken(token)
+        val other = AddressStore(app, object : SecretBox {
+            override fun seal(plain: ByteArray) = plain
+            override fun open(sealed: ByteArray): ByteArray = throw javax.crypto.AEADBadTagException()
+        })
+        assertNull("a key lost to a backup restore reads as no token", other.token(now))
+        assertNull(store.token(now))
+    }
+
+    @Test
+    fun `the exchange answer is read whatever the token field is called`() {
+        val t = AddressToken.fromExchange(JSONObject("""{"address_token":"obs_1","expires_at":"2026-12-07T22:00:00Z","claim_id":"clm_1"}"""), "https://api.test", "win_link", null)!!
+        assertEquals("obs_1", t.token)
+        assertEquals("win_link", t.windowId)
+        assertEquals("clm_1", t.claimId)
+        assertEquals(java.time.Instant.parse("2026-12-07T22:00:00Z").toEpochMilli(), t.expiresAtMs)
+        assertNull(AddressToken.fromExchange(JSONObject("{}"), "x", null, null))
+    }
+
+    // ── Client (API-20, 16.4) ────────────────────────────────────────────────
+
+    @Test
+    fun `the exchange sends the code with no credential, and progress sends the token as a bearer`() {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setBody("""{"token":"obs_1","window_id":"win_1"}"""))
+        server.enqueue(MockResponse().setBody("""{"window_id":"win_1","units":{"confirmed":1,"needed":3}}"""))
+        server.enqueue(MockResponse().setResponseCode(410).setBody("""{"error":"gone","code":"code_invalid"}"""))
+        server.start()
+        try {
+            val client = AddressClient(server.url("/").toString())
+            client.exchange("abcDEF123456")
+            val ex = server.takeRequest()
+            assertEquals("/v1/address/tokens/exchange", ex.path)
+            assertNull(ex.getHeader("Authorization"))
+            assertEquals("abcDEF123456", JSONObject(ex.body.readUtf8()).getString("code"))
+
+            client.progress(AddressToken("obs_1", "win_1", null, 0, ""))
+            val pr = server.takeRequest()
+            assertEquals("/v1/address/windows/win_1/progress", pr.path)
+            assertEquals("Bearer obs_1", pr.getHeader("Authorization"))
+
+            try {
+                client.exchange("abcDEF123456")
+                fail()
+            } catch (e: FlowError) {
+                assertEquals(FlowError.Code.TOKEN_EXPIRED, e.code)
+                assertEquals("code_invalid", e.serverCode)
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    // ── Progress (16.4) ──────────────────────────────────────────────────────
+
+    @Test
+    fun `progress decodes the engine's view and says it in words`() {
+        val p = ProgressView.decode(
+            JSONObject(
+                """{"window_id":"w","profile":"home","route":"passive","state":"observing","units":{"confirmed":2,"needed":3},
+                "days":[{"date":"2026-12-01","state":"confirmed","first_inside":"22:10","last_inside":"06:40","observations":31},
+                        {"date":"2026-12-02","state":"missed","reason":"no_readings"}],
+                "ends_at":"2026-12-06T22:00:00Z","extended":false,"health":{"state":"degraded","last_reading_at":null,"fix":null},
+                "next_action":{"kind":"check_in","opens_at":"2026-12-03T18:00:00Z","closes_at":"2026-12-03T21:00:00Z","available_now":false},
+                "headline_key":"progress.home.2_of_3"}""",
+            ),
+        )
+        assertEquals(2, p.days.size)
+        assertEquals(31, p.days[0].observations)
+        assertEquals("no_readings", p.days[1].reason)
+        assertEquals("check_in", p.nextAction)
+        assertEquals("2 of 3 nights confirmed. Ends Sunday.", p.headline(java.util.TimeZone.getTimeZone("UTC"), java.util.Locale.UK))
+        assertEquals(true, p.healthText()!!.second)
+        assertEquals("2 of 3 trading days confirmed. The check has ended.", p.copy(profile = "shop", state = "ended").headline())
+    }
+
+    // ── Notifications (SDK-37, NT-FIRST-EVENING) ─────────────────────────────
+
+    @Test
+    fun `NT-FIRST-EVENING is timed on the device, 18 30 Place time for a home and 07 30 for a shop`() {
+        val lagos = LocalPrompt.firstEveningAt("2026-12-01", "Africa/Lagos", "home", now)
+        assertEquals(java.time.Instant.parse("2026-12-01T17:30:00Z").toEpochMilli(), lagos)
+        val shop = LocalPrompt.firstEveningAt("2026-12-01", "Africa/Lagos", "shop", now)
+        assertEquals(java.time.Instant.parse("2026-12-01T06:30:00Z").toEpochMilli(), shop)
+        assertNull("already past", LocalPrompt.firstEveningAt("2025-11-01", "Africa/Lagos", "home", now))
+
+        val prompts = LocalPrompt.decodeList(
+            JSONObject(
+                """{"timezone":"Africa/Lagos","profile":"home","first_period_date":"2026-12-01","notifications":[
+                  {"template":"NT-FIRST-EVENING","id":"n1","title":"Tonight is night 1","body":"Keep your phone on.","actions":[{"id":"open_progress","label":"Open"}]},
+                  {"notification_id":"n2","template":"NT-CHECKIN-SLOT","title":"Check in now","body":"It takes 10 seconds.","expires_at":"2026-12-03T21:00:00Z"},
+                  {"notification_id":"n3","template":"NT-X","title":""}]}""",
+            ),
+            now,
+        )
+        assertEquals(listOf("n1", "n2"), prompts.map { it.id })
+        assertEquals(lagos, prompts[0].dueAtMs)
+        assertEquals("open_progress", prompts[0].action)
+        assertEquals(0L, prompts[1].dueAtMs)
+    }
+
+    @Test
+    fun `a future prompt is set as an alarm and remembered, a due one is shown, an expired one dropped`() {
+        val future = LocalPrompt("n1", "NT-FIRST-EVENING", "Tonight is night 1", "Keep your phone on.", now + 60_000, 0, "open_progress")
+        val expired = LocalPrompt("n3", "NT-X", "Old", "Old", 0, now - 1, null)
+        assertEquals(AddressNotifications.Plan.SCHEDULE, AddressNotifications.plan(future, now))
+        assertEquals(AddressNotifications.Plan.DROP, AddressNotifications.plan(expired, now))
+        assertEquals(AddressNotifications.Plan.SHOW_NOW, AddressNotifications.plan(future, now + 60_000))
+
+        AddressNotifications.schedule(app, store, listOf(future, expired), now)
+        val alarms = shadowOf(app.getSystemService(Context.ALARM_SERVICE) as AlarmManager).scheduledAlarms
+        assertEquals(1, alarms.size)
+        assertEquals(now + 60_000, alarms.single().triggerAtTime)
+        assertEquals(listOf("n1"), store.scheduled().map { it.id })
+
+        AddressNotifications.cancelAll(app, store)
+        assertTrue(shadowOf(app.getSystemService(Context.ALARM_SERVICE) as AlarmManager).scheduledAlarms.isEmpty())
+        assertTrue(store.scheduled().isEmpty())
+    }
+
+    @Test
+    fun `nothing is posted unless the host declares POST_NOTIFICATIONS and the person allowed it`() {
+        val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val due = LocalPrompt("n2", "NT-CHECKIN-SLOT", "Check in now", "It takes 10 seconds.", 0, 0, "check_in")
+
+        AddressNotifications.show(app, due)
+        assertTrue("not declared: the SDK does not declare it", shadowOf(nm).allNotifications.isEmpty())
+
+        declare(Manifest.permission.POST_NOTIFICATIONS)
+        assertTrue(AddressNotifications.canAsk(app))
+        AddressNotifications.show(app, due)
+        assertTrue("declared, not granted", shadowOf(nm).allNotifications.isEmpty())
+
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        AddressNotifications.show(app, due)
+        val posted = shadowOf(nm).allNotifications.single()
+        assertEquals("Check in now", posted.extras.getString(android.app.Notification.EXTRA_TITLE))
+        assertNotNull(posted.contentIntent)
+        assertEquals(AddressNotifications.CHANNEL, posted.channelId)
+    }
+
+    @Test
+    fun `the SDK manifest declares no notification or location permission`() {
+        val info = app.packageManager.getPackageInfo(app.packageName, android.content.pm.PackageManager.GET_PERMISSIONS)
+        val declared = info.requestedPermissions.orEmpty().toList()
+        assertTrue("the check reads the SDK's own manifest", declared.contains(Manifest.permission.CAMERA))
+        assertFalse(declared.contains(Manifest.permission.POST_NOTIFICATIONS))
+        assertFalse(declared.contains(Manifest.permission.ACCESS_BACKGROUND_LOCATION))
+    }
+}

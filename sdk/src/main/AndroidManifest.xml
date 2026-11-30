@@ -61,6 +61,23 @@
             android:launchMode="singleTop"
             android:theme="@style/Theme.UseSense" />
 
+        <!-- Address module (Human at Address): the progress screen and the
+             receiver that shows a scheduled reminder. Neither is exported:
+             only this app's own code (UseSenseAddress, a notification it
+             posted, an alarm it set) can reach them. The SDK declares no
+             POST_NOTIFICATIONS permission and no usesense-address intent
+             filter: a host app that uses address steps declares both itself
+             (README, "Address prompts"). -->
+        <activity
+            android:name=".address.AddressProgressActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.UseSense" />
+
+        <receiver
+            android:name=".address.AddressNotificationReceiver"
+            android:exported="false" />
+
         <!-- Hands a camera app the file to write a location step's photo into.
              The SDK's own subclass and authority, so it cannot collide with a
              FileProvider the host app declares. Not exported; access is
