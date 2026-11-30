@@ -392,6 +392,62 @@ internal object CheckInAttestation {
 }
 
 /**
+ * A check-in or door step the server refused for this try only (contract,
+ * "Refusals of a check-in"): nothing was recorded and the person may try
+ * again. The run is not ended: it is read again and the step stays, with
+ * the words below (FS2). Out of a run the same codes, plus the
+ * init-session's limits, get their own words and never cost the token
+ * (FS3).
+ */
+internal object HaaRefusal {
+    val CODES = setOf("consent_required", "session_invalid", "session_used", "window_ended")
+
+    @JvmStatic
+    fun isRefusal(e: FlowError): Boolean = e.serverCode in CODES
+
+    @JvmStatic
+    fun checkInText(code: String?): String = when (code) {
+        "consent_required" -> "We do not have your permission for check-ins. Start the check-in again to give it."
+        "session_invalid" -> "Your selfie took too long to reach us. Please take the check-in again."
+        "session_used" -> "That selfie was already used for a check-in. Please take the check-in again with a new selfie."
+        "window_ended" -> "This address check has ended, so this check-in was not taken."
+        else -> "This check-in did not go through. Please try again."
+    }
+
+    @JvmStatic
+    fun doorText(code: String?): String = when (code) {
+        "consent_required" -> "We do not have your permission for photos of the front. Start again to give it."
+        "window_ended" -> "This address check has ended, so these photos were not taken."
+        else -> "These photos did not go through. Please try again."
+    }
+
+    /** Out of a run: the check-in route and its init-session. Null when [code] is not one of these. */
+    @JvmStatic
+    fun outOfRunText(code: String?): String? = when (code) {
+        "consent_required", "session_invalid", "session_used", "window_ended" -> checkInText(code)
+        "rate_limited" -> "You have started as many check-ins as allowed today. Please try again tomorrow."
+        "window_not_ready" -> "Your address check has not started yet. Please try again later."
+        else -> null
+    }
+
+    /**
+     * Out of a run, whether an error means the window token is gone: only a
+     * 401 (token_invalid or token_expired), another token_ code, or an ended
+     * window. A 403 consent_required, a refused check-in or a network error
+     * never costs the person their token.
+     */
+    @JvmStatic
+    fun forgetsToken(e: FlowError): Boolean {
+        val code = e.serverCode
+        if (code != null) return code.startsWith("token_") || code == "window_ended"
+        return e.code == FlowError.Code.TOKEN_EXPIRED
+    }
+
+    /** The consent grant is awaited before the step goes on; one retry, then this inline message. */
+    const val CONSENT_FAILED = "We could not save your permission. Check your connection and try again."
+}
+
+/**
  * The `door` photo kind (9.6, DR-15 to DR-17): one to three frontage
  * photos from the in-app camera, each tied to a location burst started at
  * the shutter.

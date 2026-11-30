@@ -57,6 +57,8 @@ internal class CheckInScreenState {
     /** The server's result in words, on the RESULT stage. */
     var resultText by mutableStateOf<String?>(null)
     var resultGood by mutableStateOf(false)
+    /** A refused try or a consent that did not save, said on the screen (FS2). */
+    var notice by mutableStateOf<String?>(null)
 }
 
 /**
@@ -87,6 +89,7 @@ internal fun CheckInScreen(
         },
         onPrimary = if (state.stage == CheckInScreenState.Stage.RESULT) onContinue else onStart,
         busy = state.busy,
+        notice = state.notice,
     ) {
         when (state.stage) {
             CheckInScreenState.Stage.INTRO -> {

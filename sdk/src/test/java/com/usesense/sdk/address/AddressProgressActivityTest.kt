@@ -53,6 +53,8 @@ class AddressProgressActivityTest {
         "days":[],"ends_at":"2026-12-06T22:00:00Z","health":{"state":"working"},"next_action":{"kind":"none"},
         "subject_address":{"area":"Yaba","region":"Lagos"},"operator_name":"Old Bank"}"""
     @Volatile private var prompts = """{"prompts":[]}"""
+    @Volatile private var consentStatus = 204
+    @Volatile private var checkInAnswer: MockResponse = MockResponse().setBody("""{"result":"not_at_place","message_key":"check_in.not_at_place"}""")
 
     @Before
     fun setUp() {
@@ -73,12 +75,14 @@ class AddressProgressActivityTest {
                     return when {
                         path.endsWith("/tokens/exchange") -> exchange
                         path.endsWith("/progress") && request.getHeader("Authorization") == "Bearer obs_old" -> MockResponse().setBody(progressOld)
+                        path.endsWith("/progress") && progress == "__403__" -> MockResponse().setResponseCode(403).setBody("""{"error":"no","code":"forbidden"}""")
                         path.endsWith("/progress") -> MockResponse().setBody(progress)
                         path.endsWith("/prompts") -> MockResponse().setBody(prompts)
                         path.endsWith("/handled") -> MockResponse().setResponseCode(204)
                         path.endsWith("/check-ins/init-session") -> initSession
-                        path.endsWith("/check-ins") -> MockResponse().setBody("""{"result":"not_at_place","message_key":"check_in.not_at_place"}""")
-                        path.endsWith("/consents") || path.endsWith("/stop") -> MockResponse().setResponseCode(204)
+                        path.endsWith("/check-ins") -> checkInAnswer
+                        path.endsWith("/consents") -> MockResponse().setResponseCode(consentStatus)
+                        path.endsWith("/stop") -> MockResponse().setResponseCode(204)
                         else -> MockResponse().setResponseCode(404)
                     }
                 }
@@ -473,6 +477,56 @@ class AddressProgressActivityTest {
             assertEquals(setOf("burst", "session_id"), body.keys().asSequence().toSet())
         } finally {
             com.usesense.sdk.flows.CheckInAttestation.tokenSource = before
+        }
+    }
+
+    @Test
+    fun `an out-of-run check-in refused for want of consent says so and keeps the window token (FS3)`() {
+        checkInAnswer = MockResponse().setResponseCode(403).setBody("""{"error":"no grant","code":"consent_required"}""")
+        val controller = startOutOfRunCheckIn()
+        waitFor("the face capture") { com.usesense.sdk.ui.CaptureLaunches.allForTest().isNotEmpty() }
+        com.usesense.sdk.ui.CaptureLaunches.allForTest().single().callback!!
+            .onSuccess(com.usesense.sdk.UseSenseResult("ses_1", "enrollment", null, "APPROVE", "t"))
+        waitFor("the notice") { controller.get().state().notice != null }
+        assertEquals(com.usesense.sdk.flows.HaaRefusal.checkInText("consent_required"), controller.get().state().notice)
+        assertEquals("the token is kept", "obs_tok", AddressStore(app).tokenFor("win_1")!!.token)
+        assertNull(controller.get().state().checkInStatus)
+    }
+
+    @Test
+    fun `an out-of-run init-session at today's limit says so (FS3)`() {
+        initSession = MockResponse().setResponseCode(429).setBody("""{"error":"limit","code":"rate_limited"}""")
+        val controller = startOutOfRunCheckIn()
+        waitFor("the notice") { controller.get().state().notice != null }
+        assertEquals("You have started as many check-ins as allowed today. Please try again tomorrow.", controller.get().state().notice)
+        assertNotNull(AddressStore(app).tokenFor("win_1"))
+    }
+
+    @Test
+    fun `a 403 on progress does not forget the window token (FS3)`() {
+        hold(AddressToken("obs_held", "win_1", null, 0, api()))
+        val held = progress
+        progress = "__403__"
+        try {
+            val a = launch(null)
+            waitFor("the error") { a.state().error != null }
+            assertNotNull("a 403 keeps the token", AddressStore(app).tokenFor("win_1"))
+        } finally {
+            progress = held
+        }
+    }
+
+    @Test
+    fun `the out-of-run check-in consent is awaited, retried once, and the selfie waits for it (FS2)`() {
+        consentStatus = 500
+        try {
+            val controller = startOutOfRunCheckIn()
+            waitFor("the notice") { controller.get().state().notice != null }
+            assertEquals(com.usesense.sdk.flows.HaaRefusal.CONSENT_FAILED, controller.get().state().notice)
+            assertEquals(2, requests.count { it.path!!.endsWith("/consents") })
+            assertTrue("no selfie without the grant", requests.none { it.path!!.endsWith("/check-ins/init-session") })
+        } finally {
+            consentStatus = 204
         }
     }
 }

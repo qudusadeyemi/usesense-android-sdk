@@ -332,4 +332,19 @@ class HaaCaptureKindsTest {
         assertNull(CheckInCapture.environmentOf("staging"))
         assertNull(CheckInCapture.decodeOutOfRunSession(JSONObject("""{"session_id":"s"}""")).attestationNonce)
     }
+
+    @Test
+    fun `out of a run only a 401, a token_ code or an ended window costs the token (FS3)`() {
+        assertTrue(HaaRefusal.forgetsToken(FlowsClient.translate(401, "token_invalid", "x")))
+        assertTrue(HaaRefusal.forgetsToken(FlowsClient.translate(401, "token_expired", "x")))
+        assertTrue(HaaRefusal.forgetsToken(FlowsClient.translate(401, null, "x")))
+        assertTrue(HaaRefusal.forgetsToken(FlowError(FlowError.Code.TOKEN_EXPIRED, "x", "window_ended")))
+        assertFalse(HaaRefusal.forgetsToken(FlowsClient.translate(403, "consent_required", "x")))
+        assertFalse(HaaRefusal.forgetsToken(FlowsClient.translate(403, null, "x")))
+        assertFalse(HaaRefusal.forgetsToken(FlowsClient.translate(409, "session_used", "x")))
+        assertFalse(HaaRefusal.forgetsToken(FlowsClient.translate(429, "rate_limited", "x")))
+        assertEquals("You have started as many check-ins as allowed today. Please try again tomorrow.", HaaRefusal.outOfRunText("rate_limited"))
+        assertEquals(HaaRefusal.checkInText("consent_required"), HaaRefusal.outOfRunText("consent_required"))
+        assertNull(HaaRefusal.outOfRunText("internal"))
+    }
 }

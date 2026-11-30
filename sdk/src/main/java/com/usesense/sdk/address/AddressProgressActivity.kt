@@ -292,16 +292,25 @@ internal class AddressProgressActivity : ComponentActivity() {
         state.checkInResult = null
         state.notice = null
         state.checkInStatus = "Checking where you are"
-        // Our screen came first (PR-3): the grant is recorded, best effort, before any prompt.
-        workScope.launch(Dispatchers.IO) {
-            runCatching {
-                AddressClient(token.apiBaseUrl).consent(token, "address.check_in", "granted", CHECK_IN_COPY_VERSION, com.usesense.sdk.flows.ConsentLocale.tag(), CHECK_IN_SCREEN)
+        // Our screen came first (PR-3). The grant is on file before any prompt or
+        // selfie: the server refuses a check-in without it (FS2, FS3). One retry.
+        lifecycleScope.launch {
+            val client = AddressClient(token.apiBaseUrl)
+            var ok = false
+            for (attempt in 0 until 2) {
+                ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        client.consent(token, "address.check_in", "granted", CHECK_IN_COPY_VERSION, com.usesense.sdk.flows.ConsentLocale.tag(), CHECK_IN_SCREEN)
+                    }.isSuccess
+                }
+                if (ok) break
             }
+            if (!ok) return@launch endCheckIn(state, com.usesense.sdk.flows.HaaRefusal.CONSENT_FAILED)
+            val missing = com.usesense.sdk.flows.LocationFixer.requestable(this@AddressProgressActivity).filter {
+                androidx.core.content.ContextCompat.checkSelfPermission(this@AddressProgressActivity, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            }
+            if (missing.isNotEmpty()) askCheckInLocation.launch(missing.toTypedArray()) else runCheckInBurst()
         }
-        val missing = com.usesense.sdk.flows.LocationFixer.requestable(this).filter {
-            androidx.core.content.ContextCompat.checkSelfPermission(this, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
-        }
-        if (missing.isNotEmpty()) askCheckInLocation.launch(missing.toTypedArray()) else runCheckInBurst()
     }
 
     private fun runCheckInBurst() {
@@ -337,7 +346,9 @@ internal class AddressProgressActivity : ComponentActivity() {
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Throwable) {
-            return endCheckIn(state, "We could not start the check-in. Check your connection and try again.")
+            // FS3: say what the server said (no grant, today's limit, not started yet), never forget the token here.
+            val said = (e as? FlowError)?.let { com.usesense.sdk.flows.HaaRefusal.outOfRunText(it.serverCode) }
+            return endCheckIn(state, said ?: "We could not start the check-in. Check your connection and try again.")
         }
         // A15: the face capture runs in the window's environment, as the server says; never AUTO.
         val environment = com.usesense.sdk.flows.CheckInCapture.environmentOf(extra.environment)
@@ -628,7 +639,9 @@ internal class AddressProgressActivity : ComponentActivity() {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                return endCheckIn(state, "We could not send your check-in. Check your connection and try again.")
+                // FS3: a refusal of this try gets its own words; the token is kept.
+                val said = (e as? FlowError)?.let { com.usesense.sdk.flows.HaaRefusal.outOfRunText(it.serverCode) }
+                return endCheckIn(state, said ?: "We could not send your check-in. Check your connection and try again.")
             }
             val result = com.usesense.sdk.flows.CheckInCapture.decodeResult(answer)
             state.checkInStatus = null
@@ -686,7 +699,7 @@ internal class AddressProgressActivity : ComponentActivity() {
                 prompts?.let { AddressNotifications.schedule(app, store, LocalPrompt.decodeList(it, now, window)) }
                 AddressNotifications.reschedule(app, store)
             } catch (e: FlowError) {
-                if (e.code == FlowError.Code.TOKEN_EXPIRED || e.code == FlowError.Code.TOKEN_INVALID) {
+                if (com.usesense.sdk.flows.HaaRefusal.forgetsToken(e)) {
                     // SDK-8: a revoked or expired token is forgotten with what it scheduled.
                     AddressNotifications.cancelWindow(app, store, window)
                     store.clearToken(window)

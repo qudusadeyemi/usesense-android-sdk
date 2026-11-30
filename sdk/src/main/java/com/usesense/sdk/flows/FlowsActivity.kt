@@ -1969,14 +1969,20 @@ internal class FlowsActivity : ComponentActivity() {
         doorCameraAsked = false
     }
 
-    /** Records a consent grant from our own screen (PR-1). Best effort: the step never waits on it. */
-    private fun recordConsentAsync(purpose: String, textVersion: String, screenId: String) {
+    /**
+     * Records a consent grant from our own screen and waits for the 204
+     * (FS2: the server refuses a check-in or door photo with no grant on
+     * file). One retry; false when it still did not go through.
+     */
+    private suspend fun recordConsentAwaited(purpose: String, textVersion: String, screenId: String): Boolean {
         val runClient = client
-        lifecycleScope.launch {
-            withContext(Dispatchers.IO) {
-                runCatching { runClient.recordAddressConsent(purpose, "granted", textVersion, screenId, ConsentLocale.tag()) }
+        repeat(2) {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching { runClient.recordAddressConsent(purpose, "granted", textVersion, screenId, ConsentLocale.tag()) }.isSuccess
             }
+            if (ok) return true
         }
+        return false
     }
 
     private fun installAddressSurface(config: AddressCaptureConfig) {
@@ -2101,14 +2107,25 @@ internal class FlowsActivity : ComponentActivity() {
         val state = checkInState ?: return
         if (state.busy) return
         state.busy = true
+        state.notice = null
         checkInToolId = toolId
-        recordConsentAsync(CheckInCapture.CONSENT_PURPOSE, CheckInCapture.COPY_VERSION, CheckInCapture.CONSENT_SCREEN)
-        val missing = LocationFixer.requestable(this).filterNot(::isGranted)
-        if (LocationFixer(this).currentGrant().canLocate || missing.isEmpty()) {
-            runCheckInBurst()
-        } else {
-            haaPermissionFor = CheckInCapture.CAPABILITY
-            requestHaaPermissions.launch(missing.toTypedArray())
+        lifecycleScope.launch {
+            // The grant is on file before anything else happens (FS2).
+            if (!recordConsentAwaited(CheckInCapture.CONSENT_PURPOSE, CheckInCapture.COPY_VERSION, CheckInCapture.CONSENT_SCREEN)) {
+                if (checkInState === state) {
+                    state.busy = false
+                    state.notice = HaaRefusal.CONSENT_FAILED
+                }
+                return@launch
+            }
+            if (checkInState !== state) return@launch
+            val missing = LocationFixer.requestable(this@FlowsActivity).filterNot(::isGranted)
+            if (LocationFixer(this@FlowsActivity).currentGrant().canLocate || missing.isEmpty()) {
+                runCheckInBurst()
+            } else {
+                haaPermissionFor = CheckInCapture.CAPABILITY
+                requestHaaPermissions.launch(missing.toTypedArray())
+            }
         }
     }
 
@@ -2148,6 +2165,10 @@ internal class FlowsActivity : ComponentActivity() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: FlowError) {
+                if (HaaRefusal.isRefusal(e)) {
+                    refusedCheckIn(state, e.serverCode)
+                    return@launch
+                }
                 removeCheckInChrome()
                 reportError(e)
                 return@launch
@@ -2169,6 +2190,27 @@ internal class FlowsActivity : ComponentActivity() {
             state.resultGood = CheckInCapture.isGood(outcome)
             state.busy = false
             state.stage = CheckInScreenState.Stage.RESULT
+        }
+    }
+
+    /**
+     * FS2: a check-in refused for this try (consent_required, session_invalid,
+     * session_used, window_ended). The run is read again; if it still waits
+     * on the check-in, the person stays on it with the reason and the next
+     * try starts a new face session. Otherwise the run goes on as it says.
+     */
+    private suspend fun refusedCheckIn(state: CheckInScreenState, code: String?) {
+        val fresh = runCatching { withContext(Dispatchers.IO) { client.get() } }.getOrNull()
+        if (fresh != null) view = fresh
+        if (checkInState !== state) return
+        if (view?.pendingAction is PendingAction.CaptureCheckIn) {
+            state.stage = CheckInScreenState.Stage.INTRO
+            state.busy = false
+            state.status = null
+            state.notice = HaaRefusal.checkInText(code)
+        } else {
+            removeCheckInChrome()
+            render()
         }
     }
 
@@ -2227,7 +2269,17 @@ internal class FlowsActivity : ComponentActivity() {
     /** After our screen (PR-3): the consent, then the camera and location prompts. */
     private fun startDoor() {
         val state = doorState ?: return
-        recordConsentAsync(DoorPhotoCapture.CONSENT_PURPOSE, DoorPhotoCapture.COPY_VERSION, DoorPhotoCapture.CONSENT_SCREEN)
+        lifecycleScope.launch {
+            // The grant is on file before the camera (FS2).
+            if (!recordConsentAwaited(DoorPhotoCapture.CONSENT_PURPOSE, DoorPhotoCapture.COPY_VERSION, DoorPhotoCapture.CONSENT_SCREEN)) {
+                if (doorState === state) state.notice = HaaRefusal.CONSENT_FAILED
+                return@launch
+            }
+            if (doorState === state) doorAfterConsent(state)
+        }
+    }
+
+    private fun doorAfterConsent(state: DoorScreenState) {
         val camera = android.Manifest.permission.CAMERA
         if (!isGranted(camera) && doorCameraAsked && !shouldShowRequestPermissionRationale(camera)) {
             // Refused for good: only Settings can change it.
@@ -2413,6 +2465,20 @@ internal class FlowsActivity : ComponentActivity() {
             throw e
         } catch (e: FlowError) {
             if (doorState !== state) return
+            if (HaaRefusal.isRefusal(e)) {
+                // FS2: refused for this try. Read the run again and stay on the step if it still waits.
+                val fresh = runCatching { withContext(Dispatchers.IO) { client.get() } }.getOrNull()
+                if (fresh != null) view = fresh
+                if (doorState !== state) return
+                if (view?.pendingAction is PendingAction.CaptureDoor) {
+                    state.notice = HaaRefusal.doorText(e.serverCode)
+                    state.stage = if (state.photos.isEmpty()) DoorScreenState.Stage.INTRO else DoorScreenState.Stage.REVIEW
+                } else {
+                    removeDoorChrome()
+                    render()
+                }
+                return
+            }
             if (e.code == Code.INVALID_INPUT || e.code == Code.NETWORK_UNAVAILABLE) {
                 state.notice = if (e.code == Code.INVALID_INPUT) e.message else "We could not send the photos. Check your connection and try again."
                 state.stage = if (state.photos.isEmpty()) DoorScreenState.Stage.INTRO else DoorScreenState.Stage.REVIEW

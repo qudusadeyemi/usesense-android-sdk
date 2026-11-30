@@ -47,6 +47,8 @@ class FlowsActivityHaaTest {
 
     @Volatile private var onAdvance: () -> MockResponse = { ok(view("step_b", """{"kind":"capture","capture":"form","fields":["x"]}""")) }
     @Volatile private var currentView: String = ""
+    @Volatile private var consentStatus: Int = 204
+
     /** A slow run read (GET), to test deadlines. */
     @Volatile private var runReadDelayMs: Long = 0
     private val documentCount = java.util.concurrent.atomic.AtomicInteger(0)
@@ -75,7 +77,7 @@ class FlowsActivityHaaTest {
                     return when {
                         bare.endsWith("/advance") -> onAdvance()
                         bare.endsWith("/documents") -> ok("""{"document_id":"doc_${documentCount.incrementAndGet()}","status":"stored"}""")
-                        bare.endsWith("/address/consents") -> MockResponse().setResponseCode(204)
+                        bare.endsWith("/address/consents") -> MockResponse().setResponseCode(consentStatus)
                         bare.endsWith("/address/profiles/NG") -> ok(
                             """{"country":"NG","profile":{"country":"NG","levels":[{"level":1,"label":"State","input":"picked"},
                                {"level":2,"label":"LGA","input":"picked"}],"fields":["street","area","directions"],"postcode":null,
@@ -332,7 +334,8 @@ class FlowsActivityHaaTest {
         assertNull("no prompt before our screen", shadowOf(activity).lastRequestedPermission)
 
         FlowsActivity::class.java.getDeclaredMethod("startDoor").apply { isAccessible = true }.invoke(activity)
-        waitFor("the consent") { requests.any { it.second.endsWith("/address/consents") } }
+        waitFor("the camera prompt, once the consent is on file") { shadowOf(activity).lastRequestedPermission != null }
+        assertTrue(requests.any { it.second.endsWith("/address/consents") })
         assertTrue(shadowOf(activity).lastRequestedPermission!!.requestedPermissions.contains(Manifest.permission.CAMERA))
         assertEquals("address.door_capture", JSONObject(requests.single { it.second.endsWith("/address/consents") }.third).getString("purpose"))
     }
@@ -621,5 +624,65 @@ class FlowsActivityHaaTest {
             CheckInAttestation.tokenSource = beforeSource
             CheckInAttestation.totalWaitMs = beforeWait
         }
+    }
+
+    // ── FS2: the grant awaited, and refusals of one try ─────────────────────
+
+    private fun startCheckInNow(activity: FlowsActivity) =
+        FlowsActivity::class.java.getDeclaredMethod("startCheckIn", String::class.java).apply { isAccessible = true }.invoke(activity, "residency_digital")
+
+    @Test
+    fun `a check-in waits for its consent to be on file, retries once, then says so and stays (FS2)`() {
+        declare(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+        consentStatus = 500
+        currentView = view("step_c", checkInAction)
+        val activity = launch().get()
+        waitFor("the check-in surface") { activity.read<Any?>("checkInState") != null }
+        val state: com.usesense.sdk.ui.compose.screens.CheckInScreenState = activity.read("checkInState")
+        startCheckInNow(activity)
+        waitFor("the notice") { state.notice != null }
+        assertEquals(HaaRefusal.CONSENT_FAILED, state.notice)
+        assertEquals("one try and one retry", 2, requests.count { it.second.endsWith("/address/consents") })
+        assertNull("no system prompt without the grant", shadowOf(activity).lastRequestedPermission)
+        assertEquals(com.usesense.sdk.ui.compose.screens.CheckInScreenState.Stage.INTRO, state.stage)
+        assertFalse(state.busy)
+        assertEquals(emptyList<String>(), recorder.events.toList())
+
+        consentStatus = 204
+        startCheckInNow(activity)
+        waitFor("the location prompt after the grant") { shadowOf(activity).lastRequestedPermission != null }
+    }
+
+    @Test
+    fun `a check-in refused for this try re-reads the run and stays on the step with the reason (FS2)`() {
+        for ((status, code) in listOf(403 to "consent_required", 422 to "session_invalid", 409 to "session_used")) {
+            requests.clear()
+            recorder.events.clear()
+            currentView = view("step_c", checkInAction)
+            onAdvance = { MockResponse().setResponseCode(status).setBody("""{"error":"refused","code":"$code"}""") }
+            val activity = launch().get()
+            submitCheckIn(activity, HaaBurst.encode("b_1", emptyList()))
+            val state: com.usesense.sdk.ui.compose.screens.CheckInScreenState = activity.read("checkInState")
+            waitFor("the notice for $code") { state.notice != null }
+            assertEquals(code, HaaRefusal.checkInText(code), state.notice)
+            assertEquals(com.usesense.sdk.ui.compose.screens.CheckInScreenState.Stage.INTRO, state.stage)
+            assertTrue("the run was read again", requests.count { it.first == "GET" && it.second.contains("/flow-runs/fr_1") && !it.second.contains("/address/") } >= 2)
+            assertEquals("the run is not ended for $code", emptyList<String>(), recorder.events.toList())
+            assertFalse(activity.isFinishing)
+        }
+    }
+
+    @Test
+    fun `door photos refused for this try stay on the step with the reason, keeping the photos (FS2)`() {
+        currentView = view("step_d", doorAction)
+        onAdvance = { MockResponse().setResponseCode(403).setBody("""{"error":"no grant","code":"consent_required"}""") }
+        val activity = launch().get()
+        val state = doorWithPhotos(activity, 1)
+        send(activity, state)
+        waitFor("the notice") { state.notice != null }
+        assertEquals(HaaRefusal.doorText("consent_required"), state.notice)
+        assertEquals(com.usesense.sdk.ui.compose.screens.DoorScreenState.Stage.REVIEW, state.stage)
+        assertEquals(1, state.photos.size)
+        assertEquals(emptyList<String>(), recorder.events.toList())
     }
 }
