@@ -153,7 +153,16 @@ class FlowsClient(
      * lets the server reuse a Device Trust check from earlier in the run only
      * when it came from this device.
      */
-    fun initSession(toolId: String?, deviceBinding: JSONObject? = null, purpose: String? = null): CreateSessionResponse {
+    fun initSession(toolId: String?, deviceBinding: JSONObject? = null): CreateSessionResponse =
+        initSessionFor(toolId, deviceBinding, null)
+
+    /**
+     * [initSession] with the session's `purpose` (`check_in` for a
+     * check-in's selfie). Internal, so the public [initSession] keeps the
+     * exact signature it shipped with: adding a parameter to it, even a
+     * defaulted one, removes the JVM method compiled callers link against.
+     */
+    internal fun initSessionFor(toolId: String?, deviceBinding: JSONObject?, purpose: String?): CreateSessionResponse {
         val body = JSONObject().apply {
             toolId?.let { put("toolId", it) }
             // `check_in` for a check-in's selfie (haa-phase1-contract.md).

@@ -161,12 +161,27 @@ class FlowsClientTest {
         )
         val seen = mutableListOf<Request>()
         val client = FlowsClient("fr_1", "t", "https://api.usesense.ai", mockClient(200, session) { seen.add(it) })
-        client.initSession("residency_digital", null, CheckInCapture.FACE_PURPOSE)
+        client.initSessionFor("residency_digital", null, CheckInCapture.FACE_PURPOSE)
         client.initSession("face_liveness_enrollment")
         fun bodyOf(r: Request) = JSONObject(okio.Buffer().also { r.body!!.writeTo(it) }.readUtf8())
         assertEquals("/v1/sdk/flow-runs/fr_1/init-session", seen[0].url.encodedPath)
         assertEquals("check_in", bodyOf(seen[0]).getString("purpose"))
         assertFalse(bodyOf(seen[1]).has("purpose"))
+    }
+
+    @Test
+    fun `initSession keeps the JVM methods it shipped with, so compiled callers still link (A11)`() {
+        val response = com.usesense.sdk.api.models.CreateSessionResponse::class.java
+        val m = FlowsClient::class.java.getMethod("initSession", String::class.java, JSONObject::class.java)
+        assertEquals(response, m.returnType)
+        // Kotlin callers that used the default compiled against the synthetic method.
+        val d = FlowsClient::class.java.getMethod(
+            "initSession\$default", FlowsClient::class.java, String::class.java, JSONObject::class.java,
+            Int::class.javaPrimitiveType, Any::class.java,
+        )
+        assertEquals(response, d.returnType)
+        val public = FlowsClient::class.java.methods.filter { it.name == "initSession" || it.name == "initSession\$default" }.map { it.parameterCount }.sorted()
+        assertEquals("no other public initSession shape", listOf(2, 5), public)
     }
 
     @Test

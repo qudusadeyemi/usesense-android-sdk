@@ -1524,7 +1524,7 @@ internal class FlowsActivity : ComponentActivity() {
             try {
                 // Same-device proof for a Device Trust check earlier in the run (never blocks).
                 val binding = withContext(Dispatchers.IO) { collectDeviceBinding() }
-                val response = withContext(Dispatchers.IO) { client.initSession(toolId, binding, purpose) }
+                val response = withContext(Dispatchers.IO) { client.initSessionFor(toolId, binding, purpose) }
                 // No version segment here: every path in UseSenseApiService
                 // carries its own. Appending "/v1" produced `/v1/v1/...`,
                 // which the server rejected before reading the request body --
@@ -1587,7 +1587,7 @@ internal class FlowsActivity : ComponentActivity() {
                 // the consumed one: it re-runs init-session for this step.
                 val runClient = client
                 val refreshSession: suspend () -> com.usesense.sdk.api.models.CreateSessionResponse = {
-                    withContext(Dispatchers.IO) { runClient.initSession(toolId, collectDeviceBinding(), purpose) }
+                    withContext(Dispatchers.IO) { runClient.initSessionFor(toolId, collectDeviceBinding(), purpose) }
                 }
                 HostedPageActivity.startWithPrebuiltSession(
                     context = this@FlowsActivity,
