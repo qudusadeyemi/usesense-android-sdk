@@ -205,7 +205,7 @@ UseSenseFlows.run(
 )
 ```
 
-`run` presents a full-screen Activity and calls back once, on the main thread. Optional parameters: `apiBaseUrl`, `appearance` and `copy` (see [White-labeling](#white-labeling-appearance--copy)).
+`run` presents a full-screen, portrait Activity and calls back once, on the main thread. The callback lives in your process: if the system kills your app's process while the runner is in the background (for example while the camera app is open), the runner closes when the person returns and no callback is delivered. The run is not lost; start it again with the same `flowRunId` and a valid token, or rely on the webhook. Optional parameters: `apiBaseUrl`, `appearance` and `copy` (see [White-labeling](#white-labeling-appearance--copy)).
 
 **3. The result.** `FlowRunResult.state` is one of:
 
@@ -756,14 +756,20 @@ If you want to control the permission UX, request `CAMERA` permission yourself b
 
 ### Location (Flow location steps)
 
-The SDK also declares foreground location, used only when a Flow contains a location step:
+**The SDK declares no location permission.** If your app does not use location steps, there is nothing to do: your manifest, your Play listing and your Data safety form are unaffected, the runner does not announce the `location_v1` capability, and the server never sends your app a location step.
+
+**Action required if you want location steps:** declare the permissions in your own app manifest.
 
 ```xml
-<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
 <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
 ```
 
-On a location step the runner explains why it wants the location, and shows the system prompt only when the person taps **Share my location**. It then reads the position once (a burst of up to 5 readings, 20 seconds at most by default) and stops. It never requests `ACCESS_BACKGROUND_LOCATION`, uses the platform `LocationManager` (no Google Play services location dependency), and nothing is read outside a location step.
+- Declare **both** for a precise fix. Coarse alone also works and gives an approximate fix (about 2 km).
+- Fine **without** coarse is not enough on Android 12 and later (the system does not reliably show a prompt for it), so the runner treats that app as not supporting location steps.
+- Then declare location in your Play Console Data safety form (collected, not shared, used for fraud prevention and identity verification).
+
+With the permissions declared, `UseSenseFlows.run` announces `location_v1` and renders the step. On a location step the runner explains why it wants the location, and shows the system prompt only when the person taps **Share my location**. It then reads the position once (a burst of readings, 20 seconds at most by default) and stops. It never requests `ACCESS_BACKGROUND_LOCATION`, uses the platform `LocationManager` (no Google Play services location dependency), listens only while the step is on screen, and reads nothing outside a location step.
 
 The step never fails because of location. Every answer lets the person continue:
 
@@ -772,23 +778,16 @@ The step never fails because of location. Every answer lets the person continue:
 | Precise | Position read | Coordinates and the accuracy achieved |
 | Approximate only | Position read; "Use precise location" offered once | Coordinates and the (wide) accuracy achieved |
 | Denied | "Share my location" offered again | The typed details only |
+| Prompt dismissed without an answer | "Share my location" offered again | The typed details only |
 | Denied permanently | "Open Settings" offered | The typed details only |
 | Location off, or no fix in time | "Try again" offered | The typed details only |
+| Mock location provider detected | "Try again" offered; no position is sent | The typed details only |
 
-A reading from a mock location provider is sent, flagged as unattested, not blocked.
+`attested` is always sent as `false`: the SDK does not hardware-attest a position.
 
-**If your app does not use location steps**, remove both permissions so they do not appear on your Play listing. The runner then stops announcing the `location_v1` capability and the server skips location steps for your app:
+A location step can also offer an optional photo of the building, taken with the camera app (or picked from the gallery when there is no camera app or the camera is refused). For that the SDK manifest has a `<queries>` entry for `android.media.action.IMAGE_CAPTURE` and a private `FileProvider` (`${applicationId}.usesense.fileprovider`, the SDK's own subclass, so it does not clash with a `FileProvider` your app declares). The photo is scaled down before upload and its temporary file is removed afterwards.
 
-```xml
-<manifest xmlns:tools="http://schemas.android.com/tools" ...>
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" tools:node="remove" />
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" tools:node="remove" />
-</manifest>
-```
-
-If you keep them, declare location in your Play Console Data safety form (collected, not shared, used for fraud prevention and identity verification).
-
-A location step can also offer an optional photo of the building. For that the SDK manifest adds a `<queries>` entry for `android.media.action.IMAGE_CAPTURE` and a private `FileProvider` (`${applicationId}.usesense.fileprovider`, the SDK's own subclass, so it does not clash with a `FileProvider` your app declares).
+Only the runner Activity (`UseSenseFlows.run`) renders location steps. A `FlowsClient` you drive yourself does not announce `location_v1` and is never sent one.
 
 ## Server-Side Webhook Verification
 
