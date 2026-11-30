@@ -13,6 +13,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -94,7 +95,7 @@ class FrontagePhotoTest {
         val frame = Bitmap.createBitmap(3200, 2400, Bitmap.Config.ARGB_8888)
         file.outputStream().use { frame.compress(Bitmap.CompressFormat.JPEG, 95, it) }
 
-        val upload = FrontagePhoto.prepareUpload(app, Uri.fromFile(file))
+        val upload = FrontagePhoto.prepareUpload(app, Uri.fromFile(file))!!
 
         assertEquals("image/jpeg", upload.mimeType)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -103,24 +104,84 @@ class FrontagePhotoTest {
         assertEquals(1200, bounds.outHeight)
     }
 
+    /** A 3200x2400 frame, red on its left half and blue on its right. */
+    private fun sidewaysFrame(orientation: Int): java.io.File {
+        val file = FrontagePhoto.newCaptureFile(app)
+        val frame = Bitmap.createBitmap(3200, 2400, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(frame)
+        val paint = android.graphics.Paint()
+        paint.color = android.graphics.Color.RED
+        canvas.drawRect(0f, 0f, 1600f, 2400f, paint)
+        paint.color = android.graphics.Color.BLUE
+        canvas.drawRect(1600f, 0f, 3200f, 2400f, paint)
+        file.outputStream().use { frame.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+        ExifInterface(file.path).apply {
+            setAttribute(ExifInterface.TAG_ORIENTATION, orientation.toString())
+            saveAttributes()
+        }
+        return file
+    }
+
+    private fun decode(upload: FrontagePhoto.Upload): Bitmap =
+        BitmapFactory.decodeByteArray(upload.bytes, 0, upload.bytes.size)
+
+    private fun isRed(pixel: Int) = android.graphics.Color.red(pixel) > 180 && android.graphics.Color.blue(pixel) < 80
+    private fun isBlue(pixel: Int) = android.graphics.Color.blue(pixel) > 180 && android.graphics.Color.red(pixel) < 80
+
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun `a photo taken on its side is turned upright before upload`() {
         // Re-encoding drops the EXIF orientation, so the pixels are rotated.
+        // Rotated 90 degrees clockwise, the left (red) half ends up on top.
+        // A rotation the wrong way would put blue there.
+        val upload = FrontagePhoto.prepareUpload(app, Uri.fromFile(sidewaysFrame(ExifInterface.ORIENTATION_ROTATE_90)))!!
+
+        val out = decode(upload)
+        assertEquals(1200, out.width)
+        assertEquals(1600, out.height)
+        assertTrue("top is the old left edge", isRed(out.getPixel(600, 200)))
+        assertTrue("bottom is the old right edge", isBlue(out.getPixel(600, 1400)))
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `a photo taken on its other side is turned the other way`() {
+        val upload = FrontagePhoto.prepareUpload(app, Uri.fromFile(sidewaysFrame(ExifInterface.ORIENTATION_ROTATE_270)))!!
+
+        val out = decode(upload)
+        assertEquals(1200, out.width)
+        assertEquals(1600, out.height)
+        assertTrue(isBlue(out.getPixel(600, 200)))
+        assertTrue(isRed(out.getPixel(600, 1400)))
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `an upside-down photo is turned over and an upright one is left alone`() {
+        val flipped = decode(FrontagePhoto.prepareUpload(app, Uri.fromFile(sidewaysFrame(ExifInterface.ORIENTATION_ROTATE_180)))!!)
+        assertEquals(1600, flipped.width)
+        assertTrue(isBlue(flipped.getPixel(200, 600)))
+        assertTrue(isRed(flipped.getPixel(1400, 600)))
+        val upright = decode(FrontagePhoto.prepareUpload(app, Uri.fromFile(sidewaysFrame(ExifInterface.ORIENTATION_NORMAL)))!!)
+        assertTrue(isRed(upright.getPixel(200, 600)))
+        assertTrue(isBlue(upright.getPixel(1400, 600)))
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `a file that is not an image is refused, never uploaded raw`() {
         val file = FrontagePhoto.newCaptureFile(app)
-        val frame = Bitmap.createBitmap(3200, 2400, Bitmap.Config.ARGB_8888)
-        file.outputStream().use { frame.compress(Bitmap.CompressFormat.JPEG, 95, it) }
-        ExifInterface(file.path).apply {
-            setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_ROTATE_90.toString())
-            saveAttributes()
-        }
+        file.writeBytes(ByteArray(64 * 1024) { (it % 251).toByte() })
 
-        val upload = FrontagePhoto.prepareUpload(app, Uri.fromFile(file))
+        assertNull(FrontagePhoto.prepareUpload(app, Uri.fromFile(file)))
+    }
 
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(upload.bytes, 0, upload.bytes.size, bounds)
-        assertEquals(1200, bounds.outWidth)
-        assertEquals(1600, bounds.outHeight)
+    @Test
+    fun `a photo over the size cap is refused`() {
+        assertNull(FrontagePhoto.acceptable(ByteArray(FrontagePhoto.MAX_UPLOAD_BYTES + 1)))
+        assertNull(FrontagePhoto.acceptable(ByteArray(0)))
+        assertNotNull(FrontagePhoto.acceptable(ByteArray(FrontagePhoto.MAX_UPLOAD_BYTES)))
+        assertNull(FrontagePhoto.acceptable(ByteArray(11), maxBytes = 10))
     }
 
     @Test
@@ -132,10 +193,42 @@ class FrontagePhotoTest {
     }
 
     @Test
-    fun `capture files are removed once they are no longer needed`() {
-        val file = FrontagePhoto.newCaptureFile(app)
-        FrontagePhoto.clear(app)
-        assertFalse(file.exists())
+    fun `only the uploaded capture file is removed`() {
+        val uploaded = FrontagePhoto.newCaptureFile(app)
+        val other = java.io.File(uploaded.parentFile, "frontage-other.jpg").apply { writeBytes(byteArrayOf(1)) }
+
+        FrontagePhoto.delete(FrontagePhoto.captureFile(app, Uri.fromFile(uploaded)))
+
+        assertFalse(uploaded.exists())
+        assertTrue("another capture's file is not this upload's to delete", other.exists())
+    }
+
+    @Test
+    fun `a gallery pick or a file outside the capture directory is never deleted`() {
+        val outside = java.io.File(app.cacheDir, "host-app-file.jpg").apply { writeBytes(byteArrayOf(1)) }
+        assertNull(FrontagePhoto.captureFile(app, Uri.fromFile(outside)))
+        assertNull(FrontagePhoto.captureFile(app, Uri.parse("content://media/external/images/media/42")))
+        FrontagePhoto.delete(null)
+        assertTrue(outside.exists())
+    }
+
+    @Test
+    fun `stale capture files are swept, the pending and the recent ones kept`() {
+        val now = System.currentTimeMillis()
+        val dir = FrontagePhoto.newCaptureFile(app).parentFile!!
+        val stale = java.io.File(dir, "frontage-stale.jpg").apply { writeBytes(byteArrayOf(1)); setLastModified(now - 2 * 60 * 60 * 1000L) }
+        val pendingOld = java.io.File(dir, "frontage-pending.jpg").apply { writeBytes(byteArrayOf(1)); setLastModified(now - 2 * 60 * 60 * 1000L) }
+        val recent = java.io.File(dir, "frontage-recent.jpg").apply { writeBytes(byteArrayOf(1)); setLastModified(now - 60 * 1000L) }
+
+        FrontagePhoto.clearStale(app, keep = pendingOld, now = now)
+
+        assertFalse(stale.exists())
+        assertTrue(pendingOld.exists())
+        assertTrue(recent.exists())
+
+        // When the runner finishes nothing is needed any more.
+        FrontagePhoto.clearStale(app, olderThanMs = 0L)
+        assertTrue(dir.listFiles()!!.isEmpty())
     }
 
     @Test

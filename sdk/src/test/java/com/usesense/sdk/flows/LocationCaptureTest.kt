@@ -17,7 +17,7 @@ import org.junit.Test
  */
 class LocationCaptureTest {
 
-    private val lagos = LocationFix(latitude = 6.4281, longitude = 3.4219, accuracyM = 24f, attested = true)
+    private val lagos = LocationFix(latitude = 6.4281, longitude = 3.4219, accuracyM = 24f)
     private val descriptors = mapOf<String, Any>(
         "street_name" to "Adeola Odeku Street",
         "locality" to "Victoria Island",
@@ -55,7 +55,7 @@ class LocationCaptureTest {
         assertEquals(6.4281, out["latitude"])
         assertEquals(3.4219, out["longitude"])
         assertEquals(24, out["accuracy_m"])
-        assertEquals(true, out["attested"])
+        assertEquals(false, out["attested"])
         assertEquals("at_the_door", out["rung"])
         assertEquals("Adeola Odeku Street", out["street_name"])
     }
@@ -84,14 +84,72 @@ class LocationCaptureTest {
     }
 
     @Test
-    fun `a mocked location is submitted as unattested rather than rejected`() {
-        // An unattested fix is a weaker evidence class, not a failure.
-        // Rejecting it would push honest subjects on rooted or unusual
-        // handsets off the ladder entirely.
-        val mocked = lagos.copy(attested = false)
-        val out = LocationCapture.buildInputs(mocked, emptyMap(), CaptureRung.AT_THE_DOOR)
-        assertEquals(false, out["attested"])
-        assertEquals("at_the_door", out["rung"])
+    fun `attested is always false`() {
+        // Nothing on this client is hardware attested, so it never says so:
+        // the same as the iOS and web clients.
+        assertEquals(false, LocationCapture.buildInputs(lagos, emptyMap(), null)["attested"])
+        assertEquals(false, LocationCapture.encodeInputs(lagos, emptyMap(), CaptureRung.AT_THE_DOOR).get("attested"))
+    }
+
+    @Test
+    fun `a mocked fix is not submitted as a position`() {
+        // The wire shape has no mock field, so a mocked position sent with
+        // coordinates would look exactly like a real one. It is treated as no
+        // fix: descriptors only, at the no-fix rung. The step still advances.
+        val out = LocationCapture.buildInputs(lagos.copy(mocked = true), descriptors, CaptureRung.AT_THE_DOOR, "doc_1")
+        assertFalse(out.containsKey("latitude"))
+        assertFalse(out.containsKey("longitude"))
+        assertFalse(out.containsKey("accuracy_m"))
+        assertFalse(out.containsKey("attested"))
+        assertEquals("spoken_description", out["rung"])
+        assertEquals("Victoria Island", out["locality"])
+        assertEquals("doc_1", out["frontage_document_id"])
+    }
+
+    @Test
+    fun `a mocked burst tells the person the location could not be confirmed`() {
+        assertEquals(
+            LocationCaptureState.UNCONFIRMED,
+            LocationCapture.stateForFix(lagos.copy(mocked = true), LocationGrant.PRECISE),
+        )
+        val text = LocationCapture.statusText(LocationCaptureState.UNCONFIRMED)!!
+        assertTrue(text.contains("could not confirm"))
+        assertTrue(text.contains("still continue"))
+        assertEquals(LocationAction.RETRY, LocationCapture.actionFor(LocationCaptureState.UNCONFIRMED))
+    }
+
+    @Test
+    fun `a fix in hand shows as precise or approximate by the grant`() {
+        assertEquals(LocationCaptureState.READY, LocationCapture.stateForFix(lagos, LocationGrant.PRECISE))
+        assertEquals(LocationCaptureState.APPROXIMATE, LocationCapture.stateForFix(lagos, LocationGrant.APPROXIMATE))
+    }
+
+    // ── Reserved keys ────────────────────────────────────────────────────────
+
+    @Test
+    fun `a descriptor can never stand in for a reserved key`() {
+        val hostile = mapOf<String, Any>(
+            "latitude" to "51.5", "longitude" to "-0.12", "accuracy_m" to "1", "attested" to true,
+            "rung" to "agent_visit", "frontage_document_id" to "doc_evil",
+            "lat" to "51.5", "lng" to "-0.12", "accuracyM" to "1",
+            "street_name" to "Adeola Odeku Street",
+        )
+        // With no fix: none of the typed values may reach the server.
+        val noFix = LocationCapture.buildInputs(null, hostile, CaptureRung.AT_THE_DOOR)
+        assertEquals(setOf("street_name", "rung"), noFix.keys)
+        assertEquals("spoken_description", noFix["rung"])
+
+        // With a fix: the device's values, never the typed ones.
+        val withFix = LocationCapture.buildInputs(lagos, hostile, CaptureRung.AT_THE_DOOR, "doc_1")
+        assertEquals(6.4281, withFix["latitude"])
+        assertEquals(3.4219, withFix["longitude"])
+        assertEquals(24, withFix["accuracy_m"])
+        assertEquals(false, withFix["attested"])
+        assertEquals("at_the_door", withFix["rung"])
+        assertEquals("doc_1", withFix["frontage_document_id"])
+        assertFalse(withFix.containsKey("lat"))
+        assertFalse(withFix.containsKey("lng"))
+        assertFalse(withFix.containsKey("accuracyM"))
     }
 
     // ── The frozen wire shape ────────────────────────────────────────────────
@@ -103,7 +161,7 @@ class LocationCaptureTest {
         // location-capture-contract.md section 2, as the old branch sent it:
         // decimal degrees, whole metres, a boolean, the rung's wire string,
         // the descriptors flat beside them. No timestamp, provider, altitude
-        // or mock field exists on this kind; a mocked fix is attested=false.
+        // or mock field exists on this kind, and attested is always false.
         val inputs = LocationCapture.encodeInputs(lagos, descriptors, CaptureRung.AT_THE_DOOR, "doc_1")
         val expected = JSONObject(
             """
@@ -114,7 +172,7 @@ class LocationCaptureTest {
               "latitude": 6.4281,
               "longitude": 3.4219,
               "accuracy_m": 24,
-              "attested": true,
+              "attested": false,
               "rung": "at_the_door"
             }
             """.trimIndent()
@@ -174,8 +232,18 @@ class LocationCaptureTest {
 
     @Test
     fun `never claims a rung higher than it performed`() {
+        // Without a fix: only a description was given.
         val out = LocationCapture.buildInputs(null, emptyMap(), CaptureRung.AGENT_VISIT)
         assertEquals("spoken_description", out["rung"])
+
+        // With a fix: a device fix is at_the_door, whatever the step asked
+        // for. The requested rung is a ceiling, never echoed back.
+        for (asked in CaptureRung.entries) {
+            val reported = LocationCapture.buildInputs(lagos, emptyMap(), asked)["rung"]
+            val expected = if (asked == CaptureRung.SPOKEN_DESCRIPTION) "spoken_description" else "at_the_door"
+            assertEquals("asked for ${asked.wire}", expected, reported)
+        }
+        assertEquals("at_the_door", LocationCapture.buildInputs(lagos, emptyMap(), null)["rung"])
     }
 
     // ── Status copy ──────────────────────────────────────────────────────────
@@ -254,7 +322,7 @@ class LocationCaptureTest {
         val fix = LocationBurst.reduce(listOf(reading(60f), reading(18f, lat = 6.43), reading(35f)))!!
         assertEquals(18f, fix.accuracyM)
         assertEquals(6.43, fix.latitude, 0.0)
-        assertTrue(fix.attested)
+        assertFalse(fix.mocked)
     }
 
     @Test
@@ -285,22 +353,41 @@ class LocationCaptureTest {
     }
 
     @Test
-    fun `one mocked reading makes the whole burst unattested`() {
+    fun `one mocked reading marks the whole burst mocked`() {
         val fix = LocationBurst.reduce(listOf(reading(50f, mock = true), reading(10f)))!!
         assertEquals(10f, fix.accuracyM)
-        assertFalse(fix.attested)
+        assertTrue(fix.mocked)
+        // Also when the mocked reading itself has already been dropped.
+        assertTrue(LocationBurst.reduce(listOf(reading(10f)), sawMock = true)!!.mocked)
     }
 
     @Test
-    fun `a burst is complete at five readings or at the accuracy target`() {
+    fun `without a target a burst is complete at five readings`() {
         val four = List(4) { reading(80f) }
         assertFalse(LocationBurst.isComplete(four, accuracyTargetM = null))
         assertTrue(LocationBurst.isComplete(four + reading(80f), accuracyTargetM = null))
-        assertFalse(LocationBurst.isComplete(four, accuracyTargetM = 50.0))
-        assertTrue(LocationBurst.isComplete(listOf(reading(50f)), accuracyTargetM = 50.0))
-        assertFalse(LocationBurst.isComplete(listOf(reading(null)), accuracyTargetM = 150.0))
         // Unusable readings do not count towards the five.
         assertFalse(LocationBurst.isComplete(List(5) { LocationReading(0.0, 0.0, 5f) }, accuracyTargetM = null))
+    }
+
+    @Test
+    fun `with a target only the target completes the burst`() {
+        // The contract: keep sampling until the target or the wait budget.
+        // Five readings that miss the target are not a reason to stop.
+        assertFalse(LocationBurst.isComplete(List(5) { reading(80f) }, accuracyTargetM = 50.0))
+        assertFalse(LocationBurst.isComplete(List(12) { reading(80f) }, accuracyTargetM = 50.0))
+        assertTrue(LocationBurst.isComplete(listOf(reading(50f)), accuracyTargetM = 50.0))
+        assertFalse(LocationBurst.isComplete(listOf(reading(null)), accuracyTargetM = 150.0))
+    }
+
+    @Test
+    fun `a long burst keeps only its best five readings`() {
+        val readings = listOf(90f, 20f, 70f, 40f, 60f, 30f, 80f).mapIndexed { i, a -> reading(a, lat = 6.40 + i * 0.01) }
+        val kept = LocationBurst.keepBest(readings)
+        assertEquals(listOf(20f, 70f, 40f, 60f, 30f), kept.map { it.accuracyM })
+        assertEquals(20f, LocationBurst.reduce(kept)!!.accuracyM)
+        // Short lists are left alone; unusable readings are dropped.
+        assertEquals(2, LocationBurst.keepBest(listOf(reading(5f), reading(9f), LocationReading(0.0, 0.0, 1f))).size)
     }
 
     @Test
@@ -375,7 +462,7 @@ class LocationCaptureTest {
     fun `an approximate fix is submitted with its real accuracy`() {
         // Reported to the server exactly like any other fix: coordinates plus
         // the accuracy achieved. Nothing on the frozen wire shape changes.
-        val coarse = LocationFix(latitude = 6.43, longitude = 3.42, accuracyM = 2000f, attested = true)
+        val coarse = LocationFix(latitude = 6.43, longitude = 3.42, accuracyM = 2000f)
         val out = LocationCapture.buildInputs(coarse, descriptors, CaptureRung.AT_THE_DOOR)
         assertEquals(6.43, out["latitude"])
         assertEquals(2000, out["accuracy_m"])
@@ -477,5 +564,136 @@ class LocationCaptureTest {
         val withPhoto = LocationCapture.buildInputs(lagos, emptyMap(), CaptureRung.AT_THE_DOOR, "doc_1")
         val without = LocationCapture.buildInputs(lagos, emptyMap(), CaptureRung.AT_THE_DOOR, null)
         assertEquals(without["rung"], withPhoto["rung"])
+    }
+
+    // ── Which apps can run a location step ───────────────────────────────────
+
+    @Test
+    fun `the app opts in by declaring the permissions`() {
+        // The SDK declares neither, so an app that declares none is unaffected.
+        assertFalse(LocationPermissions.supported(fineDeclared = false, coarseDeclared = false, sdkInt = 34))
+        assertFalse(LocationPermissions.supported(false, false, sdkInt = 34, alreadyGranted = true))
+        assertTrue(LocationPermissions.supported(fineDeclared = true, coarseDeclared = true, sdkInt = 34))
+        assertTrue(LocationPermissions.supported(fineDeclared = true, coarseDeclared = true, sdkInt = 28))
+    }
+
+    @Test
+    fun `only one of the two declared never leaves a dead button`() {
+        // Coarse alone: the prompt shows, and the fix is approximate.
+        assertTrue(LocationPermissions.supported(fineDeclared = false, coarseDeclared = true, sdkInt = 34))
+        assertTrue(LocationPermissions.supported(fineDeclared = false, coarseDeclared = true, sdkInt = 28))
+        // Fine alone: fine below Android 12. From Android 12 the system may
+        // not show a prompt for fine without coarse, so the step is not
+        // offered at all, unless the app already holds the grant.
+        assertTrue(LocationPermissions.supported(fineDeclared = true, coarseDeclared = false, sdkInt = 30))
+        assertFalse(LocationPermissions.supported(fineDeclared = true, coarseDeclared = false, sdkInt = 31))
+        assertTrue(LocationPermissions.supported(true, false, sdkInt = 34, alreadyGranted = true))
+    }
+
+    // ── A dismissed prompt is not a final refusal ────────────────────────────
+
+    @Test
+    fun `a refusal the system will prompt for again can be asked again`() {
+        assertTrue(LocationPermissions.canAskAgain(rationaleBefore = false, rationaleAfter = true, promptMs = 4_000))
+        assertTrue(LocationPermissions.canAskAgain(rationaleBefore = true, rationaleAfter = true, promptMs = 4_000))
+    }
+
+    @Test
+    fun `the second refusal is final`() {
+        assertFalse(LocationPermissions.canAskAgain(rationaleBefore = true, rationaleAfter = false, promptMs = 4_000))
+    }
+
+    @Test
+    fun `a prompt the person dismissed can be asked once more`() {
+        // Android 11 and up: dismissing the prompt grants nothing and sets no
+        // rationale, exactly like a final refusal, except that it took time.
+        assertTrue(LocationPermissions.canAskAgain(rationaleBefore = false, rationaleAfter = false, promptMs = 2_500))
+        val grant = LocationPermissions.grant(
+            fineGranted = false,
+            coarseGranted = false,
+            canAskAgain = LocationPermissions.canAskAgain(false, false, 2_500),
+        )
+        assertEquals(LocationGrant.DENIED, grant)
+        assertEquals(LocationAction.ASK, LocationCapture.actionFor(LocationCapture.stateFor(grant)))
+    }
+
+    @Test
+    fun `a prompt the system never showed is a final refusal`() {
+        // It returned at once: the system answered for the person. This is
+        // also what the ask after a dismissal gets when the refusal is final,
+        // so the extra ask can never loop.
+        assertFalse(LocationPermissions.canAskAgain(rationaleBefore = false, rationaleAfter = false, promptMs = 40))
+        val grant = LocationPermissions.grant(false, false, LocationPermissions.canAskAgain(false, false, 40))
+        assertEquals(LocationGrant.PERMANENTLY_DENIED, grant)
+        assertEquals(LocationAction.OPEN_SETTINGS, LocationCapture.actionFor(LocationCapture.stateFor(grant)))
+    }
+
+    // ── A held fix goes stale ────────────────────────────────────────────────
+
+    @Test
+    fun `a fix held for more than two minutes is taken again`() {
+        assertFalse(LocationCapture.isStale(0))
+        assertFalse(LocationCapture.isStale(120_000))
+        assertTrue(LocationCapture.isStale(120_001))
+    }
+
+    // ── Server errors with no field to sit under ─────────────────────────────
+
+    @Test
+    fun `an invalid_input on a key the form does not show is surfaced`() {
+        val fields = listOf("street_name", "locality")
+        assertEquals(
+            "Latitude is out of range.",
+            LocationCapture.unplacedError(mapOf("latitude" to "Latitude is out of range."), fields, "Invalid input"),
+        )
+        // Field errors are shown under their fields, not repeated.
+        assertNull(LocationCapture.unplacedError(mapOf("street_name" to "Required"), fields, "Invalid input"))
+        assertEquals(
+            "Bad rung.",
+            LocationCapture.unplacedError(mapOf("street_name" to "Required", "rung" to "Bad rung."), fields, "Invalid input"),
+        )
+        // No keyed error at all: fall back to the server's message.
+        assertEquals("Invalid input", LocationCapture.unplacedError(emptyMap(), fields, "Invalid input"))
+        assertNull(LocationCapture.unplacedError(emptyMap(), fields, null))
+    }
+
+    // ── One surface per step ─────────────────────────────────────────────────
+
+    @Test
+    fun `the same step rendered again keeps its form`() {
+        val key = FormSurface.key("form", "step_1")
+        // After a server invalid_input, and when a busy run returns the same view.
+        assertTrue(FormSurface.reuses(key, key, hasStepId = true, afterInvalidInput = true))
+        assertTrue(FormSurface.reuses(key, key, hasStepId = true, afterInvalidInput = false))
+    }
+
+    @Test
+    fun `two form steps in a row each get their own form`() {
+        // The fix for the second form step never rendering its fields.
+        val first = FormSurface.key("form", "step_1")
+        val second = FormSurface.key("form", "step_2")
+        assertFalse(FormSurface.reuses(first, second, hasStepId = true, afterInvalidInput = false))
+    }
+
+    @Test
+    fun `form then location, location then form and two location steps are all fresh surfaces`() {
+        val form = FormSurface.key("form", "step_1")
+        val location = FormSurface.key("location", "step_2")
+        val location2 = FormSurface.key("location", "step_3")
+        assertFalse(FormSurface.reuses(form, location, hasStepId = true, afterInvalidInput = false))
+        assertFalse(FormSurface.reuses(location, form, hasStepId = true, afterInvalidInput = false))
+        assertFalse(FormSurface.reuses(location, location2, hasStepId = true, afterInvalidInput = false))
+        // Same kind on the same step id but a different kind key never matches.
+        assertFalse(FormSurface.reuses(FormSurface.key("form", "s"), FormSurface.key("location", "s"), true, false))
+        // Nothing on screen: always a new surface.
+        assertFalse(FormSurface.reuses(null, form, hasStepId = true, afterInvalidInput = true))
+    }
+
+    @Test
+    fun `without a step id a form is only reused for an invalid_input re-render`() {
+        // Two steps of one kind cannot be told apart, so do not guess.
+        val key = FormSurface.key("location", null)
+        assertFalse(FormSurface.reuses(key, key, hasStepId = false, afterInvalidInput = false))
+        assertTrue(FormSurface.reuses(key, key, hasStepId = false, afterInvalidInput = true))
     }
 }

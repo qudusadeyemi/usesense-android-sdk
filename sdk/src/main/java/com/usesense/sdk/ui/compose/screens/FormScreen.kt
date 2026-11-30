@@ -82,7 +82,19 @@ class FormState(val fields: List<FormField>, serverErrors: Map<String, String> =
      * An optional extra action offered below the fields, used by location
      * capture to offer a frontage photo. Never gates the continue button.
      */
-    class SecondaryAction(val title: String, val hint: String? = null, val perform: () -> Unit)
+    class SecondaryAction(
+        val title: String,
+        val hint: String? = null,
+        /** False while the action is running: shown, but not tappable. */
+        val enabled: Boolean = true,
+        val perform: () -> Unit,
+    )
+
+    /**
+     * A problem with the submit that belongs to no field on the form, e.g. a
+     * server `invalid_input` on a key the form does not show.
+     */
+    var notice by mutableStateOf<String?>(null)
     var secondaryAction by mutableStateOf<SecondaryAction?>(null)
 
     /** Raw value the runner validates/coerces: Boolean for checkbox, String otherwise. */
@@ -152,16 +164,24 @@ fun FormScreen(
                         }
                     }
                 }
+                state.notice?.let { notice ->
+                    Spacer(Modifier.height(10.dp))
+                    Text(notice, style = USType.body.copy(fontSize = 13.sp), color = colors.criticalText)
+                }
                 Spacer(Modifier.height(18.dp))
                 state.secondaryAction?.let { secondary ->
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .border(1.dp, colors.border, RoundedCornerShape(12.dp))
-                            .clickable { secondary.perform() }
+                            .clickable(enabled = secondary.enabled) { secondary.perform() }
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                     ) {
-                        Text(secondary.title, style = USType.body.copy(fontSize = 15.sp), color = brand)
+                        Text(
+                            secondary.title,
+                            style = USType.body.copy(fontSize = 15.sp),
+                            color = if (secondary.enabled) brand else colors.mutedForeground,
+                        )
                         secondary.hint?.let {
                             Spacer(Modifier.height(4.dp))
                             Text(it, style = USType.body.copy(fontSize = 12.sp), color = colors.mutedForeground)

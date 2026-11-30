@@ -88,7 +88,7 @@ class LocationFixerTest {
         val (fix, state) = results.last()
         assertEquals(LocationCaptureState.READY, state)
         assertEquals(6.4281, fix!!.latitude, 0.0)
-        assertTrue(fix.attested)
+        assertTrue(!fix.mocked)
     }
 
     @Test
@@ -237,16 +237,196 @@ class LocationFixerTest {
 
     @Test
     @Config(sdk = [34])
-    fun `a mocked reading is submitted unattested, not rejected`() {
+    fun `a mocked reading leaves the burst with no position to submit`() {
         val results = startPrecise()
         val mocked = reading(LocationManager.GPS_PROVIDER, 6.4281, 3.4219, 8f).apply { isMock = true }
 
         shadowOf(manager).simulateLocation(mocked)
         idle()
 
-        val fix = results.single().first!!
-        assertEquals(false, fix.attested)
-        assertEquals(false, LocationCapture.buildInputs(fix, emptyMap(), null)["attested"])
+        val (fix, state) = results.single()
+        assertEquals(LocationCaptureState.UNCONFIRMED, state)
+        assertTrue(fix!!.mocked)
+        val inputs = LocationCapture.buildInputs(fix, emptyMap(), null)
+        assertTrue(!inputs.containsKey("latitude"))
+        assertEquals("spoken_description", inputs["rung"])
+
+        // A clean reading afterwards does not launder the burst.
+        gps(5f)
+        assertEquals(LocationCaptureState.UNCONFIRMED, results.last().second)
+        assertTrue(results.last().first!!.mocked)
+    }
+
+    @Test
+    @Config(sdk = [30])
+    fun `below Android 12 the mock flag is read from isFromMockProvider`() {
+        // Location.isMock does not exist before API 31.
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        enable(LocationManager.GPS_PROVIDER)
+        val results = mutableListOf<Pair<LocationFix?, LocationCaptureState>>()
+        LocationFixer(app).start(20_000, null) { fix, state -> results += fix to state }
+        val mocked = reading(LocationManager.GPS_PROVIDER, 6.4281, 3.4219, 8f)
+        Location::class.java.getMethod("setIsFromMockProvider", Boolean::class.javaPrimitiveType).invoke(mocked, true)
+        @Suppress("DEPRECATION")
+        assertTrue(mocked.isFromMockProvider)
+
+        shadowOf(manager).simulateLocation(mocked)
+        idle()
+
+        assertEquals(LocationCaptureState.UNCONFIRMED, results.single().second)
+        assertTrue(results.single().first!!.mocked)
+    }
+
+    @Test
+    @Config(sdk = [30])
+    fun `below Android 12 a clean reading is not flagged`() {
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        enable(LocationManager.GPS_PROVIDER)
+        val results = mutableListOf<Pair<LocationFix?, LocationCaptureState>>()
+        LocationFixer(app).start(20_000, null) { fix, state -> results += fix to state }
+
+        gps(8f)
+
+        assertEquals(LocationCaptureState.READY, results.single().second)
+        assertTrue(!results.single().first!!.mocked)
+    }
+
+    @Test
+    @Config(sdk = [31])
+    fun `from Android 12 an approximate grant listens to network, fused and GPS`() {
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION)
+        enable(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+        shadowOf(manager).setProviderEnabled(LocationManager.FUSED_PROVIDER, true)
+        val results = mutableListOf<Pair<LocationFix?, LocationCaptureState>>()
+
+        LocationFixer(app).start(20_000, null) { fix, state -> results += fix to state }
+
+        for (provider in listOf(LocationManager.NETWORK_PROVIDER, LocationManager.FUSED_PROVIDER, LocationManager.GPS_PROVIDER)) {
+            assertEquals(provider, 1, shadowOf(manager).getLocationRequests(provider).size)
+        }
+        shadowOf(manager).simulateLocation(reading(LocationManager.FUSED_PROVIDER, 6.43, 3.42, 2000f))
+        idle()
+        assertEquals(LocationCaptureState.APPROXIMATE, results.single().second)
+    }
+
+    @Test
+    @Config(sdk = [34])
+    fun `with a target unmet, five readings do not end the burst`() {
+        // The contract: keep sampling until the target or the wait budget.
+        val results = startPrecise(accuracyTargetM = 10.0, maxWaitMs = 20_000)
+
+        for (accuracy in listOf(90f, 60f, 70f, 40f, 80f, 50f, 30f)) gps(accuracy)
+
+        assertTrue("still sampling after seven readings", listeningToGps)
+        assertEquals(7, results.size)
+        assertEquals(30f, results.last().first!!.accuracyM)
+
+        gps(9f)
+        assertTrue("the target ends it", !listeningToGps)
+        assertEquals(9f, results.last().first!!.accuracyM)
+    }
+
+    @Test
+    @Config(sdk = [34])
+    fun `with a target unmet the clock ends the burst with the best fix`() {
+        val results = startPrecise(accuracyTargetM = 10.0, maxWaitMs = 5_000)
+
+        for (accuracy in listOf(90f, 60f, 70f, 40f, 80f, 50f)) gps(accuracy)
+        assertTrue(listeningToGps)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(5_000))
+
+        assertTrue(!listeningToGps)
+        assertEquals(40f, results.last().first!!.accuracyM)
+        assertEquals(LocationCaptureState.READY, results.last().second)
+    }
+
+    // ── What the host app declares ───────────────────────────────────────────
+
+    private fun declare(vararg permissions: String) {
+        shadowOf(app.packageManager).getInternalMutablePackageInfo(app.packageName).requestedPermissions =
+            arrayOf(*permissions)
+    }
+
+    @Test
+    @Config(sdk = [34])
+    fun `the SDK manifest declares no location permission`() {
+        // Product decision: the host app declares them if it wants location
+        // steps. An app that does not is unaffected: no capability, no step.
+        assertEquals(false to false, LocationFixer.declared(app))
+        assertTrue(!LocationFixer.supported(app))
+        assertTrue(LocationFixer.requestable(app).isEmpty())
+        assertEquals(listOf("device_signals_v1"), LocationCapture.runnerCapabilities(LocationFixer.supported(app)))
+    }
+
+    @Test
+    @Config(sdk = [34])
+    fun `an app that declares both is asked for both and gets the capability`() {
+        declare(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+        assertTrue(LocationFixer.supported(app))
+        assertEquals(
+            listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+            LocationFixer.requestable(app).toList(),
+        )
+        assertEquals(
+            listOf("device_signals_v1", "location_v1"),
+            LocationCapture.runnerCapabilities(LocationFixer.supported(app)),
+        )
+    }
+
+    @Test
+    @Config(sdk = [34])
+    fun `an app that declares only coarse is asked only for coarse`() {
+        declare(Manifest.permission.ACCESS_COARSE_LOCATION)
+        assertTrue(LocationFixer.supported(app))
+        assertEquals(listOf(Manifest.permission.ACCESS_COARSE_LOCATION), LocationFixer.requestable(app).toList())
+    }
+
+    @Test
+    @Config(sdk = [34])
+    fun `an app that declares only fine on Android 12 or later is not offered the step`() {
+        declare(Manifest.permission.ACCESS_FINE_LOCATION)
+        assertTrue(!LocationFixer.supported(app))
+        // Unless it already holds the grant and needs no prompt.
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        assertTrue(LocationFixer.supported(app))
+    }
+
+    // ── Surviving a recreated runner ─────────────────────────────────────────
+
+    @Test
+    @Config(sdk = [34])
+    fun `a form snapshot round-trips through the instance state`() {
+        val snapshot = FormSnapshot(
+            key = FormSurface.key("location", "step_2"),
+            values = mapOf("street_name" to "Adeola Odeku Street", "locality" to "Victoria Island"),
+            booleans = mapOf("is_owner" to true),
+            location = LocationSnapshot(
+                fix = LocationFix(6.4281, 3.4219, 24f, mocked = false),
+                fixHeldAtMs = 123_456L,
+                frontageDocumentId = "doc_1",
+                preciseUpgradeOffered = true,
+            ),
+        )
+        val parcel = android.os.Parcel.obtain()
+        snapshot.toBundle().writeToParcel(parcel, 0)
+        parcel.setDataPosition(0)
+        val restored = FormSnapshot.fromBundle(android.os.Bundle.CREATOR.createFromParcel(parcel))
+        parcel.recycle()
+
+        assertEquals(snapshot, restored)
+    }
+
+    @Test
+    @Config(sdk = [34])
+    fun `a snapshot with no fix and a plain form snapshot round-trip`() {
+        val noFix = FormSnapshot("location:s", emptyMap(), emptyMap(), LocationSnapshot(null, 0L, null, false))
+        assertEquals(noFix, FormSnapshot.fromBundle(noFix.toBundle()))
+        val noAccuracy = noFix.copy(location = LocationSnapshot(LocationFix(6.4, 3.4, null, mocked = true), 5L, null, false))
+        assertEquals(noAccuracy, FormSnapshot.fromBundle(noAccuracy.toBundle()))
+        val form = FormSnapshot("form:s", mapOf("email" to "a@b.c"), emptyMap(), null)
+        assertEquals(form, FormSnapshot.fromBundle(form.toBundle()))
+        assertNull(FormSnapshot.fromBundle(null))
+        assertNull(FormSnapshot.fromBundle(android.os.Bundle()))
     }
 
     @Test

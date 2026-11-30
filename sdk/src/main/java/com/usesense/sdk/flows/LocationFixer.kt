@@ -1,6 +1,7 @@
 package com.usesense.sdk.flows
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
@@ -44,7 +45,13 @@ internal class LocationFixer(private val context: Context) {
     private var finished = false
     private var callback: ((LocationFix?, LocationCaptureState) -> Unit)? = null
     private val listening = LinkedHashSet<String>()
-    private val readings = ArrayList<LocationReading>()
+    private var readings: List<LocationReading> = emptyList()
+
+    /** A mocked reading was seen, possibly one keepBest has since dropped. */
+    private var sawMock = false
+
+    /** True while the burst is listening for readings. */
+    val isRunning: Boolean get() = !finished && listener != null && listening.isNotEmpty()
 
     /**
      * What the app holds right now. A refusal reads as [LocationGrant.DENIED]:
@@ -68,6 +75,9 @@ internal class LocationFixer(private val context: Context) {
      * [onResult] runs on the main thread: once per improvement with the best
      * fix so far, or once with no fix and the reason there is none.
      */
+    // The permission is checked through currentGrant() just below, and held
+    // by the host app: the SDK manifest declares no location permission.
+    @SuppressLint("MissingPermission")
     fun start(maxWaitMs: Int, accuracyTargetM: Double?, onResult: (LocationFix?, LocationCaptureState) -> Unit) {
         callback = onResult
 
@@ -98,8 +108,12 @@ internal class LocationFixer(private val context: Context) {
                 // that is stale is not part of the burst: keep listening.
                 val reading = readingFrom(location)
                 if (finished || !LocationBurst.accepts(reading)) return
-                readings.add(reading)
-                deliver(LocationBurst.reduce(readings), found)
+                if (reading.mock) sawMock = true
+                // Bounded: a burst still waiting for its target keeps its best five.
+                readings = LocationBurst.keepBest(readings + reading)
+                val fix = LocationBurst.reduce(readings, sawMock)
+                // A burst that saw a mock provider has no position to submit.
+                deliver(fix, if (fix?.mocked == true) LocationCaptureState.UNCONFIRMED else found)
                 if (LocationBurst.isComplete(readings, accuracyTargetM)) stop()
             }
 
@@ -153,21 +167,36 @@ internal class LocationFixer(private val context: Context) {
     }
 
     companion object {
-        /**
-         * True when the app's merged manifest declares fine or coarse
-         * location. A host app that does not use location steps can remove
-         * both with tools:node="remove"; the runner then does not announce
-         * the capability.
-         */
-        fun permissionDeclared(context: Context): Boolean {
+        /** Which of (fine, coarse) the app's merged manifest declares. */
+        fun declared(context: Context): Pair<Boolean, Boolean> {
             val requested = runCatching {
                 context.packageManager
                     .getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
                     .requestedPermissions
-            }.getOrNull() ?: return false
-            return requested.any {
-                it == Manifest.permission.ACCESS_FINE_LOCATION || it == Manifest.permission.ACCESS_COARSE_LOCATION
-            }
+            }.getOrNull() ?: return false to false
+            return (Manifest.permission.ACCESS_FINE_LOCATION in requested) to
+                (Manifest.permission.ACCESS_COARSE_LOCATION in requested)
+        }
+
+        /**
+         * True when the host app has opted in to location steps by declaring
+         * the location permissions. The SDK's own manifest declares neither,
+         * so by default the runner does not announce the capability and the
+         * server never sends the step.
+         */
+        fun supported(context: Context): Boolean {
+            val (fine, coarse) = declared(context)
+            val granted = LocationFixer(context).currentGrant().canLocate
+            return LocationPermissions.supported(fine, coarse, Build.VERSION.SDK_INT, granted)
+        }
+
+        /** The permissions to ask for: only the ones the app declares. */
+        fun requestable(context: Context): Array<String> {
+            val (fine, coarse) = declared(context)
+            return listOfNotNull(
+                Manifest.permission.ACCESS_FINE_LOCATION.takeIf { fine },
+                Manifest.permission.ACCESS_COARSE_LOCATION.takeIf { coarse },
+            ).toTypedArray()
         }
     }
 
@@ -179,11 +208,9 @@ internal class LocationFixer(private val context: Context) {
     /**
      * Turns a platform reading into a burst reading.
      *
-     * A mocked location is kept and flagged rather than rejected: the fix is
-     * submitted with `attested = false`. It records a weaker evidence class,
-     * and rejecting it outright would push honest subjects on rooted or
-     * unusual handsets off the ladder entirely, which the capture strategy
-     * explicitly forbids.
+     * A mocked reading is flagged, not thrown away here: the flag makes the
+     * whole burst unconfirmed, so no position is submitted for it. The person
+     * still continues with what they typed; the step never fails.
      */
     private fun readingFrom(location: Location): LocationReading {
         val mocked = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

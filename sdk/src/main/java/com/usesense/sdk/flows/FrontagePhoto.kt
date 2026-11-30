@@ -74,15 +74,49 @@ internal object FrontagePhoto {
     @JvmStatic
     fun wasCaptured(saved: Boolean, file: File?): Boolean = saved && file != null && file.length() > 0L
 
-    /** Removes every capture file. They are only needed until the upload returns. */
+    /** The capture file behind [uri], when it is one of ours. Null for a gallery pick. */
     @JvmStatic
-    fun clear(context: Context) {
-        captureDir(context).listFiles()?.forEach { runCatching { it.delete() } }
+    fun captureFile(context: Context, uri: Uri): File? {
+        if (uri.scheme != "file") return null
+        val file = File(uri.path ?: return null)
+        return file.takeIf { it.parentFile?.canonicalPath == captureDir(context).canonicalPath }
+    }
+
+    /** Removes one capture file: it is only needed until its own upload returns. */
+    @JvmStatic
+    fun delete(file: File?) {
+        if (file != null) runCatching { file.delete() }
+    }
+
+    /** A capture file older than this was left behind by a run that is gone. */
+    const val STALE_AFTER_MS = 60L * 60L * 1000L
+
+    /**
+     * Removes capture files nobody is waiting for: every file except [keep]
+     * that is older than [olderThanMs] (0 removes them all). Run when the
+     * runner starts, for files a recreated or killed runner left behind, and
+     * when it finishes.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun clearStale(
+        context: Context,
+        keep: File? = null,
+        olderThanMs: Long = STALE_AFTER_MS,
+        now: Long = System.currentTimeMillis(),
+    ) {
+        captureDir(context).listFiles()?.forEach { file ->
+            if (file.path == keep?.path) return@forEach
+            if (now - file.lastModified() >= olderThanMs) runCatching { file.delete() }
+        }
     }
 
     /** Longest edge of the uploaded photo, in pixels. */
     const val MAX_EDGE = 1600
     private const val JPEG_QUALITY = 85
+
+    /** The largest photo this client will send, after re-encoding. */
+    const val MAX_UPLOAD_BYTES = 3 * 1024 * 1024
 
     /** What is sent to the document endpoint. */
     class Upload(val bytes: ByteArray, val mimeType: String)
@@ -111,26 +145,24 @@ internal object FrontagePhoto {
      * Reads the photo and makes it small enough to upload: a camera's full
      * frame is several megabytes, and base64 adds a third again. Scaled to
      * [MAX_EDGE] and re-encoded as JPEG, turned upright first because the
-     * re-encode drops the EXIF orientation. An image that cannot be decoded
-     * is sent as it is, for the server to judge.
+     * re-encode drops the EXIF orientation.
+     *
+     * Returns null for anything that is not a photo this client can bound:
+     * a file that does not decode as an image, or one still over
+     * [MAX_UPLOAD_BYTES] after re-encoding. Nothing is ever uploaded raw, so
+     * an arbitrary or oversized file can never reach the server from here.
      */
     @JvmStatic
-    fun prepareUpload(context: Context, uri: Uri): Upload {
+    fun prepareUpload(context: Context, uri: Uri): Upload? {
         val resolver = context.contentResolver
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-        val decoded = if (bounds.outWidth > 0 && bounds.outHeight > 0) {
-            val options = BitmapFactory.Options().apply {
-                inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight)
-            }
-            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
-        } else {
-            null
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight)
         }
-        if (decoded == null) {
-            val raw = requireNotNull(resolver.openInputStream(uri)) { "Failed to open photo" }.use { it.readBytes() }
-            return Upload(raw, resolver.getType(uri) ?: "image/jpeg")
-        }
+        val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+            ?: return null
 
         val degrees = runCatching {
             resolver.openInputStream(uri)?.use { rotationDegrees(android.media.ExifInterface(it)) }
@@ -145,8 +177,14 @@ internal object FrontagePhoto {
         upright.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
         if (upright !== decoded) upright.recycle()
         decoded.recycle()
-        return Upload(out.toByteArray(), "image/jpeg")
+        return acceptable(out.toByteArray())?.let { Upload(it, "image/jpeg") }
     }
+
+    /** The encoded photo, or null when it is empty or over the cap. */
+    @JvmStatic
+    @JvmOverloads
+    fun acceptable(bytes: ByteArray, maxBytes: Int = MAX_UPLOAD_BYTES): ByteArray? =
+        bytes.takeIf { it.isNotEmpty() && it.size <= maxBytes }
 
     private fun rotationDegrees(exif: android.media.ExifInterface): Int =
         when (

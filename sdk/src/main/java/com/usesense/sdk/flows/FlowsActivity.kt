@@ -92,7 +92,7 @@ internal class FlowsActivity : ComponentActivity() {
     private var documentChromeView: ComposeView? = null
     private var documentConfirmView: ComposeView? = null
     private var formState: FormState? = null
-    /** The step the form on screen belongs to (see formKeyFor). */
+    /** The step the form on screen belongs to (see FormSurface.key). */
     private var formKey: String? = null
     private var formChromeView: ComposeView? = null
     private var idNumberChromeView: ComposeView? = null
@@ -115,6 +115,12 @@ internal class FlowsActivity : ComponentActivity() {
     /** Per-field server validation errors from the last advance(). Cleared on
      *  the next success so a recovered form does not show stale highlights. */
     private var fieldErrors: Map<String, String> = emptyMap()
+    /** The message of the last invalid_input, for an error no field can show. */
+    private var invalidInputMessage: String? = null
+    /** True only while render() runs for an invalid_input on the current step. */
+    private var afterInvalidInput = false
+    /** The form a recreated runner was showing; applied to the same step only. */
+    private var restoredForm: FormSnapshot? = null
     /** Has the info action's external URL been opened? Drives the primary CTA
      *  copy and the next tap's behaviour (advance vs. open). */
     private var infoOpenUrlPresented = false
@@ -156,13 +162,32 @@ internal class FlowsActivity : ComponentActivity() {
         val cb = UseSenseFlows.pendingCallback
         if (opts == null || cb == null) {
             // Activity was recreated after a process death without going through
-            // UseSenseFlows.run again; safest to just finish silently.
+            // UseSenseFlows.run again; safest to just finish silently. The host's
+            // callback lived in the process that died, so there is nothing left
+            // to report to: the host sees the runner close with no onResult or
+            // onError (documented in the README, "Run a Flow"). The run itself
+            // is untouched on the server and can be resumed with a new call.
+            // Any photo the dead runner was waiting for can no longer be used.
+            FrontagePhoto.clearStale(this, olderThanMs = 0L)
             finish(); return
         }
         options = opts
         callback = cb
         client = FlowsClient(options.flowRunId, options.sdkToken, options.apiBaseUrl)
-        client.capabilities = LocationCapture.runnerCapabilities(LocationFixer.permissionDeclared(this))
+        // Only this Activity can render a location step, and only when the
+        // host app declares the location permissions (the SDK does not).
+        client.capabilities = LocationCapture.runnerCapabilities(LocationFixer.supported(this))
+
+        // What a recreated runner was in the middle of: the camera app writing
+        // a photo, a photo not yet uploaded, and the form the person was on.
+        frontageCaptureFile = savedInstanceState?.getString(STATE_CAPTURE_FILE)?.let { java.io.File(it) }
+        pendingFrontage = savedInstanceState?.getString(STATE_PENDING_URI)?.let { uri ->
+            PendingFrontage(Uri.parse(uri), savedInstanceState.getString(STATE_PENDING_METHOD) ?: CAPTURE_CAMERA)
+        }
+        restoredForm = FormSnapshot.fromBundle(savedInstanceState?.getBundle(STATE_FORM))
+        // Capture files an earlier runner left behind (never the one in use:
+        // it is minutes old at most).
+        FrontagePhoto.clearStale(this, keep = frontageCaptureFile)
 
         installScaffold()
         onBackPressedDispatcher.addCallback(this, leaveUnsupportedStep)
@@ -175,7 +200,45 @@ internal class FlowsActivity : ComponentActivity() {
         // app might re-launch with the same callback before they GC.
         locationFixer?.cancel()
         locationFixer = null
+        // The run is over for this runner: no capture file is needed any more.
+        // A recreation (not finishing) keeps them for the next instance.
+        if (isFinishing) FrontagePhoto.clearStale(this, olderThanMs = 0L)
         super.onDestroy()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        frontageCaptureFile?.let { outState.putString(STATE_CAPTURE_FILE, it.path) }
+        pendingFrontage?.let {
+            outState.putString(STATE_PENDING_URI, it.uri.toString())
+            outState.putString(STATE_PENDING_METHOD, it.method)
+        }
+        val form = formState
+        val key = formKey
+        if (form != null && key != null) {
+            val location = locationSpec?.let {
+                LocationSnapshot(locationFix, locationFixHeldAtMs, frontageDocumentId, preciseUpgradeOffered)
+            }
+            outState.putBundle(
+                STATE_FORM,
+                FormSnapshot(key, form.values.toMap(), form.booleans.toMap(), location).toBundle(),
+            )
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        resumeLocation()
+    }
+
+    override fun onStop() {
+        // No location listener while the runner is not on screen.
+        if (locationFixer?.isRunning == true) {
+            locationFixer?.cancel()
+            locationFixer = null
+            burstPausedByStop = true
+        }
+        super.onStop()
     }
 
     // ── White-label appearance ─────────────────────────────────────────────────
@@ -266,12 +329,19 @@ internal class FlowsActivity : ComponentActivity() {
             val next = withContext(Dispatchers.IO) { client.advance(inputs) }
             view = next
             fieldErrors = emptyMap()
+            invalidInputMessage = null
             render()
         } catch (e: FlowError) {
             if (e.code == Code.INVALID_INPUT) {
                 // Inline per-field errors; do not terminate the run.
                 fieldErrors = e.details
-                render()
+                invalidInputMessage = e.message
+                afterInvalidInput = true
+                try {
+                    render()
+                } finally {
+                    afterInvalidInput = false
+                }
             } else {
                 reportError(e)
             }
@@ -433,12 +503,31 @@ internal class FlowsActivity : ComponentActivity() {
 
     private var locationSpec: LocationCaptureSpec? = null
     private var locationFix: LocationFix? = null
+    /** SystemClock.elapsedRealtime() when [locationFix] was taken. */
+    private var locationFixHeldAtMs = 0L
     private var locationFixer: LocationFixer? = null
+    /** False when the host app does not declare the permissions a prompt needs. */
+    private var locationSupported = true
+    /** The burst was stopped because the runner left the screen. */
+    private var burstPausedByStop = false
+    /** Continue was pressed on a stale fix: submit as soon as the new burst answers. */
+    private var submitWhenLocated = false
     /** The uploaded frontage photo, if the subject provided one. */
     private var frontageDocumentId: String? = null
 
     /** The file the camera app is writing the frontage photo into. */
     private var frontageCaptureFile: java.io.File? = null
+
+    /** A photo that has been taken or picked and is not uploaded yet. */
+    private class PendingFrontage(val uri: Uri, val method: String)
+
+    /**
+     * Held from the moment a photo comes back until its upload returns. After
+     * a recreation the result arrives before the run has been re-read, so the
+     * photo waits here until the location surface is back.
+     */
+    private var pendingFrontage: PendingFrontage? = null
+    private var frontageUploading = false
 
     /**
      * Takes a frontage photo with the camera app and uploads it WITHOUT
@@ -456,13 +545,14 @@ internal class FlowsActivity : ComponentActivity() {
     private val takeFrontagePhoto = registerForActivityResult(
         ActivityResultContracts.TakePicture()
     ) { saved ->
+        // After a recreation this is the path restored in onCreate.
         val file = frontageCaptureFile
         frontageCaptureFile = null
-        if (FrontagePhoto.wasCaptured(saved, file)) {
-            uploadFrontagePhoto(Uri.fromFile(file), CAPTURE_CAMERA)
+        if (file != null && FrontagePhoto.wasCaptured(saved, file)) {
+            deliverFrontage(Uri.fromFile(file), CAPTURE_CAMERA)
         } else {
             // Backing out leaves the form exactly as it was. The subject continues.
-            FrontagePhoto.clear(this)
+            FrontagePhoto.delete(file)
         }
     }
 
@@ -471,7 +561,7 @@ internal class FlowsActivity : ComponentActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         val uri = if (result.resultCode == Activity.RESULT_OK) result.data?.data else null
-        if (uri != null) uploadFrontagePhoto(uri, CAPTURE_UPLOAD)
+        if (uri != null) deliverFrontage(uri, CAPTURE_UPLOAD)
         // Backing out leaves the form exactly as it was. The subject continues.
     }
 
@@ -489,6 +579,10 @@ internal class FlowsActivity : ComponentActivity() {
     /** The approximate-to-precise upgrade is offered once per step. */
     private var preciseUpgradeOffered = false
 
+    /** Read just before the system prompt, to tell a dismissal from a final refusal. */
+    private var rationaleBeforeAsk = false
+    private var askStartedAtMs = 0L
+
     /**
      * Asks for location permission. Registered up front, as Android requires.
      *
@@ -501,24 +595,29 @@ internal class FlowsActivity : ComponentActivity() {
         if (locationSpec != null) onLocationGrant(locationGrantAfterPrompt())
     }
 
+    private fun isGranted(permission: String): Boolean =
+        androidx.core.content.ContextCompat.checkSelfPermission(this, permission) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+
     /**
      * What the person answered, read from the permissions themselves once the
      * prompt has returned. Choosing "Approximate" grants coarse and refuses
-     * fine: that is a grant. With neither granted, the system saying it has no
-     * rationale to show means it will not prompt again (the person chose
-     * "Don't allow" twice, or dismissed the prompt on Android 11 and up), so
-     * the only way left is Settings.
+     * fine: that is a grant. With neither granted, whether the system will
+     * prompt again is worked out by LocationPermissions.canAskAgain: a prompt
+     * the person dismissed without answering (Android 11 and up) is not a
+     * refusal and may be asked once more; only a refusal that is final, or a
+     * prompt the system did not show at all, leads to Settings.
      */
     private fun locationGrantAfterPrompt(): LocationGrant {
-        val fine = android.Manifest.permission.ACCESS_FINE_LOCATION
-        val coarse = android.Manifest.permission.ACCESS_COARSE_LOCATION
-        fun granted(p: String) =
-            androidx.core.content.ContextCompat.checkSelfPermission(this, p) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED
+        val rationaleAfter = LocationFixer.requestable(this).any { shouldShowRequestPermissionRationale(it) }
         return LocationPermissions.grant(
-            fineGranted = granted(fine),
-            coarseGranted = granted(coarse),
-            canAskAgain = shouldShowRequestPermissionRationale(fine) || shouldShowRequestPermissionRationale(coarse),
+            fineGranted = isGranted(android.Manifest.permission.ACCESS_FINE_LOCATION),
+            coarseGranted = isGranted(android.Manifest.permission.ACCESS_COARSE_LOCATION),
+            canAskAgain = LocationPermissions.canAskAgain(
+                rationaleBefore = rationaleBeforeAsk,
+                rationaleAfter = rationaleAfter,
+                promptMs = android.os.SystemClock.elapsedRealtime() - askStartedAtMs,
+            ),
         )
     }
 
@@ -533,13 +632,16 @@ internal class FlowsActivity : ComponentActivity() {
         }
     }
 
+    /** Asks only for what the host app declares: an undeclared permission can never be granted. */
     private fun askForLocation() {
-        requestLocationPermission.launch(
-            arrayOf(
-                android.Manifest.permission.ACCESS_FINE_LOCATION,
-                android.Manifest.permission.ACCESS_COARSE_LOCATION,
-            )
-        )
+        val permissions = LocationFixer.requestable(this)
+        if (permissions.isEmpty()) {
+            showLocationState(null, LocationCaptureState.UNAVAILABLE)
+            return
+        }
+        rationaleBeforeAsk = permissions.any { shouldShowRequestPermissionRationale(it) }
+        askStartedAtMs = android.os.SystemClock.elapsedRealtime()
+        requestLocationPermission.launch(permissions)
     }
 
     private fun performLocationAction(action: LocationAction) {
@@ -557,7 +659,12 @@ internal class FlowsActivity : ComponentActivity() {
                 )
                 runCatching { startActivity(settings) }.onFailure { awaitingLocationSettings = false }
             }
-            LocationAction.RETRY -> startLocationAcquisition()
+            LocationAction.RETRY -> {
+                // A burst that found nothing, or one that saw a mock provider:
+                // start clean rather than keep what it left.
+                locationFix = null
+                startLocationAcquisition()
+            }
         }
     }
 
@@ -566,8 +673,28 @@ internal class FlowsActivity : ComponentActivity() {
         // Back from Settings: if the permission is there now, take the burst.
         if (awaitingLocationSettings && locationSpec != null) {
             awaitingLocationSettings = false
-            if (LocationFixer(this).currentGrant().canLocate) startLocationAcquisition()
+            if (locationFixer?.isRunning != true && LocationFixer(this).currentGrant().canLocate) {
+                startLocationAcquisition()
+            }
         }
+    }
+
+    private fun heldFixAgeMs(): Long = android.os.SystemClock.elapsedRealtime() - locationFixHeldAtMs
+
+    /**
+     * Back on screen. Restart a burst that onStop interrupted before it had a
+     * fix, and take the fix again when the one in hand is too old to still
+     * mean "here, now" (the person left the runner open and came back).
+     */
+    private fun resumeLocation() {
+        if (locationSpec == null || formState == null) return
+        val paused = burstPausedByStop
+        burstPausedByStop = false
+        val stale = locationFix != null && LocationCapture.isStale(heldFixAgeMs())
+        if (stale) locationFix = null
+        if (!stale && !(paused && locationFix == null)) return
+        val grant = LocationFixer(this).currentGrant()
+        if (grant.canLocate) startLocationAcquisition() else showLocationState(null, LocationCaptureState.DENIED)
     }
 
     /**
@@ -586,29 +713,40 @@ internal class FlowsActivity : ComponentActivity() {
      * is the system prompt shown.
      */
     private fun installLocationSurface(spec: LocationCaptureSpec) {
-        val key = formKeyFor("location")
+        val key = FormSurface.key("location", view?.cursorStepId)
         val existing = formState
-        if (existing != null && formKey == key) {
-            // Re-render after a server invalid_input on this same step.
-            existing.errors.clear()
-            existing.errors.putAll(fieldErrors)
-            existing.isBusy = false
+        if (existing != null && FormSurface.reuses(formKey, key, view?.cursorStepId != null, afterInvalidInput)) {
+            // The same step again: a server invalid_input, or a busy run.
+            refreshForm(existing)
             return
         }
-        // A form left by the step before this one: it is not ours to reuse.
+        // A form left by the step before this one (a form, or another location
+        // step): not ours to reuse. This also clears that step's fix and photo.
         removeFormChrome()
         locationSpec = spec
+        locationSupported = LocationFixer.supported(this)
 
         val state = FormState(spec.descriptorFields, fieldErrors)
-        // Offered, never required. The continue button is not held by it.
-        if (spec.requireFrontagePhoto) {
-            state.secondaryAction = FormState.SecondaryAction(
-                title = "Add a photo of the building",
-                hint = "Optional. Helps us recognise the place later.",
-            ) { launchFrontagePicker() }
+        // After a recreation: what the person had typed, the fix in hand and
+        // the photo already uploaded, but only if this is the same step.
+        val snapshot = takeRestoredForm(key)
+        snapshot?.let { applySnapshot(it, state) }
+        snapshot?.location?.let { loc ->
+            locationFix = loc.fix
+            locationFixHeldAtMs = loc.fixHeldAtMs
+            frontageDocumentId = loc.frontageDocumentId
+            preciseUpgradeOffered = loc.preciseUpgradeOffered
         }
         formState = state
         formKey = key
+        // Offered, never required. The continue button is not held by it.
+        if (spec.requireFrontagePhoto) {
+            if (frontageDocumentId != null) {
+                showFrontageRow("Photo added", "Tap to take it again.")
+            } else {
+                showFrontageRow("Add a photo of the building", "Optional. Helps us recognise the place later.")
+            }
+        }
         val c = mergedCopy()
         val defaultTitle = if (spec.descriptorFields.isEmpty()) "Confirm where you are" else "Where do you live?"
         val view = ComposeView(this).apply {
@@ -630,10 +768,46 @@ internal class FlowsActivity : ComponentActivity() {
             ),
         )
 
-        if (LocationFixer(this).currentGrant().canLocate) {
-            startLocationAcquisition()
+        val grant = LocationFixer(this).currentGrant()
+        val held = locationFix?.takeIf { grant.canLocate && !LocationCapture.isStale(heldFixAgeMs()) }
+        locationFix = held
+        when {
+            held != null -> showLocationState(held, LocationCapture.stateForFix(held, grant))
+            grant.canLocate -> startLocationAcquisition()
+            // The server sent a location step to an app that cannot be asked
+            // (it should not: the capability is not declared). Say so, offer nothing.
+            !locationSupported -> showLocationState(null, LocationCaptureState.UNAVAILABLE)
+            else -> showLocationState(null, LocationCaptureState.RATIONALE)
+        }
+
+        // A photo that came back while the runner was being recreated.
+        if (spec.requireFrontagePhoto) uploadPendingFrontage() else dropPendingFrontage()
+    }
+
+    /** The restored form if it belongs to the step with [key]; it is used once. */
+    private fun takeRestoredForm(key: String): FormSnapshot? {
+        val snapshot = restoredForm
+        restoredForm = null
+        return snapshot?.takeIf { it.key == key }
+    }
+
+    private fun applySnapshot(snapshot: FormSnapshot, state: FormState) {
+        val keys = state.fields.map { it.key }.toSet()
+        snapshot.values.forEach { (k, v) -> if (k in keys) state.values[k] = v }
+        snapshot.booleans.forEach { (k, v) -> if (k in keys) state.booleans[k] = v }
+    }
+
+    /** The same step rendered again: keep the form, refresh what the server said. */
+    private fun refreshForm(form: FormState) {
+        form.errors.clear()
+        form.errors.putAll(fieldErrors)
+        form.isBusy = false
+        // An error no field on the form can show would otherwise be invisible:
+        // the person presses Continue and nothing appears to happen.
+        form.notice = if (afterInvalidInput) {
+            LocationCapture.unplacedError(fieldErrors, form.fields.map { it.key }, invalidInputMessage)
         } else {
-            showLocationState(null, LocationCaptureState.RATIONALE)
+            null
         }
     }
 
@@ -643,6 +817,7 @@ internal class FlowsActivity : ComponentActivity() {
         locationFixer?.cancel()
         val fixer = LocationFixer(this)
         locationFixer = fixer
+        burstPausedByStop = false
         if (locationFix == null) showLocationState(null, LocationCaptureState.ACQUIRING)
         fixer.start(spec.maxWaitMs, spec.accuracyTargetM) { fix, state ->
             // A late callback from a burst that was replaced or torn down.
@@ -650,7 +825,12 @@ internal class FlowsActivity : ComponentActivity() {
             // A second burst that found nothing does not erase the first one's fix.
             if (fix != null || locationFix == null) {
                 locationFix = fix
+                locationFixHeldAtMs = android.os.SystemClock.elapsedRealtime()
                 showLocationState(fix, state)
+            }
+            if (submitWhenLocated) {
+                submitWhenLocated = false
+                submitLocation()
             }
         }
     }
@@ -659,9 +839,14 @@ internal class FlowsActivity : ComponentActivity() {
         val form = formState ?: return
         form.statusLine = LocationCapture.statusText(state, fix?.accuracyM)
         form.statusIsGood = state == LocationCaptureState.READY || state == LocationCaptureState.APPROXIMATE
-        val canAskPrecise = !preciseUpgradeOffered && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
-        form.statusAction = LocationCapture.actionFor(state, canAskPrecise)?.let { action ->
-            FormState.SecondaryAction(title = action.label) { performLocationAction(action) }
+        // The precise upgrade needs the fine permission declared by the host.
+        val canAskPrecise = !preciseUpgradeOffered &&
+            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S &&
+            LocationFixer.declared(this).first
+        // No action when the app cannot be prompted: a button that does nothing is worse than none.
+        val action = if (locationSupported) LocationCapture.actionFor(state, canAskPrecise) else null
+        form.statusAction = action?.let {
+            FormState.SecondaryAction(title = it.label) { performLocationAction(it) }
         }
     }
 
@@ -671,19 +856,17 @@ internal class FlowsActivity : ComponentActivity() {
         locationFixer = null
         locationSpec = null
         locationFix = null
+        locationFixHeldAtMs = 0L
         frontageDocumentId = null
         awaitingLocationSettings = false
         preciseUpgradeOffered = false
+        burstPausedByStop = false
+        submitWhenLocated = false
     }
-
-    /**
-     * Identifies the step a form surface belongs to, so a re-render of the
-     * same step refreshes it in place while a different step gets its own.
-     */
-    private fun formKeyFor(kind: String): String = "$kind:${view?.cursorStepId}"
 
     /** Camera first, since the subject is photographing the dwelling. */
     private fun launchFrontagePicker() {
+        if (frontageUploading) return
         val camera = android.Manifest.permission.CAMERA
         val declared = runCatching {
             packageManager.getPackageInfo(packageName, android.content.pm.PackageManager.GET_PERMISSIONS)
@@ -692,8 +875,7 @@ internal class FlowsActivity : ComponentActivity() {
         val source = FrontagePhoto.source(
             hasCameraApp = Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE).resolveActivity(packageManager) != null,
             cameraDeclared = declared,
-            cameraGranted = androidx.core.content.ContextCompat.checkSelfPermission(this, camera) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED,
+            cameraGranted = isGranted(camera),
         )
         when (source) {
             FrontagePhoto.Source.CAMERA -> launchFrontageCamera()
@@ -704,15 +886,16 @@ internal class FlowsActivity : ComponentActivity() {
 
     /** Hands the camera app a file to write the photo into. */
     private fun launchFrontageCamera() {
+        var file: java.io.File? = null
         val launched = runCatching {
-            val file = FrontagePhoto.newCaptureFile(this)
+            file = FrontagePhoto.newCaptureFile(this)
             frontageCaptureFile = file
-            takeFrontagePhoto.launch(FrontagePhoto.uriFor(this, file))
+            takeFrontagePhoto.launch(FrontagePhoto.uriFor(this, file!!))
         }
         if (launched.isFailure) {
             // No camera app after all, or it refused the launch.
             frontageCaptureFile = null
-            FrontagePhoto.clear(this)
+            FrontagePhoto.delete(file)
             launchFrontageGallery()
         }
     }
@@ -723,53 +906,87 @@ internal class FlowsActivity : ComponentActivity() {
             addCategory(Intent.CATEGORY_OPENABLE)
         }
         runCatching { pickFrontagePhoto.launch(intent) }
-            .onFailure { showFrontageAction("Add a photo of the building", "No camera or gallery available. You can continue without a photo.") }
-    }
-
-    /** The photo row under the status line. It never gates the continue button. */
-    private fun showFrontageAction(title: String, hint: String?) {
-        formState?.secondaryAction = FormState.SecondaryAction(title = title, hint = hint) { launchFrontagePicker() }
+            .onFailure { showFrontageRow("Add a photo of the building", "No camera or gallery available. You can continue without a photo.") }
     }
 
     /**
-     * Uploads a frontage photo and records its id for the pending submit.
+     * The photo row under the status line. It never gates the continue button.
+     * Not tappable while an upload is running, so two uploads cannot race.
+     */
+    private fun showFrontageRow(title: String, hint: String?, enabled: Boolean = true) {
+        formState?.secondaryAction =
+            FormState.SecondaryAction(title = title, hint = hint, enabled = enabled) { launchFrontagePicker() }
+    }
+
+    /** A photo came back. Upload it now, or hold it until the surface is there. */
+    private fun deliverFrontage(uri: Uri, method: String) {
+        // One photo at a time: a newer one replaces one still waiting.
+        if (!frontageUploading) dropPendingFrontage()
+        if (frontageUploading) {
+            FrontagePhoto.delete(FrontagePhoto.captureFile(this, uri))
+            return
+        }
+        pendingFrontage = PendingFrontage(uri, method)
+        if (formState != null && locationSpec?.requireFrontagePhoto == true) uploadPendingFrontage()
+    }
+
+    /** Forgets a held photo and removes its file (only its own). */
+    private fun dropPendingFrontage() {
+        pendingFrontage?.let { FrontagePhoto.delete(FrontagePhoto.captureFile(this, it.uri)) }
+        pendingFrontage = null
+    }
+
+    /**
+     * Uploads the held frontage photo and records its id for the pending submit.
      *
      * Every failure path leaves the subject able to continue. A photo that
      * will not upload is one piece of evidence lighter, never a failed step:
      * failing here would throw away a completed position capture to protect a
-     * supporting artefact.
+     * supporting artefact. The server stores a "frontage" document and nothing
+     * more: it never drives or fails the run.
      */
-    private fun uploadFrontagePhoto(uri: Uri, captureMethod: String) {
+    private fun uploadPendingFrontage() {
         val form = formState ?: return
-        showFrontageAction("Adding your photo…", null)
+        val pending = pendingFrontage ?: return
+        if (frontageUploading) return
+        frontageUploading = true
+        showFrontageRow("Adding your photo…", null, enabled = false)
         lifecycleScope.launch {
             val documentId = try {
-                val upload = withContext(Dispatchers.IO) { FrontagePhoto.prepareUpload(this@FlowsActivity, uri) }
-                val response = withContext(Dispatchers.IO) {
-                    client.uploadDocument(
-                        data = Base64.encodeToString(upload.bytes, Base64.NO_WRAP),
-                        mimeType = upload.mimeType,
-                        side = "single",
-                        documentType = "frontage",
-                        captureMethod = captureMethod,
-                    )
+                // Null: not an image, or too large even re-encoded. Never sent raw.
+                val upload = withContext(Dispatchers.IO) { FrontagePhoto.prepareUpload(this@FlowsActivity, pending.uri) }
+                if (upload == null) {
+                    null
+                } else {
+                    val response = withContext(Dispatchers.IO) {
+                        client.uploadDocument(
+                            data = Base64.encodeToString(upload.bytes, Base64.NO_WRAP),
+                            mimeType = upload.mimeType,
+                            side = "single",
+                            documentType = "frontage",
+                            captureMethod = pending.method,
+                        )
+                    }
+                    response.documentId.takeIf { response.status != "failed" }
                 }
-                response.documentId.takeIf { response.status != "failed" }
             } catch (e: CancellationException) {
+                // The runner is being recreated or closed. The photo stays held
+                // (and saved in the instance state) so the next instance uploads it.
                 throw e
             } catch (_: Throwable) {
                 null
-            } finally {
-                // The capture file is only needed until the upload returns.
-                withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { FrontagePhoto.clear(this@FlowsActivity) }
             }
+            // This photo's upload has returned: its file, and only its file, goes.
+            FrontagePhoto.delete(FrontagePhoto.captureFile(this@FlowsActivity, pending.uri))
+            if (pendingFrontage === pending) pendingFrontage = null
+            frontageUploading = false
             // The step moved on while the photo was uploading.
             if (formState !== form) return@launch
             if (documentId != null) {
                 frontageDocumentId = documentId
-                showFrontageAction("Photo added", "Tap to take it again.")
+                showFrontageRow("Photo added", "Tap to take it again.")
             } else {
-                showFrontageAction("Add a photo of the building", "That photo did not upload. You can continue without it, or try again.")
+                showFrontageRow("Add a photo of the building", "That photo did not upload. You can continue without it, or try again.")
             }
         }
     }
@@ -787,16 +1004,39 @@ internal class FlowsActivity : ComponentActivity() {
         if (clientErrors.isNotEmpty()) {
             state.errors.clear()
             state.errors.putAll(clientErrors)
+            state.isBusy = false
             return
         }
         state.errors.clear()
+        state.notice = null
         state.isBusy = true
 
-        // Whatever the position state is at this moment is what we send. We do
-        // not wait for a pending fix: the subject has decided they are ready,
-        // and holding them for the location provider is the blocking behaviour
-        // this surface exists to avoid. A fix that arrives later simply misses
-        // this submit, and the record can be upgraded afterwards.
+        // A fix held for more than two minutes no longer says where the person
+        // is now. Take it again, briefly, and submit when the burst answers
+        // (or after SUBMIT_REFRESH_WAIT_MS with whatever there is by then).
+        if (locationFix != null && LocationCapture.isStale(heldFixAgeMs())) {
+            locationFix = null
+            if (LocationFixer(this).currentGrant().canLocate) {
+                submitWhenLocated = true
+                startLocationAcquisition()
+                lifecycleScope.launch {
+                    kotlinx.coroutines.delay(SUBMIT_REFRESH_WAIT_MS)
+                    if (submitWhenLocated && formState === state) {
+                        submitWhenLocated = false
+                        submitLocation()
+                    }
+                }
+                return
+            }
+            showLocationState(null, LocationCaptureState.DENIED)
+        }
+        submitWhenLocated = false
+
+        // Otherwise whatever the position state is at this moment is what we
+        // send. We do not wait for a pending fix: the subject has decided they
+        // are ready, and holding them for the location provider is the blocking
+        // behaviour this surface exists to avoid. A fix that arrives later
+        // simply misses this submit, and the record can be upgraded afterwards.
         val inputs = LocationCapture.encodeInputs(locationFix, descriptors, spec.rung, frontageDocumentId)
 
         lifecycleScope.launch {
@@ -814,18 +1054,19 @@ internal class FlowsActivity : ComponentActivity() {
     private fun installFormSurface(fields: List<FormField>) {
         // Re-render after a server invalid_input: refresh the existing form's
         // errors instead of re-overlaying (keeps the subject's input).
-        val key = formKeyFor("form")
+        val key = FormSurface.key("form", view?.cursorStepId)
         val existing = formState
-        if (existing != null && formKey == key) {
-            existing.errors.clear()
-            existing.errors.putAll(fieldErrors)
-            existing.isBusy = false
+        if (existing != null && FormSurface.reuses(formKey, key, view?.cursorStepId != null, afterInvalidInput)) {
+            refreshForm(existing)
             return
         }
         // A form left by the step before this one (a location step, or
         // another form): it is not ours to reuse.
         removeFormChrome()
+        // A photo held for a location step that is no longer the step.
+        dropPendingFrontage()
         val state = FormState(fields, fieldErrors)
+        takeRestoredForm(key)?.let { applySnapshot(it, state) }
         formState = state
         formKey = key
         val c = mergedCopy()
@@ -1666,6 +1907,14 @@ internal class FlowsActivity : ComponentActivity() {
         private const val CAPTURE_UPLOAD = "upload"
 
         private const val TAG = "UseSenseFlows"
+
+        private const val STATE_CAPTURE_FILE = "usesense.flows.frontage_capture_file"
+        private const val STATE_PENDING_URI = "usesense.flows.frontage_pending_uri"
+        private const val STATE_PENDING_METHOD = "usesense.flows.frontage_pending_method"
+        private const val STATE_FORM = "usesense.flows.form"
+
+        /** How long Continue waits for a stale fix to be taken again. */
+        private const val SUBMIT_REFRESH_WAIT_MS = 10_000L
     }
 }
 

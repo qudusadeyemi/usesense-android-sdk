@@ -37,14 +37,18 @@ enum class CaptureRung(val wire: String) {
     }
 }
 
-/** A position fix as the device reports it. */
+/** A position fix as the device reports it: the best reading of a burst. */
 internal data class LocationFix(
     val latitude: Double,
     val longitude: Double,
     /** Horizontal accuracy in metres, when the device reported one. */
     val accuracyM: Float? = null,
-    /** Passed hardware attestation and mock-provider checks. */
-    val attested: Boolean = false,
+    /**
+     * A reading in the burst came from a mock location provider. Internal
+     * only: the frozen wire shape has no mock field, so a mocked fix is never
+     * submitted as a position at all (see [LocationCapture.buildInputs]).
+     */
+    val mocked: Boolean = false,
 )
 
 /** One platform reading inside a burst, before it is reduced to a [LocationFix]. */
@@ -60,13 +64,15 @@ internal data class LocationReading(
 )
 
 /**
- * The location burst: a few readings over a bounded wait, reduced on the
- * device to the single fix the frozen wire shape carries.
+ * The location burst: readings over a bounded wait, reduced on the device to
+ * the single fix the frozen wire shape carries.
  *
- * A burst is up to [MAX_FIXES] readings (HaA spec 8.4). Sampling ends early
- * once the best reading meets the step's accuracy target, which stays
- * advisory: when the wait runs out the best reading so far is submitted with
- * the accuracy it really has.
+ * The contract is "keep sampling until the accuracy target is reached or the
+ * wait runs out, then return the best fix with the accuracy actually
+ * achieved". So when the step names a target, only the target or the clock
+ * ends the burst, and the best [MAX_FIXES] readings are kept meanwhile. With
+ * no target there is nothing to wait for, and the burst ends at [MAX_FIXES]
+ * readings (HaA spec 8.4: a burst is up to 5 fixes).
  */
 internal object LocationBurst {
     const val MAX_FIXES = 5
@@ -84,15 +90,17 @@ internal object LocationBurst {
         LocationCapture.isUsableFix(reading.latitude, reading.longitude) && reading.ageMs <= MAX_AGE_MS
 
     /**
-     * The fix a burst submits: the reading with the smallest accuracy radius,
+     * The fix a burst yields: the reading with the smallest accuracy radius,
      * the later one on a tie. A reading without an accuracy ranks last.
      *
-     * `attested` is false when any reading in the burst was mocked, not only
-     * the one chosen: a burst that saw a mock provider must not present its
-     * best reading as clean.
+     * `mocked` is true when any reading in the burst was mocked, not only the
+     * one chosen: a burst that saw a mock provider must not present its best
+     * reading as clean. [sawMock] carries that across readings [keepBest]
+     * has already dropped.
      */
     @JvmStatic
-    fun reduce(readings: List<LocationReading>): LocationFix? {
+    @JvmOverloads
+    fun reduce(readings: List<LocationReading>, sawMock: Boolean = false): LocationFix? {
         val usable = readings.filter(::accepts)
         var best: LocationReading? = null
         for (r in usable) {
@@ -103,16 +111,38 @@ internal object LocationBurst {
             latitude = chosen.latitude,
             longitude = chosen.longitude,
             accuracyM = chosen.accuracyM,
-            attested = usable.none { it.mock },
+            mocked = sawMock || usable.any { it.mock },
         )
     }
 
-    /** True once no further reading is needed. */
+    /**
+     * The [MAX_FIXES] most accurate usable readings, in arrival order, so a
+     * long burst that is still waiting for its target holds a bounded list.
+     */
+    @JvmStatic
+    fun keepBest(readings: List<LocationReading>): List<LocationReading> {
+        val usable = readings.filter(::accepts)
+        if (usable.size <= MAX_FIXES) return usable
+        // Later readings win ties, as in reduce.
+        val keep = usable.withIndex()
+            .sortedWith(compareBy<IndexedValue<LocationReading>> { radius(it.value) }.thenByDescending { it.index })
+            .take(MAX_FIXES)
+            .map { it.index }
+            .toSet()
+        return usable.filterIndexed { i, _ -> i in keep }
+    }
+
+    /**
+     * True once no further reading is needed. With a target, only meeting it
+     * completes the burst (the clock is the caller's). Without one, the burst
+     * is complete at [MAX_FIXES] readings.
+     */
     @JvmStatic
     fun isComplete(readings: List<LocationReading>, accuracyTargetM: Double?): Boolean {
         val usable = readings.filter(::accepts)
-        if (usable.size >= MAX_FIXES) return true
-        if (accuracyTargetM == null || accuracyTargetM.isNaN() || accuracyTargetM <= 0.0) return false
+        if (accuracyTargetM == null || accuracyTargetM.isNaN() || accuracyTargetM <= 0.0) {
+            return usable.size >= MAX_FIXES
+        }
         return usable.any { radius(it) <= accuracyTargetM }
     }
 
@@ -135,9 +165,12 @@ internal object LocationBurst {
  * position taken under an approximate-only grant: a real fix, submitted with
  * the accuracy the device reported, never treated as a refusal. [BLOCKED] is
  * a refusal the system will not prompt for again, so only Settings can
- * change it. No state stops the person from continuing.
+ * change it. [UNCONFIRMED] is a burst that saw a mock location provider: no
+ * position is submitted for it. No state stops the person from continuing.
  */
-internal enum class LocationCaptureState { IDLE, RATIONALE, ACQUIRING, READY, APPROXIMATE, DENIED, BLOCKED, UNAVAILABLE }
+internal enum class LocationCaptureState {
+    IDLE, RATIONALE, ACQUIRING, READY, APPROXIMATE, DENIED, BLOCKED, UNAVAILABLE, UNCONFIRMED
+}
 
 /** The one thing the person can do about the current state, if anything. */
 internal enum class LocationAction(val label: String) {
@@ -187,11 +220,60 @@ internal object LocationPermissions {
     private const val API_S = 31
 
     /**
-     * Maps the two runtime grants onto a [LocationGrant].
+     * A prompt that returns faster than this was never shown: the system
+     * answered for the person.
+     */
+    const val PROMPT_NOT_SHOWN_MS = 350L
+
+    /**
+     * Whether the runner can run a location step in this app, from what the
+     * app's merged manifest declares. The SDK declares neither permission.
      *
-     * [canAskAgain] is `shouldShowRequestPermissionRationale` read after the
-     * prompt returned: false there means the system will not prompt again.
-     * It only matters when neither permission was granted.
+     * Coarse (alone or with fine) always works. Fine alone works below
+     * Android 12; from Android 12 the system does not reliably show a prompt
+     * for fine without coarse, so that app is treated as not supporting
+     * location rather than offered a button that does nothing, unless it
+     * already holds a grant ([alreadyGranted]) and needs no prompt at all.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun supported(
+        fineDeclared: Boolean,
+        coarseDeclared: Boolean,
+        sdkInt: Int,
+        alreadyGranted: Boolean = false,
+    ): Boolean = when {
+        !fineDeclared && !coarseDeclared -> false
+        coarseDeclared -> true
+        else -> sdkInt < API_S || alreadyGranted
+    }
+
+    /**
+     * Whether the system will show the prompt if we ask again, with neither
+     * permission granted.
+     *
+     * `shouldShowRequestPermissionRationale` alone cannot tell: it is false
+     * both when the person has refused for good and when they have never
+     * refused. So it is read before and after the prompt:
+     *
+     * - true after: refused once, the prompt will show again.
+     * - true before, false after: this answer was the final refusal.
+     * - false before and after, and the prompt returned at once: it was
+     *   never shown, the refusal was already final.
+     * - false before and after, and the prompt took a while: the person
+     *   dismissed it without answering (Android 11 and up). Not a refusal,
+     *   so one more ask is allowed; if that one returns at once, it is final.
+     */
+    @JvmStatic
+    fun canAskAgain(rationaleBefore: Boolean, rationaleAfter: Boolean, promptMs: Long): Boolean = when {
+        rationaleAfter -> true
+        rationaleBefore -> false
+        else -> promptMs >= PROMPT_NOT_SHOWN_MS
+    }
+
+    /**
+     * Maps the two runtime grants onto a [LocationGrant]. [canAskAgain] (see
+     * the function of that name) only matters when neither was granted.
      */
     @JvmStatic
     fun grant(fineGranted: Boolean, coarseGranted: Boolean, canAskAgain: Boolean): LocationGrant = when {
@@ -232,18 +314,53 @@ internal object LocationCapture {
     const val CAPABILITY = "location_v1"
 
     /**
-     * The capabilities a runner declares, given whether the host app's merged
-     * manifest still declares a location permission. An app that removed both
-     * can never be granted one, so it does not announce `location_v1` and the
-     * server skips the location step.
+     * The capabilities the Flow runner Activity declares. `location_v1` is
+     * added only when the host app declares the location permissions (see
+     * [LocationPermissions.supported]): the SDK does not declare them, so an
+     * app that has not opted in never announces the kind and the server skips
+     * the location step. A bare [FlowsClient] never declares it: only the
+     * Activity can render the step.
      */
     @JvmStatic
-    fun runnerCapabilities(locationPermissionDeclared: Boolean): List<String> =
-        if (locationPermissionDeclared) {
-            DeviceTrustSignals.RUNNER_CAPABILITIES
+    fun runnerCapabilities(locationSupported: Boolean): List<String> =
+        if (locationSupported) {
+            DeviceTrustSignals.RUNNER_CAPABILITIES + CAPABILITY
         } else {
-            DeviceTrustSignals.RUNNER_CAPABILITIES - CAPABILITY
+            DeviceTrustSignals.RUNNER_CAPABILITIES
         }
+
+    /** A held fix older than this is taken again before it is submitted. */
+    const val MAX_HELD_FIX_AGE_MS = 120_000L
+
+    /** True when a fix has been held too long to still mean "here, now". */
+    @JvmStatic
+    fun isStale(heldForMs: Long): Boolean = heldForMs > MAX_HELD_FIX_AGE_MS
+
+    /**
+     * Keys this client writes itself. A descriptor field with one of these
+     * keys (or a near-miss of one) is dropped, always, so a typed value can
+     * never stand in for a coordinate, the rung or the photo id, and a
+     * no-fix submit can never carry a "latitude" someone typed.
+     */
+    val RESERVED_KEYS: Set<String> = setOf(
+        "latitude", "longitude", "accuracy_m", "attested", "rung", "frontage_document_id",
+        "lat", "lng", "accuracyM",
+    )
+
+    /**
+     * The message for a server `invalid_input` that names no field on the
+     * form: errors keyed by something the form does not show, or no keyed
+     * error at all. Null when every error has a field to sit under.
+     */
+    @JvmStatic
+    fun unplacedError(errors: Map<String, String>, fieldKeys: Collection<String>, message: String?): String? {
+        val unplaced = errors.filterKeys { it !in fieldKeys }.values.filter { it.isNotBlank() }.distinct()
+        return when {
+            unplaced.isNotEmpty() -> unplaced.joinToString(" ")
+            errors.isEmpty() -> message?.takeIf { it.isNotBlank() }
+            else -> null
+        }
+    }
 
     /**
      * A fix is usable only if both coordinates are in range and it is not null
@@ -268,11 +385,20 @@ internal object LocationCapture {
     /**
      * Builds the exact `inputs` payload for an advance call.
      *
-     * Two rules from the contract are enforced here rather than trusted to the
-     * caller. No fix means no coordinates at all and the rung drops to
-     * `spoken_description`, because the descriptors are still worth having and
-     * the rung says precisely what this evidence is. And we never report a
-     * rung higher than we performed.
+     * Rules enforced here rather than trusted to the caller:
+     *
+     * - No fix means no coordinates at all and the rung drops to
+     *   `spoken_description`, because the descriptors are still worth having
+     *   and the rung says precisely what this evidence is.
+     * - A mocked fix is no fix. The wire shape has no mock field, so the only
+     *   way not to pass a mocked position off as a real one is not to send it.
+     * - The rung is what was performed, not what was asked for. A device fix
+     *   is `at_the_door`; a step that asked for anything stronger or
+     *   different (an agent visit, a walk trace) does not get it echoed back.
+     *   Only a step that asked for `spoken_description` gets that.
+     * - `attested` is always false. Nothing on this client is hardware
+     *   attested, so it never claims to be, like the iOS and web clients.
+     * - Descriptor keys in [RESERVED_KEYS] are dropped.
      */
     @JvmStatic
     @JvmOverloads
@@ -282,12 +408,13 @@ internal object LocationCapture {
         requestedRung: CaptureRung?,
         frontageDocumentId: String? = null,
     ): Map<String, Any> {
-        val out = LinkedHashMap<String, Any>(descriptors)
+        val out = LinkedHashMap<String, Any>()
+        for ((k, v) in descriptors) if (k !in RESERVED_KEYS) out[k] = v
         if (!frontageDocumentId.isNullOrEmpty()) {
             out["frontage_document_id"] = frontageDocumentId
         }
 
-        if (fix == null || !isUsableFix(fix.latitude, fix.longitude)) {
+        if (fix == null || fix.mocked || !isUsableFix(fix.latitude, fix.longitude)) {
             out["rung"] = CaptureRung.SPOKEN_DESCRIPTION.wire
             return out
         }
@@ -297,10 +424,15 @@ internal object LocationCapture {
         fix.accuracyM
             ?.takeIf { !it.isNaN() && !it.isInfinite() && it >= 0f }
             ?.let { out["accuracy_m"] = Math.round(it) }
-        out["attested"] = fix.attested
-        out["rung"] = (requestedRung ?: CaptureRung.AT_THE_DOOR).wire
+        out["attested"] = false
+        out["rung"] = performedRung(requestedRung).wire
         return out
     }
+
+    /** The rung a device fix reports: never above what this client performed. */
+    @JvmStatic
+    fun performedRung(requestedRung: CaptureRung?): CaptureRung =
+        if (requestedRung == CaptureRung.SPOKEN_DESCRIPTION) CaptureRung.SPOKEN_DESCRIPTION else CaptureRung.AT_THE_DOOR
 
     /**
      * [buildInputs] as the JSON object sent under `inputs` on advance. The
@@ -319,6 +451,14 @@ internal object LocationCapture {
         val inputs = org.json.JSONObject()
         for ((k, v) in buildInputs(fix, descriptors, requestedRung, frontageDocumentId)) inputs.put(k, v)
         return inputs
+    }
+
+    /** The surface state for a fix in hand, under the current grant. */
+    @JvmStatic
+    fun stateForFix(fix: LocationFix, grant: LocationGrant): LocationCaptureState = when {
+        fix.mocked -> LocationCaptureState.UNCONFIRMED
+        grant == LocationGrant.APPROXIMATE -> LocationCaptureState.APPROXIMATE
+        else -> LocationCaptureState.READY
     }
 
     /** The surface state for the answer to a location prompt, before any reading. */
@@ -341,7 +481,7 @@ internal object LocationCapture {
         LocationCaptureState.RATIONALE, LocationCaptureState.DENIED -> LocationAction.ASK
         LocationCaptureState.BLOCKED -> LocationAction.OPEN_SETTINGS
         LocationCaptureState.APPROXIMATE -> if (canAskPrecise) LocationAction.ASK_PRECISE else null
-        LocationCaptureState.UNAVAILABLE -> LocationAction.RETRY
+        LocationCaptureState.UNAVAILABLE, LocationCaptureState.UNCONFIRMED -> LocationAction.RETRY
         LocationCaptureState.IDLE, LocationCaptureState.ACQUIRING, LocationCaptureState.READY -> null
     }
 
@@ -380,6 +520,8 @@ internal object LocationCapture {
             "Location is turned off for this app. Turn it on in Settings, or you can still continue without it."
         LocationCaptureState.UNAVAILABLE ->
             "We could not get your location. You can still continue below."
+        LocationCaptureState.UNCONFIRMED ->
+            "We could not confirm your location on this device. You can still continue below."
     }
 
     /** Metres below one kilometre, whole kilometres above: an approximate fix is often 2 km wide. */
