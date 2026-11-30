@@ -120,6 +120,17 @@ class ObservationRulesTest {
         assertEquals(-111, c.getJSONObject(0).getInt("dbm"))
     }
 
+    @Test
+    fun `only Wi-Fi scan results seen within max(120 s, wifi_scan_min_seconds) of the burst are kept (M6)`() {
+        val nowNanos = 10_000_000_000_000L
+        fun ap(n: Int, ageS: Long) = ObsWifi("00:11:22:33:44:%02x".format(n), -50, nowNanos / 1000 - ageS * 1_000_000L)
+        val aps = listOf(ap(1, 100), ap(2, 119), ap(3, 121), ap(4, 7200), ObsWifi("00:11:22:33:44:05", -50, 0L))
+        assertEquals("a short scan interval still allows 120 s", listOf(1, 2), BurstAssembler.freshWifi(aps, nowNanos, 60).map { it.bssid.takeLast(2).toInt(16) })
+        val slow = listOf(ap(1, 1700), ap(2, 1900))
+        assertEquals("wifi_scan_min_seconds when longer", listOf(1), BurstAssembler.freshWifi(slow, nowNanos, 1800).map { it.bssid.takeLast(2).toInt(16) })
+        assertTrue("no timestamp, or no clock: none kept", BurstAssembler.freshWifi(aps, 0L, 60).isEmpty())
+    }
+
     // ── Gates (SDK-19) ───────────────────────────────────────────────────────
 
     private val lagos: ZoneId = ZoneId.of("Africa/Lagos")

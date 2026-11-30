@@ -81,7 +81,7 @@ internal interface ObservationPlatform {
     /** Up to [maxFixes] fixes over at most [maxMs]; [highAccuracy] when moving (8.5). */
     suspend fun fixes(maxFixes: Int, maxMs: Long, highAccuracy: Boolean): List<ObsFix>
 
-    /** The last scan's access points, read passively; null when not permitted or no Wi-Fi. */
+    /** The last scan's access points with when each was seen, read passively; null when not permitted or no Wi-Fi. */
     fun wifiScanResults(): List<ObsWifi>?
 
     /** The BSSID of the connected network (to mark it), never its SSID. */
@@ -320,7 +320,7 @@ internal class AndroidObservationPlatform(context: Context) : ObservationPlatfor
         return runCatching {
             // The BSSID and signal only: the SSID is never read.
             @Suppress("MissingPermission")
-            wm.scanResults.map { ObsWifi(it.BSSID ?: "", it.level) }
+            wm.scanResults.map { ObsWifi(it.BSSID ?: "", it.level, it.timestamp) }
         }.getOrNull()
     }
 

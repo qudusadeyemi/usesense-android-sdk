@@ -379,7 +379,8 @@ internal object AddressObservation {
             nowElapsedNanos = nowNanos,
             activity = activity,
             pressureHpa = runCatching { platform.pressureHpa(2_000L) }.getOrNull(),
-            wifi = if (pepper != null && w.radioWifi) platform.wifiScanResults() else null,
+            // M6: only what a scan saw near this burst; the platform's last scan may be hours old.
+            wifi = if (pepper != null && w.radioWifi) platform.wifiScanResults()?.let { BurstAssembler.freshWifi(it, nowNanos, w.cadence.wifiScanMinSeconds) } else null,
             connectedBssid = if (pepper != null && w.radioWifi) platform.connectedBssid() else null,
             cells = if (pepper != null && w.radioCell) platform.cells() else null,
             pepper = pepper,

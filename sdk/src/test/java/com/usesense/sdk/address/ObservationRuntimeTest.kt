@@ -166,6 +166,8 @@ class ObservationRuntimeTest {
         ObservationStore(app).clearAll()
         server = MockWebServer().apply { start() }
         platform = FakePlatform()
+        // Seen 30 s before the burst (ScanResult.timestamp, elapsedRealtime micros).
+        platform.wifi = listOf(ObsWifi("00:11:22:33:44:55", -50, nowNanos / 1000 - 30_000_000L), ObsWifi("02:11:22:33:44:55", -40, nowNanos / 1000 - 30_000_000L))
         scheduler = FakeScheduler()
         AddressObservation.platformFactory = { platform }
         AddressObservation.schedulerFactory = { scheduler }
@@ -419,6 +421,22 @@ class ObservationRuntimeTest {
         // A second burst inside wifi_scan_min_seconds does not ask for another scan.
         AddressObservation.takeBurst(app, W, "periodic")
         assertEquals(1, platform.scans)
+    }
+
+    @Test
+    fun `a burst attaches no stale Wi-Fi scan results`() = runBlocking {
+        AddressObservation.begin(app, window(), setupTest = false)
+        platform.fixes = listOf(fix(1_000))
+        platform.wifi = listOf(
+            ObsWifi("00:11:22:33:44:66", -60, nowNanos / 1000 - 30_000_000L),
+            // Two hours old: the last scan the phone happened to run, long before this burst.
+            ObsWifi("00:11:22:33:44:77", -30, nowNanos / 1000 - 7_200_000_000L),
+        )
+        AddressObservation.takeBurst(app, W, "periodic")
+        val batch = ObservationQueue.shared(app).makeBatch(W, UploadLimits(), now) { id, seq, b, d, ds -> AddressObservation.batchBody(app, id, W, seq, 1, b, d, ds) }!!
+        val wifi = JSONObject(String(batch.body)).getJSONArray("bursts").getJSONObject(0).getJSONArray("wifi")
+        assertEquals(1, wifi.length())
+        assertEquals(RadioHash.h("sense-pepper-v1", "wifi|00:11:22:33:44:66"), wifi.getJSONObject(0).getString("h"))
     }
 
     @Test

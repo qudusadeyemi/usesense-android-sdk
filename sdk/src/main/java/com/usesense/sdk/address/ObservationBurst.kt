@@ -75,8 +75,12 @@ internal data class ObsFix(
     val speedMps: Float? = null,
 )
 
-/** One Wi-Fi access point seen in a scan: the BSSID and signal only, never the SSID. */
-internal data class ObsWifi(val bssid: String, val rssi: Int)
+/**
+ * One Wi-Fi access point seen in a scan: the BSSID and signal only, never
+ * the SSID. [seenAtElapsedMicros] is ScanResult.timestamp (elapsedRealtime
+ * in microseconds); 0 when unknown.
+ */
+internal data class ObsWifi(val bssid: String, val rssi: Int, val seenAtElapsedMicros: Long = 0L)
 
 /** One cell from getAllCellInfo. [area] is the LAC or TAC; [cid] the cell id (NCI for nr). */
 internal data class ObsCell(val rat: String, val mcc: String?, val mnc: String?, val area: Long?, val cid: Long?, val dbm: Int?, val serving: Boolean)
@@ -146,6 +150,22 @@ internal object BurstAssembler {
         "fused", "gps", "network" -> p
         null -> null
         else -> "fused"
+    }
+
+    /** The oldest scan result a burst may carry: 120 seconds, or `wifi_scan_min_seconds` when longer. */
+    const val MIN_WIFI_AGE_S = 120L
+
+    /**
+     * M6: the scan results seen within max(120 s, [wifiScanMinSeconds]) of
+     * the burst ([nowElapsedNanos]). The platform hands back its last scan,
+     * however old: an older one says where the phone was, not where it is.
+     * A result without a timestamp, or a burst without a clock, keeps none.
+     */
+    fun freshWifi(aps: List<ObsWifi>, nowElapsedNanos: Long, wifiScanMinSeconds: Int): List<ObsWifi> {
+        if (nowElapsedNanos <= 0L) return emptyList()
+        val nowMicros = nowElapsedNanos / 1_000L
+        val maxAgeMicros = maxOf(MIN_WIFI_AGE_S, wifiScanMinSeconds.toLong()) * 1_000_000L
+        return aps.filter { it.seenAtElapsedMicros > 0L && nowMicros - it.seenAtElapsedMicros <= maxAgeMicros }
     }
 
     /** Wi-Fi: hashed, randomised BSSIDs skipped, strongest first, at most 20; one entry per BSSID. */
