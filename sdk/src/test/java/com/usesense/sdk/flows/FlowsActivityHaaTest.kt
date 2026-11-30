@@ -182,17 +182,33 @@ class FlowsActivityHaaTest {
         c.pick(1, c.state.options[1]!!.single())
         c.next()
         assertEquals(AddressCaptureState.Stage.TYPED, c.state.stage)
-        repeat(5) { settle() }
-
-        activity.onBackPressedDispatcher.onBackPressed()
-        settle()
+        val back = activity.onBackPressedDispatcher
+        back.onBackPressed()
         assertEquals(AddressCaptureState.Stage.REGIONS, c.state.stage)
-        repeat(5) { settle() }
-        activity.onBackPressedDispatcher.onBackPressed()
-        settle()
+        back.onBackPressed()
         assertEquals(AddressCaptureState.Stage.INTRO, c.state.stage)
         assertFalse(activity.isFinishing)
+        assertNotNull("still on the address step", activity.address())
         assertEquals("the run is not ended", emptyList<String>(), recorder.events.toList())
+    }
+
+    @Test
+    fun `a map-only address step asks the server for its form fallback and draws that form (A7)`() {
+        currentView = view("step_a", addressAction.replace(""""entry_modes":["map","typed"]""", """"entry_modes":["map"]"""))
+        // inputs.ts fallbackForm: the first fallback screen, a region list for a fixed country and place type.
+        onAdvance = {
+            ok(view("step_a", """{"kind":"capture","capture":"form","toolId":"address_capture","fields":[
+                {"key":"addr_region_1","type":"select","label":"State","options":[{"value":"NG-LA","label":"Lagos"}]}]}"""))
+        }
+        val activity = launch().get()
+        waitFor("the form fallback") { requests.any { it.second.endsWith("/advance") } && activity.read<Any?>("formState") != null }
+        val sent = JSONObject(requests.single { it.second.endsWith("/advance") }.third).getJSONObject("inputs")
+        assertEquals("form_fallback", sent.getString(AddressCapture.FORM_FALLBACK_KEY))
+        assertEquals(1, sent.length())
+        assertTrue("only addr_ keys", sent.keys().asSequence().all { it.startsWith("addr_") })
+        assertNull(activity.address())
+        assertEquals("no dead end, no retry screen", emptyList<String>(), recorder.events.toList())
+        assertNull(activity.read<Any?>("pendingUnsupportedError"))
     }
 
     @Test

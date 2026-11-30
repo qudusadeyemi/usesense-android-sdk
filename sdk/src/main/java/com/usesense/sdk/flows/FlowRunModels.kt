@@ -368,16 +368,10 @@ sealed class PendingAction {
                         CaptureForm(fields = fields)
                     }
                     "location" -> CaptureLocation(spec = LocationCaptureSpec.decode(raw))
-                    "address" -> {
-                        val config = AddressCaptureConfig.decode(raw)
-                        // Map search waits for a provider (AC-13): a step that
-                        // offers only the map cannot be done by typing.
-                        if (AddressCapture.renderable(config)) {
-                            CaptureAddress(config)
-                        } else {
-                            Unsupported(kind = "capture:address", reason = "This step offers map search only, which this SDK does not show yet")
-                        }
-                    }
+                    // Map search waits for a provider (AC-13): a step that offers
+                    // only the map is still this kind; the runner asks the server
+                    // for its form fallback instead (AddressCapture.formFallbackInputs).
+                    "address" -> CaptureAddress(AddressCaptureConfig.decode(raw))
                     "check_in" -> CaptureCheckIn(toolId = raw.opt("toolId") as? String)
                     "door" -> {
                         val max = raw.optInt("max_photos", 3).coerceIn(1, 3)

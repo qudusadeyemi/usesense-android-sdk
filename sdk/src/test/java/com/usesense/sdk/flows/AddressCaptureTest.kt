@@ -33,11 +33,11 @@ class AddressCaptureTest {
     }
 
     @Test
-    fun `an address step decodes as the address kind, and a map-only step as one this SDK cannot show`() {
+    fun `an address step decodes as the address kind, a map-only one too, which this SDK does not draw itself`() {
         assertTrue(PendingAction.decode(action("""{"entry_modes":["map","typed"]}""")) is PendingAction.CaptureAddress)
         val mapOnly = PendingAction.decode(action("""{"entry_modes":["map"]}"""))
-        assertTrue(mapOnly is PendingAction.Unsupported)
-        assertEquals("capture:address", (mapOnly as PendingAction.Unsupported).kind)
+        assertTrue(mapOnly is PendingAction.CaptureAddress)
+        assertFalse(AddressCapture.renderable((mapOnly as PendingAction.CaptureAddress).config))
     }
 
     @Test

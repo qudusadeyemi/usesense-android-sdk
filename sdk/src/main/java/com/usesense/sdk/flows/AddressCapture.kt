@@ -208,6 +208,21 @@ internal object AddressCapture {
     @JvmStatic
     fun renderable(config: AddressCaptureConfig): Boolean = ENTRY_MODE in config.entryModes
 
+    /**
+     * The advance that asks the server for its own form fallback, for a step
+     * this SDK cannot draw (map search only). Any `addr_` key puts the
+     * address step on the form path (inputs.ts readSubmission: readForm);
+     * with nothing else in it the server answers with the first form
+     * screen it would have sent a client without `address_capture_v1`
+     * (country and place type, a region list, or the typed fields), and the
+     * runner draws that and the screens after it as ordinary forms. The
+     * value names the server's own entry mode for that path.
+     */
+    @JvmStatic
+    fun formFallbackInputs(): JSONObject = JSONObject().put(FORM_FALLBACK_KEY, "form_fallback")
+
+    const val FORM_FALLBACK_KEY = "addr_entry_mode"
+
     /** Whether to ask "Are you there now?". Only when it is offered and a burst can follow. */
     @JvmStatic
     fun asksHereNow(config: AddressCaptureConfig, locationSupported: Boolean): Boolean =

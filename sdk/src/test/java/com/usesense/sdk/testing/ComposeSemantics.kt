@@ -19,6 +19,7 @@ internal object ComposeSemantics {
             out += n
             n.children.forEach(::walk)
         }
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
         hosts(root).forEach { walk(it.semanticsOwner.unmergedRootSemanticsNode) }
         return out
     }

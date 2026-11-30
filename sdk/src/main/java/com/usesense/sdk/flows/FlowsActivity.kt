@@ -414,7 +414,8 @@ internal class FlowsActivity : ComponentActivity() {
             is PendingAction.CaptureForm -> installFormSurface(action.fields)
             is PendingAction.CaptureLocation -> installLocationSurface(action.spec)
             is PendingAction.CaptureIdNumber -> presentIdNumber(action.idTypes)
-            is PendingAction.CaptureAddress -> installAddressSurface(action.config)
+            is PendingAction.CaptureAddress ->
+                if (AddressCapture.renderable(action.config)) installAddressSurface(action.config) else askForAddressForm()
             is PendingAction.CaptureCheckIn -> installCheckInSurface(action)
             is PendingAction.CaptureDoor -> installDoorSurface(action)
             is PendingAction.Info -> installInfoSurface(action.info)
@@ -1917,7 +1918,28 @@ internal class FlowsActivity : ComponentActivity() {
         if (keep !is PendingAction.CaptureDoor) removeDoorChrome()
     }
 
+    /**
+     * System back on an address screen goes one screen back, as the
+     * on-screen Back does (A6). On the first screen it lets the press
+     * through, so leaving the step works as it always has. Enabled only
+     * while an address step is on screen; it reads the stage when pressed,
+     * so it never lags behind the screen.
+     */
+    private val addressBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            val c = addressController
+            if (c != null && c.state.stage != AddressCaptureState.Stage.INTRO) {
+                c.back()
+                return
+            }
+            isEnabled = false
+            onBackPressedDispatcher.onBackPressed()
+            isEnabled = addressController != null
+        }
+    }
+
     private fun removeAddressChrome() {
+        addressBack.isEnabled = false
         addressView?.let { root.removeView(it) }
         addressView = null
         addressController = null
@@ -1999,10 +2021,34 @@ internal class FlowsActivity : ComponentActivity() {
         )
         addressController = controller
         addressKey = key
+        // Added last so it is asked first; added once.
+        addressBack.remove()
+        onBackPressedDispatcher.addCallback(this, addressBack)
+        addressBack.isEnabled = true
         if (state.stage == AddressCaptureState.Stage.REGIONS) controller.ensureProfile()
         val v = ComposeView(this).apply { themedContent { AddressCaptureScreen(controller, brandName()) } }
         addressView = v
         addOverlay(v)
+    }
+
+    /** The address step for which the server's form fallback was asked, so it is asked once. */
+    private var addressFormAskedFor: String? = null
+
+    /**
+     * A map-only address step: this SDK draws no map, so it asks the server
+     * for the form fallback it gives clients without the address kind, and
+     * the person goes on through those form screens. Asked once per step: if
+     * the same step comes back, the retry screen is shown as before.
+     */
+    private fun askForAddressForm() {
+        removeAddressChrome()
+        val key = FormSurface.key("address_form", view?.cursorStepId)
+        if (addressFormAskedFor == key) {
+            showUnsupportedStep(PendingAction.Unsupported("capture:address", "This step offers map search only, and the server sent no form instead"))
+            return
+        }
+        addressFormAskedFor = key
+        lifecycleScope.launch { advance(AddressCapture.formFallbackInputs()) }
     }
 
     private fun installCheckInSurface(action: PendingAction.CaptureCheckIn) {
