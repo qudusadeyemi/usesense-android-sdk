@@ -234,6 +234,7 @@ internal class LocationFixer(private val context: Context) {
             mock = mocked,
             ageMs = ageNanos / 1_000_000L,
             capturedAtMs = location.time,
+            realtimeNanos = location.elapsedRealtimeNanos,
         )
     }
 

@@ -190,4 +190,18 @@ class HaaCaptureKindsTest {
         assertNull(DoorPhotoCapture.decodeOutcome(JSONObject("""{"door":{"outcome":"accepted"}}""")))
         assertNull(DoorPhotoCapture.decodeOutcome(JSONObject("""{"door":{"checks":{}}}""")))
     }
+
+    @Test
+    fun `a reading's age is judged on the monotonic clock, whatever the provider's wall time says (A5)`() {
+        val endNanos = 500_000_000_000L
+        fun kept(r: LocationReading) =
+            HaaBurst.encode("b", listOf(r), endedAtMs = end, endedAtRealtimeNanos = endNanos).getJSONArray("readings").length() == 1
+        // GPS time a second ago, but the fix was taken 90 s ago on the phone's own clock: too old.
+        assertFalse(kept(LocationReading(6.5, 3.3, accuracyM = 5f, capturedAtMs = end - 1_000L, realtimeNanos = endNanos - 90_000_000_000L)))
+        // GPS time two minutes off the phone's clock, but the fix is 2 s old: kept, with its own captured_at.
+        val skewed = LocationReading(6.5, 3.3, accuracyM = 5f, capturedAtMs = end - 120_000L, realtimeNanos = endNanos - 2_000_000_000L)
+        assertTrue(kept(skewed))
+        assertTrue(HaaBurst.isUsable(skewed, end, endNanos))
+        assertFalse("without the monotonic times the wall clocks are compared", HaaBurst.isUsable(skewed, end))
+    }
 }

@@ -93,6 +93,22 @@ class LocationFixerTest {
 
     @Test
     @Config(sdk = [34])
+    fun `a kept reading carries the fix's monotonic time, so a burst ages it on one clock (A5)`() {
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+        enable(LocationManager.GPS_PROVIDER)
+        val fixer = LocationFixer(app)
+        fixer.start(20_000, null) { _, _ -> }
+        // The provider's wall time is two minutes behind the phone's clock; the fix itself is fresh.
+        val fix = reading(LocationManager.GPS_PROVIDER, 6.4281, 3.4219, 12f).apply { time = System.currentTimeMillis() - 120_000L }
+        shadowOf(manager).simulateLocation(fix)
+        idle()
+        val kept = fixer.keptReadings.single()
+        assertEquals(fix.elapsedRealtimeNanos, kept.realtimeNanos)
+        assertEquals(1, HaaBurst.encode("b", fixer.keptReadings).getJSONArray("readings").length())
+    }
+
+    @Test
+    @Config(sdk = [34])
     fun `no permission is reported as denied without touching a provider`() {
         enable(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
         val results = mutableListOf<Pair<LocationFix?, LocationCaptureState>>()

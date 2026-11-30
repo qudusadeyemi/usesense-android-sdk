@@ -2,6 +2,7 @@ package com.usesense.sdk.flows
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -79,17 +80,28 @@ internal object HaaBurst {
      * True when a reading may go in a check-in or door burst (the shared
      * burst rules of haa-phase1-contract.md): finite, in-range coordinates
      * not within [NULL_ISLAND_DEGREES] of 0,0, a known capture time, and
-     * captured at most [MAX_READING_AGE_MS] before [endedAtMs]. A reading
+     * captured at most [MAX_READING_AGE_MS] before the burst ended. A reading
      * with no capture time cannot be shown to meet the age rule, so it goes.
+     *
+     * The age is measured on one clock. When the reading and the end both
+     * carry the monotonic time ([LocationReading.realtimeNanos],
+     * [endedAtRealtimeNanos]) that is used, since a fix's wall time is the
+     * provider's (GPS) and the phone's clock may differ from it. Otherwise
+     * the two wall times are compared.
      */
     @JvmStatic
-    fun isUsable(r: LocationReading, endedAtMs: Long): Boolean {
+    @JvmOverloads
+    fun isUsable(r: LocationReading, endedAtMs: Long, endedAtRealtimeNanos: Long = 0L): Boolean {
         val lat = r.latitude
         val lng = r.longitude
         if (lat.isNaN() || lng.isNaN() || lat.isInfinite() || lng.isInfinite()) return false
         if (lat < -90.0 || lat > 90.0 || lng < -180.0 || lng > 180.0) return false
         if (Math.abs(lat) < NULL_ISLAND_DEGREES && Math.abs(lng) < NULL_ISLAND_DEGREES) return false
         if (r.capturedAtMs <= 0L) return false
+        if (r.realtimeNanos > 0L && endedAtRealtimeNanos > 0L) {
+            val ageMs = (endedAtRealtimeNanos - r.realtimeNanos) / 1_000_000L
+            return ageMs <= MAX_READING_AGE_MS
+        }
         return endedAtMs - r.capturedAtMs <= MAX_READING_AGE_MS
     }
 
@@ -101,13 +113,19 @@ internal object HaaBurst {
      * platform gave none or a negative, NaN or infinite value. Every reading
      * carries the platform's own mock flag (Android isMock /
      * isFromMockProvider): the server decides what a mocked reading means
-     * (SDK-34, RE-52). [endedAtMs] is when the burst ended. No Wi-Fi or cell
+     * (SDK-34, RE-52). [endedAtMs] and [endedAtRealtimeNanos] are when the
+     * burst ended, on the wall and the monotonic clock. No Wi-Fi or cell
      * lists, no `attested`: the server sets the attestation tier.
      */
     @JvmStatic
-    fun encode(burstId: String, readings: List<LocationReading>, endedAtMs: Long = System.currentTimeMillis()): JSONObject {
+    fun encode(
+        burstId: String,
+        readings: List<LocationReading>,
+        endedAtMs: Long = System.currentTimeMillis(),
+        endedAtRealtimeNanos: Long = SystemClock.elapsedRealtimeNanos(),
+    ): JSONObject {
         val arr = JSONArray()
-        for (r in readings.filter { isUsable(it, endedAtMs) }.sortedBy { it.capturedAtMs }) {
+        for (r in readings.filter { isUsable(it, endedAtMs, endedAtRealtimeNanos) }.sortedBy { it.capturedAtMs }) {
             val o = JSONObject()
                 .put("lat", r.latitude)
                 .put("lng", r.longitude)
