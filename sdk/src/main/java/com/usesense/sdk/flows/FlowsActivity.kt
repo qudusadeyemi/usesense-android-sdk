@@ -69,6 +69,7 @@ import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
@@ -2178,12 +2179,18 @@ internal class FlowsActivity : ComponentActivity() {
      * check-in: no nonce or no token sends it without one.
      */
     private suspend fun checkInAttestation(burst: JSONObject, sessionId: String): JSONObject? {
-        var action = view?.pendingAction as? PendingAction.CaptureCheckIn ?: return null
-        if (action.attestationNonce != null && CheckInAttestation.isExpired(action.attestationNonceExpiresAtMs, System.currentTimeMillis())) {
-            val fresh = runCatching { withContext(Dispatchers.IO) { client.get() } }.getOrNull()
-            action = fresh?.pendingAction as? PendingAction.CaptureCheckIn ?: return null
+        val first = view?.pendingAction as? PendingAction.CaptureCheckIn ?: return null
+        // FS6: the re-read of an expired nonce counts against the same deadline as the token.
+        return withTimeoutOrNull(CheckInAttestation.totalWaitMs) {
+            var action = first
+            if (action.attestationNonce != null && CheckInAttestation.isExpired(action.attestationNonceExpiresAtMs, System.currentTimeMillis())) {
+                // Awaited, not joined: a blocking read that outlives the deadline is left to finish on its own.
+                val read = kotlinx.coroutines.CoroutineScope(Dispatchers.IO).async { runCatching { client.get() }.getOrNull() }
+                val fresh = read.await()
+                action = fresh?.pendingAction as? PendingAction.CaptureCheckIn ?: return@withTimeoutOrNull null
+            }
+            CheckInAttestation.attest(applicationContext, action.attestationNonce, action.attestationNonceExpiresAtMs, burst, sessionId)
         }
-        return CheckInAttestation.attest(applicationContext, action.attestationNonce, action.attestationNonceExpiresAtMs, burst, sessionId)
     }
 
     private fun installDoorSurface(action: PendingAction.CaptureDoor) {

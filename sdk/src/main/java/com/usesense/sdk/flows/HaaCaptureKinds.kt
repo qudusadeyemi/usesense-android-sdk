@@ -295,6 +295,9 @@ internal object CheckInAttestation {
     /** The most the whole attestation may hold up a check-in. */
     const val TOTAL_WAIT_MS = 15_000L
 
+    /** [TOTAL_WAIT_MS]; tests shorten it. */
+    @Volatile internal var totalWaitMs: Long = TOTAL_WAIT_MS
+
     /**
      * R: one line per reading of [burst], in the order sent, joined with
      * "\n" (no trailing newline): `<lat 6dp>,<lng 6dp>,<accuracy_m 1dp or
@@ -375,7 +378,7 @@ internal object CheckInAttestation {
         if (nonce.isNullOrEmpty() || isExpired(nonceExpiresAtMs, nowMs)) return null
         val burstId = burst.optString("burst_id", "").takeIf { it.isNotEmpty() } ?: return null
         val token = try {
-            kotlinx.coroutines.withTimeoutOrNull(TOTAL_WAIT_MS) { tokenSource(context, attestedData(nonce, burst, sessionId)) }
+            kotlinx.coroutines.withTimeoutOrNull(totalWaitMs) { tokenSource(context, attestedData(nonce, burst, sessionId)) }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Throwable) {

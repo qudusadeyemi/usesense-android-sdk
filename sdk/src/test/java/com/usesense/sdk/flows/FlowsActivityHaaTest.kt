@@ -47,6 +47,8 @@ class FlowsActivityHaaTest {
 
     @Volatile private var onAdvance: () -> MockResponse = { ok(view("step_b", """{"kind":"capture","capture":"form","fields":["x"]}""")) }
     @Volatile private var currentView: String = ""
+    /** A slow run read (GET), to test deadlines. */
+    @Volatile private var runReadDelayMs: Long = 0
     private val documentCount = java.util.concurrent.atomic.AtomicInteger(0)
 
     private fun ok(body: String) = MockResponse().setResponseCode(200).setBody(body)
@@ -83,7 +85,7 @@ class FlowsActivityHaaTest {
                             ok("""{"regions":[{"id":"NG-LA-ikeja","name":"Ikeja","level":2,"parent":"NG-LA","has_children":false}]}""")
                         bare.endsWith("/address/regions") ->
                             ok("""{"regions":[{"id":"NG-LA","name":"Lagos","level":1,"parent":null,"has_children":true}]}""")
-                        else -> ok(currentView)
+                        else -> ok(currentView).apply { if (runReadDelayMs > 0) setHeadersDelay(runReadDelayMs, java.util.concurrent.TimeUnit.MILLISECONDS) }
                     }
                 }
             }
@@ -592,5 +594,32 @@ class FlowsActivityHaaTest {
         waitFor("the explanation") { com.usesense.sdk.testing.ComposeSemantics.texts(activity.window.decorView).any { it.startsWith("A check-in takes") } }
         val shown = com.usesense.sdk.testing.ComposeSemantics.texts(activity.window.decorView)
         assertTrue(shown.toString(), shown.none { it.startsWith("Address:") || it.startsWith("Checked for:") })
+    }
+
+    @Test
+    fun `re-reading an expired nonce counts against the attestation deadline, and a slow read never holds the check-in (FS6)`() {
+        val old = "an_" + "F".repeat(43)
+        currentView = view("step_c", checkInAction.trimEnd().removeSuffix("}") + ""","checkInConfig":{"attestation_nonce":"$old","attestation_nonce_expires_at":"2020-01-01T00:00:00Z"}}""")
+        val beforeSource = CheckInAttestation.tokenSource
+        val beforeWait = CheckInAttestation.totalWaitMs
+        CheckInAttestation.tokenSource = { _, _ -> "pi.token" }
+        CheckInAttestation.totalWaitMs = 1_500L
+        try {
+            val activity = launch().get()
+            waitFor("the check-in surface") { activity.read<Any?>("checkInState") != null }
+            runReadDelayMs = 4_000L
+            val started = System.currentTimeMillis()
+            submitCheckIn(activity, HaaBurst.encode("b_1", emptyList()))
+            waitFor("the advance") { requests.any { it.second.endsWith("/advance") } }
+            assertTrue("held ${System.currentTimeMillis() - started} ms", System.currentTimeMillis() - started < 3_000L)
+            val inputs = JSONObject(requests.single { it.second.endsWith("/advance") }.third).getJSONObject("inputs")
+            assertEquals("no newer nonce in time: sent without an attestation", setOf("burst", "session_id"), inputs.keys().asSequence().toSet())
+            // Let the slow read finish before the server shuts down.
+            Thread.sleep(3_000L)
+        } finally {
+            runReadDelayMs = 0
+            CheckInAttestation.tokenSource = beforeSource
+            CheckInAttestation.totalWaitMs = beforeWait
+        }
     }
 }
