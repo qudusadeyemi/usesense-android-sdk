@@ -115,6 +115,27 @@ class AddressModuleTest {
         assertNull(shadowOf(activity).nextStartedActivity)
     }
 
+    @Test
+    fun `a second open with a callback resolves the first one instead of dropping it`() {
+        AddressStore.boxOverride = FakeBox()
+        try {
+            AddressStore(app).saveToken(AddressToken("obs_t", "win_1", null, System.currentTimeMillis() + 3_600_000, "https://api.test"))
+            val activity = Robolectric.buildActivity(android.app.Activity::class.java).setup().get()
+            val first = ArrayList<ObservationStatus?>()
+            val second = ArrayList<ObservationStatus?>()
+            assertTrue(UseSenseAddress.open(activity) { first += it })
+            assertTrue(UseSenseAddress.open(activity) { second += it })
+            assertEquals("the superseded caller hears once, with no status (not opened for it)", listOf<ObservationStatus?>(null), first)
+            assertTrue("the later one waits for its screen", second.isEmpty())
+            assertTrue(UseSenseAddress.open(activity) { })
+            assertEquals(1, second.size)
+            assertEquals("the first is not told twice", 1, first.size)
+        } finally {
+            AddressProgressActivity.closeCallback = null
+            AddressStore.boxOverride = null
+        }
+    }
+
     // ── Token store (SDK-8) ──────────────────────────────────────────────────
 
     @Test

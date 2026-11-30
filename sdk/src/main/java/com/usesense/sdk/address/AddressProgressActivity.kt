@@ -655,6 +655,14 @@ internal class AddressProgressActivity : ComponentActivity() {
         /** [UseSenseAddress.open]'s callback, told when this screen closes. */
         @Volatile internal var closeCallback: UseSenseAddressCallback? = null
 
+        /** Sets [closeCallback] to [next] and returns the one it replaced, still unresolved, if any. */
+        @Synchronized
+        internal fun replaceCloseCallback(next: UseSenseAddressCallback?): UseSenseAddressCallback? {
+            val earlier = closeCallback
+            closeCallback = next
+            return earlier?.takeIf { it !== next }
+        }
+
         /**
          * A withdrawal from "What's collected and how to stop" (PR-4) takes
          * effect on the phone at once: background location stops collection

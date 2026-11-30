@@ -108,13 +108,20 @@ object UseSenseAddress {
      * when an address check runs on this phone; [callback] hears when the
      * screen closes, with the status then. Returns false, and does nothing,
      * when the module holds no token.
+     *
+     * One callback waits at a time: when this is called while an earlier
+     * callback still waits, the earlier one is resolved at once with a null
+     * status (superseded: its screen is now reported to this call's
+     * callback), so a wrapper's pending promise never hangs.
      */
     @JvmStatic
     fun open(activity: Activity, callback: UseSenseAddressCallback?): Boolean {
         val store = AddressStore(activity)
         if (store.token() == null) return false
         AddressNotifications.reschedule(activity, store)
-        AddressProgressActivity.closeCallback = callback
+        AddressProgressActivity.replaceCloseCallback(callback)?.let { earlier ->
+            runCatching { earlier.onClosed(null) }
+        }
         activity.startActivity(Intent(activity, AddressProgressActivity::class.java))
         return true
     }
