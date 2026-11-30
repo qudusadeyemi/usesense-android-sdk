@@ -286,6 +286,26 @@ sealed class PendingAction {
     data class CaptureLocation(val spec: LocationCaptureSpec) : PendingAction()
     data class CaptureIdNumber(val idTypes: List<IdTypeSpec>) : PendingAction()
 
+    /**
+     * Address capture (Human at Address, `address_capture_v1`): the address
+     * as typed, with region pickers. Only sent to a client that announced
+     * the capability; others get an ordinary `form` capture.
+     */
+    data class CaptureAddress(val config: AddressCaptureConfig) : PendingAction()
+
+    /**
+     * Check-in (`check_in_v1`): a location burst and a selfie, submitted
+     * together. Only sent to a client that announced the capability.
+     */
+    data class CaptureCheckIn(val toolId: String?) : PendingAction()
+
+    /**
+     * Door photos (`door_photo_v1`): one to three photos of the front of the
+     * place from the in-app camera. Only sent to a client that announced the
+     * capability.
+     */
+    data class CaptureDoor(val toolId: String?) : PendingAction()
+
     /** Device Trust with no camera: post the device's signals with [nonce]. */
     data class CaptureDevice(val toolId: String?, val nonce: String?) : PendingAction()
     data class Info(val info: InfoAction) : PendingAction()
@@ -347,6 +367,18 @@ sealed class PendingAction {
                         CaptureForm(fields = fields)
                     }
                     "location" -> CaptureLocation(spec = LocationCaptureSpec.decode(raw))
+                    "address" -> {
+                        val config = AddressCaptureConfig.decode(raw)
+                        // Map search waits for a provider (AC-13): a step that
+                        // offers only the map cannot be done by typing.
+                        if (AddressCapture.renderable(config)) {
+                            CaptureAddress(config)
+                        } else {
+                            Unsupported(kind = "capture:address", reason = "This step offers map search only, which this SDK does not show yet")
+                        }
+                    }
+                    "check_in" -> CaptureCheckIn(toolId = raw.opt("toolId") as? String)
+                    "door" -> CaptureDoor(toolId = raw.opt("toolId") as? String)
                     "id_number" -> {
                         val arr = raw.optJSONArray("idTypes")
                         val types = ArrayList<IdTypeSpec>(arr?.length() ?: 0)

@@ -61,9 +61,10 @@ internal object FrontagePhoto {
 
     /** A new, empty file for the camera app to write the photo into. */
     @JvmStatic
-    fun newCaptureFile(context: Context): File {
+    @JvmOverloads
+    fun newCaptureFile(context: Context, prefix: String = "frontage"): File {
         val dir = captureDir(context).apply { mkdirs() }
-        return File(dir, "frontage-${System.currentTimeMillis()}.jpg").apply { createNewFile() }
+        return File(dir, "$prefix-${System.currentTimeMillis()}.jpg").apply { createNewFile() }
     }
 
     /** The content URI a camera app can write [file] through. */
@@ -153,13 +154,14 @@ internal object FrontagePhoto {
      * an arbitrary or oversized file can never reach the server from here.
      */
     @JvmStatic
-    fun prepareUpload(context: Context, uri: Uri): Upload? {
+    @JvmOverloads
+    fun prepareUpload(context: Context, uri: Uri, maxEdge: Int = MAX_EDGE, quality: Int = JPEG_QUALITY): Upload? {
         val resolver = context.contentResolver
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         val options = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight)
+            inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxEdge)
         }
         val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
             ?: return null
@@ -167,14 +169,15 @@ internal object FrontagePhoto {
         val degrees = runCatching {
             resolver.openInputStream(uri)?.use { rotationDegrees(android.media.ExifInterface(it)) }
         }.getOrNull() ?: 0
-        val (w, h) = scaledSize(decoded.width, decoded.height)
+        val (w, h) = scaledSize(decoded.width, decoded.height, maxEdge)
         val matrix = Matrix().apply {
             postScale(w.toFloat() / decoded.width, h.toFloat() / decoded.height)
             if (degrees != 0) postRotate(degrees.toFloat())
         }
         val upright = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
         val out = ByteArrayOutputStream()
-        upright.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+        // A re-encode from pixels: no EXIF (location, device, time) survives it.
+        upright.compress(Bitmap.CompressFormat.JPEG, quality, out)
         if (upright !== decoded) upright.recycle()
         decoded.recycle()
         return acceptable(out.toByteArray())?.let { Upload(it, "image/jpeg") }

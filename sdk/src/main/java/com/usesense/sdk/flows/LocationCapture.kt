@@ -61,6 +61,8 @@ internal data class LocationReading(
     val mock: Boolean = false,
     /** How old the reading was when it reached us, in milliseconds. */
     val ageMs: Long = 0L,
+    /** Wall-clock time of the fix (UTC milliseconds), 0 when unknown. Sent with a check-in or door burst. */
+    val capturedAtMs: Long = 0L,
 )
 
 /**

@@ -50,6 +50,13 @@ internal class LocationFixer(private val context: Context) {
     /** A mocked reading was seen, possibly one keepBest has since dropped. */
     private var sawMock = false
 
+    /**
+     * The readings kept so far (the best [LocationBurst.MAX_FIXES], each with
+     * its own mock flag and capture time), for a check-in or door burst that
+     * sends readings rather than the one reduced fix.
+     */
+    val keptReadings: List<LocationReading> get() = readings
+
     /** True while the burst is listening for readings. */
     val isRunning: Boolean get() = !finished && listener != null && listening.isNotEmpty()
 
@@ -226,6 +233,7 @@ internal class LocationFixer(private val context: Context) {
             accuracyM = if (location.hasAccuracy()) location.accuracy else null,
             mock = mocked,
             ageMs = ageNanos / 1_000_000L,
+            capturedAtMs = location.time,
         )
     }
 

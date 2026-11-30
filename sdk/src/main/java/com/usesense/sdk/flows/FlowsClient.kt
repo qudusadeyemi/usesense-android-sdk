@@ -211,6 +211,88 @@ class FlowsClient(
         )
     }
 
+    // ── Human at Address ─────────────────────────────────────────────────────
+
+    /** Reference reads already made in this run, by path (AC-6: the data is cacheable). */
+    private val referenceCache = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
+
+    private fun referenceRead(suffix: String): JSONObject {
+        referenceCache[suffix]?.let { return it }
+        val body = send(request("GET", suffix))
+        referenceCache[suffix] = body
+        return body
+    }
+
+    /**
+     * The country profile for the address screens (7.2): the SDK projection
+     * at `GET /v1/sdk/flow-runs/{id}/address/profiles/{country}`.
+     */
+    internal fun addressProfile(country: String): JSONObject {
+        require(country.matches(Regex("^[A-Za-z]{2}$"))) { "country must be an ISO 3166-1 alpha-2 code" }
+        return referenceRead("/address/profiles/${country.uppercase()}")
+    }
+
+    /**
+     * Regions under [parent] (level 1 when null), or a name and alias search
+     * with [query]: `GET /v1/sdk/flow-runs/{id}/address/regions`.
+     */
+    internal fun addressRegions(country: String, parent: String?, query: String?): JSONObject {
+        val q = StringBuilder("/address/regions?country=").append(enc(country.uppercase()))
+        if (!parent.isNullOrBlank()) q.append("&parent=").append(enc(parent))
+        if (!query.isNullOrBlank()) q.append("&q=").append(enc(query.take(100)))
+        return referenceRead(q.toString())
+    }
+
+    private fun enc(v: String): String = java.net.URLEncoder.encode(v, "UTF-8").replace("+", "%20")
+
+    /**
+     * Records a grant or a withdrawal on our own explanation screen (PR-1,
+     * PR-3): `POST /v1/sdk/flow-runs/{id}/address/consents`, answered 204.
+     */
+    internal fun recordAddressConsent(purpose: String, action: String, textVersion: String, screenId: String, locale: String) {
+        val body = JSONObject()
+            .put("purpose", purpose)
+            .put("action", action)
+            .put("text_version", textVersion)
+            .put("locale", locale)
+            .put("screen_id", screenId)
+        sendNoContent(request("POST", "/address/consents", body))
+    }
+
+    /**
+     * Door photos inside a run (API-12, 16.3): multipart, a `metadata` JSON
+     * part and one JPEG part per photo, named as the metadata names them.
+     * Answers `{outcome, checks, message_key, rescan_allowed}`.
+     */
+    internal fun submitDoorCapture(metadata: JSONObject, photos: List<Pair<String, ByteArray>>): JSONObject {
+        val jpeg = "image/jpeg".toMediaType()
+        val body = okhttp3.MultipartBody.Builder().setType(okhttp3.MultipartBody.FORM)
+            .addFormDataPart("metadata", null, metadata.toString().toRequestBody(jsonMediaType))
+            .apply { photos.forEach { (part, bytes) -> addFormDataPart(part, "$part.jpg", bytes.toRequestBody(jpeg)) } }
+            .build()
+        val req = Request.Builder()
+            .url(url("/door-captures"))
+            .header("Authorization", "Bearer $sdkToken")
+            .header("User-Agent", "UseSense-Android-SDK/${DeviceSignalCollector.SDK_VERSION}")
+            .post(body)
+            .build()
+        return send(req)
+    }
+
+    /** As [send], for a route that answers 204 with no body. */
+    private fun sendNoContent(request: Request) {
+        val response: Response = try {
+            httpClient.newCall(request).execute()
+        } catch (e: IOException) {
+            throw FlowError(FlowError.Code.NETWORK_UNAVAILABLE, e.message ?: "Network unavailable")
+        }
+        response.use { res ->
+            if (res.isSuccessful) return
+            val envelope = runCatching { JSONObject(res.body?.string().orEmpty()) }.getOrNull()
+            throw translate(res.code, envelope?.optString("code", null), envelope?.optString("error", null) ?: "Request failed with status ${res.code}")
+        }
+    }
+
     companion object {
         /**
          * Every runner request is a blocking execute() on Dispatchers.IO, which
