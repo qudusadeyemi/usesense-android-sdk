@@ -72,17 +72,21 @@ class AddressModuleTest {
     }
 
     @Test
-    fun `configure takes only a scheme the server accepts as deep_link_scheme (D2)`() {
-        for (ok in listOf("acmebank", "acme-bank.app", "a1+b", "abc", "x".repeat(64))) UseSenseAddress.configure(ok)
+    fun `configure trims and lowercases, never throws, and sets only a scheme the server accepts (D2, FS4)`() {
+        for (ok in listOf("acmebank", "acme-bank.app", "a1+b", "abc", "x".repeat(64))) {
+            assertTrue(ok, UseSenseAddress.configure(ok))
+            assertEquals(ok, UseSenseAddress.deepLinkScheme)
+        }
+        assertTrue(UseSenseAddress.configure("AcmeBank"))
+        assertEquals("acmebank", UseSenseAddress.deepLinkScheme)
+        assertTrue(UseSenseAddress.configure("  ACME-Bank.App \n"))
+        assertEquals("acme-bank.app", UseSenseAddress.deepLinkScheme)
         for (bad in listOf(
-            "usesense-address", "usesense", "usesense-foo", "http", "https", "intent", "market", "content", "tel", "geo",
-            "x-apple-health", "AcmeBank", "1bank", "ab", "x".repeat(65), "acme_bank", "acme bank", "",
+            "usesense-address", "usesense", "usesense-foo", "USESENSE-Address", "http", "HTTPS", "intent", "market", "content", "tel", "geo",
+            "x-apple-health", "1bank", "ab", "x".repeat(65), "acme_bank", "acme bank", "",
         )) {
-            try {
-                UseSenseAddress.configure(bad)
-                fail("accepted \"$bad\"")
-            } catch (_: IllegalArgumentException) {
-            }
+            assertFalse("accepted \"$bad\"", UseSenseAddress.configure(bad))
+            assertNull("an unaccepted scheme leaves none set", UseSenseAddress.deepLinkScheme)
         }
     }
 

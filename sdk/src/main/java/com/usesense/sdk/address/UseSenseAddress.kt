@@ -24,19 +24,26 @@ object UseSenseAddress {
      * Sets the deep link scheme of your organisation's reminder links
      * (`addressDeepLinkScheme`: the `deep_link_scheme` set in the
      * dashboard), for example in `Application.onCreate`. [handle] takes only
-     * links on this scheme. It must be lowercase, 3 to 64 characters, start
-     * with a letter and use only `a-z`, `0-9`, `+`, `.` and `-`; shared and
-     * reserved schemes (`http`, `usesense-address`, `usesense-...` and the
-     * like) are refused.
+     * links on this scheme. Surrounding spaces are trimmed and letters
+     * lowercased (schemes are case-insensitive), so `"AcmeBank"` sets
+     * `acmebank`. A scheme the server would refuse (not 3 to 64 of `a-z`,
+     * `0-9`, `+`, `.`, `-` starting with a letter, or a shared or reserved
+     * one such as `http`, `usesense-address` or `usesense-...`) is not set:
+     * this never throws; it returns false and logs why, and [handle] then
+     * takes no link.
      *
-     * @throws IllegalArgumentException for a scheme the server would refuse.
+     * @return true when the scheme was set.
      */
     @JvmStatic
-    fun configure(addressDeepLinkScheme: String) {
-        require(AddressScheme.valid(addressDeepLinkScheme)) {
-            "addressDeepLinkScheme \"$addressDeepLinkScheme\" is not a scheme the address module accepts"
+    fun configure(addressDeepLinkScheme: String): Boolean {
+        val normalised = addressDeepLinkScheme.trim().lowercase(java.util.Locale.ROOT)
+        if (!AddressScheme.valid(normalised)) {
+            runCatching { android.util.Log.w("UseSenseAddress", "addressDeepLinkScheme \"$addressDeepLinkScheme\" is not a scheme the server accepts; reminder links are not handled") }
+            scheme = null
+            return false
         }
-        scheme = addressDeepLinkScheme
+        scheme = normalised
+        return true
     }
 
     /** The configured scheme, or null when [configure] has not been called. */
