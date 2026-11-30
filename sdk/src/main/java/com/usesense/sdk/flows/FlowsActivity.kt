@@ -92,6 +92,8 @@ internal class FlowsActivity : ComponentActivity() {
     private var documentChromeView: ComposeView? = null
     private var documentConfirmView: ComposeView? = null
     private var formState: FormState? = null
+    /** The step the form on screen belongs to (see formKeyFor). */
+    private var formKey: String? = null
     private var formChromeView: ComposeView? = null
     private var idNumberChromeView: ComposeView? = null
     /** Full-screen end / unsupported-step screen, above every other surface. */
@@ -171,6 +173,8 @@ internal class FlowsActivity : ComponentActivity() {
         // Best-effort cleanup. If a successful result already fired, the
         // statics were cleared in reportSuccess/reportError; otherwise the host
         // app might re-launch with the same callback before they GC.
+        locationFixer?.cancel()
+        locationFixer = null
         super.onDestroy()
     }
 
@@ -449,6 +453,12 @@ internal class FlowsActivity : ComponentActivity() {
         // Backing out leaves the form exactly as it was. The subject continues.
     }
 
+    /** The person went to Settings from the blocked state; re-check on return. */
+    private var awaitingLocationSettings = false
+
+    /** The approximate-to-precise upgrade is offered once per step. */
+    private var preciseUpgradeOffered = false
+
     /**
      * Asks for location permission. Registered up front, as Android requires.
      *
@@ -456,16 +466,71 @@ internal class FlowsActivity : ComponentActivity() {
      * into the denied state, which still submits and still advances.
      */
     private val requestLocationPermission = registerForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
-    ) { grants ->
-        // Choosing "Approximate" grants coarse and refuses fine. That is a
-        // grant: a position is still taken, at the accuracy the device gives.
-        val grant = LocationPermissions.grant(
-            fineGranted = grants[android.Manifest.permission.ACCESS_FINE_LOCATION] == true,
-            coarseGranted = grants[android.Manifest.permission.ACCESS_COARSE_LOCATION] == true,
-            canAskAgain = true,
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        if (locationSpec != null) onLocationGrant(locationGrantAfterPrompt())
+    }
+
+    /**
+     * What the person answered, read from the permissions themselves once the
+     * prompt has returned. Choosing "Approximate" grants coarse and refuses
+     * fine: that is a grant. With neither granted, the system saying it has no
+     * rationale to show means it will not prompt again (the person chose
+     * "Don't allow" twice, or dismissed the prompt on Android 11 and up), so
+     * the only way left is Settings.
+     */
+    private fun locationGrantAfterPrompt(): LocationGrant {
+        val fine = android.Manifest.permission.ACCESS_FINE_LOCATION
+        val coarse = android.Manifest.permission.ACCESS_COARSE_LOCATION
+        fun granted(p: String) =
+            androidx.core.content.ContextCompat.checkSelfPermission(this, p) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        return LocationPermissions.grant(
+            fineGranted = granted(fine),
+            coarseGranted = granted(coarse),
+            canAskAgain = shouldShowRequestPermissionRationale(fine) || shouldShowRequestPermissionRationale(coarse),
         )
-        if (grant.canLocate) startLocationAcquisition() else showLocationState(null, LocationCaptureState.DENIED)
+    }
+
+    private fun onLocationGrant(grant: LocationGrant) {
+        if (grant.canLocate) startLocationAcquisition() else showLocationState(null, LocationCapture.stateFor(grant))
+    }
+
+    private fun askForLocation() {
+        requestLocationPermission.launch(
+            arrayOf(
+                android.Manifest.permission.ACCESS_FINE_LOCATION,
+                android.Manifest.permission.ACCESS_COARSE_LOCATION,
+            )
+        )
+    }
+
+    private fun performLocationAction(action: LocationAction) {
+        when (action) {
+            LocationAction.ASK -> askForLocation()
+            LocationAction.ASK_PRECISE -> {
+                preciseUpgradeOffered = true
+                askForLocation()
+            }
+            LocationAction.OPEN_SETTINGS -> {
+                awaitingLocationSettings = true
+                val settings = Intent(
+                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", packageName, null),
+                )
+                runCatching { startActivity(settings) }.onFailure { awaitingLocationSettings = false }
+            }
+            LocationAction.RETRY -> startLocationAcquisition()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Back from Settings: if the permission is there now, take the burst.
+        if (awaitingLocationSettings && locationSpec != null) {
+            awaitingLocationSettings = false
+            if (LocationFixer(this).currentGrant().canLocate) startLocationAcquisition()
+        }
     }
 
     /**
@@ -478,20 +543,26 @@ internal class FlowsActivity : ComponentActivity() {
      * system level, or a fix that never arrives all still submit the
      * descriptors and advance, at a lower rung, because a low-confidence
      * record that can be upgraded is worth more than an abandoned onboarding.
+     *
+     * When the app does not hold the permission yet, the surface first says
+     * what the location is for and waits for the person to agree. Only then
+     * is the system prompt shown.
      */
     private fun installLocationSurface(spec: LocationCaptureSpec) {
+        val key = formKeyFor("location")
         val existing = formState
-        if (existing != null) {
+        if (existing != null && formKey == key) {
+            // Re-render after a server invalid_input on this same step.
             existing.errors.clear()
             existing.errors.putAll(fieldErrors)
             existing.isBusy = false
             return
         }
+        // A form left by the step before this one: it is not ours to reuse.
+        removeFormChrome()
         locationSpec = spec
-        locationFix = null
 
         val state = FormState(spec.descriptorFields, fieldErrors)
-        state.statusLine = LocationCapture.statusText(LocationCaptureState.ACQUIRING)
         // Offered, never required. The continue button is not held by it.
         if (spec.requireFrontagePhoto) {
             state.secondaryAction = FormState.SecondaryAction(
@@ -500,14 +571,15 @@ internal class FlowsActivity : ComponentActivity() {
             ) { launchFrontagePicker() }
         }
         formState = state
-        frontageDocumentId = null
+        formKey = key
         val c = mergedCopy()
+        val defaultTitle = if (spec.descriptorFields.isEmpty()) "Confirm where you are" else "Where do you live?"
         val view = ComposeView(this).apply {
             themedContent {
                 FormScreen(
                     state = state,
                     onContinue = { submitLocation() },
-                    title = text(c?.form?.title, "Where do you live?"),
+                    title = text(c?.form?.title, defaultTitle),
                     continueText = text(c?.buttons?.continueLabel, "Continue"),
                 )
             }
@@ -521,32 +593,57 @@ internal class FlowsActivity : ComponentActivity() {
             ),
         )
 
-        val fixer = LocationFixer(this)
-        locationFixer = fixer
-        if (fixer.currentGrant().canLocate) {
+        if (LocationFixer(this).currentGrant().canLocate) {
             startLocationAcquisition()
         } else {
-            requestLocationPermission.launch(
-                arrayOf(
-                    android.Manifest.permission.ACCESS_FINE_LOCATION,
-                    android.Manifest.permission.ACCESS_COARSE_LOCATION,
-                )
-            )
+            showLocationState(null, LocationCaptureState.RATIONALE)
         }
     }
 
+    /** Takes a fresh burst. The best fix so far stays until a new one arrives. */
     private fun startLocationAcquisition() {
         val spec = locationSpec ?: return
-        locationFixer?.start(spec.maxWaitMs, spec.accuracyTargetM) { fix, state ->
-            locationFix = fix
-            showLocationState(fix, state)
+        locationFixer?.cancel()
+        val fixer = LocationFixer(this)
+        locationFixer = fixer
+        if (locationFix == null) showLocationState(null, LocationCaptureState.ACQUIRING)
+        fixer.start(spec.maxWaitMs, spec.accuracyTargetM) { fix, state ->
+            // A late callback from a burst that was replaced or torn down.
+            if (locationFixer !== fixer) return@start
+            // A second burst that found nothing does not erase the first one's fix.
+            if (fix != null || locationFix == null) {
+                locationFix = fix
+                showLocationState(fix, state)
+            }
         }
     }
 
     private fun showLocationState(fix: LocationFix?, state: LocationCaptureState) {
-        formState?.statusLine = LocationCapture.statusText(state, fix?.accuracyM)
-        formState?.statusIsGood = state == LocationCaptureState.READY || state == LocationCaptureState.APPROXIMATE
+        val form = formState ?: return
+        form.statusLine = LocationCapture.statusText(state, fix?.accuracyM)
+        form.statusIsGood = state == LocationCaptureState.READY || state == LocationCaptureState.APPROXIMATE
+        val canAskPrecise = !preciseUpgradeOffered && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+        form.statusAction = LocationCapture.actionFor(state, canAskPrecise)?.let { action ->
+            FormState.SecondaryAction(title = action.label) { performLocationAction(action) }
+        }
     }
+
+    /** Stops the burst and forgets the step's location state. */
+    private fun clearLocationState() {
+        locationFixer?.cancel()
+        locationFixer = null
+        locationSpec = null
+        locationFix = null
+        frontageDocumentId = null
+        awaitingLocationSettings = false
+        preciseUpgradeOffered = false
+    }
+
+    /**
+     * Identifies the step a form surface belongs to, so a re-render of the
+     * same step refreshes it in place while a different step gets its own.
+     */
+    private fun formKeyFor(kind: String): String = "$kind:${view?.cursorStepId}"
 
     /** Camera first, since the subject is photographing the dwelling. */
     private fun launchFrontagePicker() {
@@ -631,14 +728,11 @@ internal class FlowsActivity : ComponentActivity() {
 
         lifecycleScope.launch {
             advance(inputs)
+            // The next step already put up its own form: nothing left to do.
+            if (formState !== state) return@launch
             if (view?.pendingAction is PendingAction.CaptureLocation) {
                 state.isBusy = false
             } else {
-                locationFixer?.cancel()
-                locationFixer = null
-                locationSpec = null
-                locationFix = null
-                frontageDocumentId = null
                 removeFormChrome()
             }
         }
@@ -647,15 +741,20 @@ internal class FlowsActivity : ComponentActivity() {
     private fun installFormSurface(fields: List<FormField>) {
         // Re-render after a server invalid_input: refresh the existing form's
         // errors instead of re-overlaying (keeps the subject's input).
+        val key = formKeyFor("form")
         val existing = formState
-        if (existing != null) {
+        if (existing != null && formKey == key) {
             existing.errors.clear()
             existing.errors.putAll(fieldErrors)
             existing.isBusy = false
             return
         }
+        // A form left by the step before this one (a location step, or
+        // another form): it is not ours to reuse.
+        removeFormChrome()
         val state = FormState(fields, fieldErrors)
         formState = state
+        formKey = key
         val c = mergedCopy()
         val view = ComposeView(this).apply {
             themedContent {
@@ -696,6 +795,8 @@ internal class FlowsActivity : ComponentActivity() {
         state.isBusy = true
         lifecycleScope.launch {
             advance(values)
+            // The next step already put up its own form: nothing left to do.
+            if (formState !== state) return@launch
             // Still parked on a form -> server rejected (errors refreshed via the
             // re-render guard); otherwise the run moved on, so remove the overlay.
             if (view?.pendingAction is PendingAction.CaptureForm) {
@@ -755,6 +856,8 @@ internal class FlowsActivity : ComponentActivity() {
         formChromeView?.let { root.removeView(it) }
         formChromeView = null
         formState = null
+        formKey = null
+        clearLocationState()
     }
 
     private fun addFieldRow(field: FormField, serverError: String?): FieldBinding {

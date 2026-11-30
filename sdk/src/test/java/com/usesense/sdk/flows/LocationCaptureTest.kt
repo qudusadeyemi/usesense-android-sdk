@@ -122,9 +122,62 @@ class LocationCaptureTest {
     // ── Status copy ──────────────────────────────────────────────────────────
 
     @Test
-    fun `denied and unavailable both say the subject can continue`() {
+    fun `denied, blocked and unavailable all say the subject can continue`() {
         assertTrue(LocationCapture.statusText(LocationCaptureState.DENIED)!!.contains("still continue"))
+        assertTrue(LocationCapture.statusText(LocationCaptureState.BLOCKED)!!.contains("still continue"))
         assertTrue(LocationCapture.statusText(LocationCaptureState.UNAVAILABLE)!!.contains("still continue"))
+    }
+
+    @Test
+    fun `the rationale says what the location is for and that it is not tracked`() {
+        val text = LocationCapture.statusText(LocationCaptureState.RATIONALE)!!
+        assertTrue(text.contains("confirm this address"))
+        assertTrue(text.contains("once"))
+        assertTrue(text.contains("not tracked"))
+    }
+
+    // ── What each permission answer leads to ─────────────────────────────────
+
+    @Test
+    fun `a grant starts the burst and a refusal names its state`() {
+        assertEquals(LocationCaptureState.ACQUIRING, LocationCapture.stateFor(LocationGrant.PRECISE))
+        assertEquals(LocationCaptureState.ACQUIRING, LocationCapture.stateFor(LocationGrant.APPROXIMATE))
+        assertEquals(LocationCaptureState.DENIED, LocationCapture.stateFor(LocationGrant.DENIED))
+        assertEquals(LocationCaptureState.BLOCKED, LocationCapture.stateFor(LocationGrant.PERMANENTLY_DENIED))
+    }
+
+    @Test
+    fun `each state offers the one action that can change it`() {
+        assertEquals(LocationAction.ASK, LocationCapture.actionFor(LocationCaptureState.RATIONALE))
+        // Refused once: the system will still show the prompt.
+        assertEquals(LocationAction.ASK, LocationCapture.actionFor(LocationCaptureState.DENIED))
+        // Refused for good: asking again shows nothing, so point at Settings.
+        assertEquals(LocationAction.OPEN_SETTINGS, LocationCapture.actionFor(LocationCaptureState.BLOCKED))
+        assertEquals(LocationAction.RETRY, LocationCapture.actionFor(LocationCaptureState.UNAVAILABLE))
+        assertNull(LocationCapture.actionFor(LocationCaptureState.ACQUIRING))
+        assertNull(LocationCapture.actionFor(LocationCaptureState.READY))
+    }
+
+    @Test
+    fun `an approximate fix offers the precise upgrade once`() {
+        assertEquals(
+            LocationAction.ASK_PRECISE,
+            LocationCapture.actionFor(LocationCaptureState.APPROXIMATE, canAskPrecise = true),
+        )
+        assertNull(LocationCapture.actionFor(LocationCaptureState.APPROXIMATE, canAskPrecise = false))
+    }
+
+    @Test
+    fun `denied and permanently denied both submit descriptors alone`() {
+        // Neither state has a fix, so both report exactly what the old branch
+        // reported for a refusal: no coordinates, rung spoken_description.
+        val out = LocationCapture.buildInputs(null, descriptors, CaptureRung.AT_THE_DOOR)
+        assertFalse(out.containsKey("latitude"))
+        assertFalse(out.containsKey("longitude"))
+        assertFalse(out.containsKey("accuracy_m"))
+        assertFalse(out.containsKey("attested"))
+        assertEquals("spoken_description", out["rung"])
+        assertEquals("Adeola Odeku Street", out["street_name"])
     }
 
     @Test

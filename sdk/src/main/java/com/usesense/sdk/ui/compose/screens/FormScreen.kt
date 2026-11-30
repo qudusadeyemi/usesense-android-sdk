@@ -75,6 +75,8 @@ class FormState(val fields: List<FormField>, serverErrors: Map<String, String> =
     var statusLine by mutableStateOf<String?>(null)
     /** True when the status reports success rather than a recoverable problem. */
     var statusIsGood by mutableStateOf(false)
+    /** An optional action offered inside the status line, e.g. "Share my location". */
+    var statusAction by mutableStateOf<SecondaryAction?>(null)
 
     /**
      * An optional extra action offered below the fields, used by location
@@ -121,20 +123,33 @@ fun FormScreen(
                 Text(title, style = USType.h2.copy(fontSize = 24.sp), color = colors.foreground)
                 state.statusLine?.let { status ->
                     Spacer(Modifier.height(14.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .border(1.dp, colors.border, RoundedCornerShape(12.dp))
                             .background(colors.card, RoundedCornerShape(12.dp))
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                     ) {
-                        Text(
-                            if (state.statusIsGood) "\u2713" else "\u2022",
-                            color = if (state.statusIsGood) brand else colors.mutedForeground,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(status, style = USType.body.copy(fontSize = 13.5.sp), color = colors.mutedForeground)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                if (state.statusIsGood) "\u2713" else "\u2022",
+                                color = if (state.statusIsGood) brand else colors.mutedForeground,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(status, style = USType.body.copy(fontSize = 13.5.sp), color = colors.mutedForeground)
+                        }
+                        state.statusAction?.let { action ->
+                            Text(
+                                action.title,
+                                style = USType.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                                color = brand,
+                                modifier = Modifier
+                                    .padding(start = 16.dp, top = 4.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { action.perform() }
+                                    .padding(vertical = 8.dp, horizontal = 4.dp),
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(18.dp))

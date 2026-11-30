@@ -130,11 +130,29 @@ object LocationBurst {
 /**
  * What the surface knows about the position, for the status line.
  *
- * [APPROXIMATE] is a position taken under an approximate-only grant: it is a
- * real fix and is submitted with the accuracy the device reported, never
- * treated as a refusal.
+ * [RATIONALE] is the state before the system prompt: the surface says why it
+ * wants the location and waits for the person to agree. [APPROXIMATE] is a
+ * position taken under an approximate-only grant: a real fix, submitted with
+ * the accuracy the device reported, never treated as a refusal. [BLOCKED] is
+ * a refusal the system will not prompt for again, so only Settings can
+ * change it. No state stops the person from continuing.
  */
-enum class LocationCaptureState { IDLE, ACQUIRING, READY, APPROXIMATE, DENIED, UNAVAILABLE }
+enum class LocationCaptureState { IDLE, RATIONALE, ACQUIRING, READY, APPROXIMATE, DENIED, BLOCKED, UNAVAILABLE }
+
+/** The one thing the person can do about the current state, if anything. */
+enum class LocationAction(val label: String) {
+    /** Show the system location prompt. */
+    ASK("Share my location"),
+
+    /** The prompt will not show again: open this app's page in Settings. */
+    OPEN_SETTINGS("Open Settings"),
+
+    /** Ask to upgrade an approximate grant to a precise one. */
+    ASK_PRECISE("Use precise location"),
+
+    /** Take the burst again, for example after switching location on. */
+    RETRY("Try again"),
+}
 
 /**
  * What the person's answer to the location prompt allows.
@@ -284,17 +302,46 @@ object LocationCapture {
         return out
     }
 
+    /** The surface state for the answer to a location prompt, before any reading. */
+    @JvmStatic
+    fun stateFor(grant: LocationGrant): LocationCaptureState = when (grant) {
+        LocationGrant.PRECISE, LocationGrant.APPROXIMATE -> LocationCaptureState.ACQUIRING
+        LocationGrant.DENIED -> LocationCaptureState.DENIED
+        LocationGrant.PERMANENTLY_DENIED -> LocationCaptureState.BLOCKED
+    }
+
+    /**
+     * What the status line offers for a state.
+     *
+     * [canAskPrecise] is true while an upgrade from approximate to precise is
+     * worth offering: the platform has an upgrade prompt (Android 12 and up)
+     * and it has not been offered on this step yet.
+     */
+    @JvmStatic
+    fun actionFor(state: LocationCaptureState, canAskPrecise: Boolean = false): LocationAction? = when (state) {
+        LocationCaptureState.RATIONALE, LocationCaptureState.DENIED -> LocationAction.ASK
+        LocationCaptureState.BLOCKED -> LocationAction.OPEN_SETTINGS
+        LocationCaptureState.APPROXIMATE -> if (canAskPrecise) LocationAction.ASK_PRECISE else null
+        LocationCaptureState.UNAVAILABLE -> LocationAction.RETRY
+        LocationCaptureState.IDLE, LocationCaptureState.ACQUIRING, LocationCaptureState.READY -> null
+    }
+
     /**
      * Human status text for each state.
      *
-     * The denied and unavailable strings both say the subject can continue,
-     * because they can. Telling them otherwise is how a recoverable moment
-     * becomes an abandoned onboarding.
+     * The rationale is shown before the system prompt and says what the
+     * location is for (confirming the address), that it is read once, and
+     * that it is not tracked. The denied, blocked and unavailable strings all
+     * say the subject can continue, because they can. Telling them otherwise
+     * is how a recoverable moment becomes an abandoned onboarding.
      */
     @JvmStatic
     @JvmOverloads
     fun statusText(state: LocationCaptureState, accuracyM: Float? = null): String? = when (state) {
         LocationCaptureState.IDLE -> null
+        LocationCaptureState.RATIONALE ->
+            "To confirm this address we check where you are once, right now. " +
+                "Your location is not tracked afterwards."
         LocationCaptureState.ACQUIRING -> "Finding your location…"
         LocationCaptureState.READY ->
             if (accuracyM != null && !accuracyM.isNaN()) {
@@ -309,7 +356,9 @@ object LocationCapture {
                 "Approximate location found"
             }
         LocationCaptureState.DENIED ->
-            "Location is off. You can still continue by describing where you live."
+            "Location was not shared. You can still continue without it."
+        LocationCaptureState.BLOCKED ->
+            "Location is turned off for this app. Turn it on in Settings, or you can still continue without it."
         LocationCaptureState.UNAVAILABLE ->
             "We could not get your location. You can still continue below."
     }
