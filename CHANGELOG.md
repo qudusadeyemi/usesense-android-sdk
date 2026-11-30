@@ -51,7 +51,11 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - Contract changes adopted from the server review: the integrity refresh
   heartbeat carries `device_signature` (the device key's signature over the
   nonce), and readings captured more than 5 minutes after upload or more than
-  15 minutes before `collect_from` are not sent (counted in `dropped`).
+  15 minutes before `collect_from` are not sent (counted in `dropped`). The
+  setup registers the device key under the run token before the setup call
+  (the server reads the app's readiness from it). 409 `idempotency_conflict`
+  drops the batch; 503 `unavailable` resends the same batch after
+  `retry_after`.
 
 ### Action required (only if you want location steps)
 
