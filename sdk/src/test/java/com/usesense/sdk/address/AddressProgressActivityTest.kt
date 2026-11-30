@@ -428,7 +428,7 @@ class AddressProgressActivityTest {
             val body = JSONObject(requests.single { it.path!!.endsWith("/check-ins") }.body.readUtf8())
             assertEquals(setOf("burst", "session_id", "attestation"), body.keys().asSequence().toSet())
             val burstId = body.getJSONObject("burst").getString("burst_id")
-            assertEquals(listOf("$attestNonce|$burstId|ses_1"), asked.toList())
+            assertEquals(listOf("$attestNonce|$burstId|ses_1|${com.usesense.sdk.flows.CheckInAttestation.sha256Hex(com.usesense.sdk.flows.CheckInAttestation.readingsText(body.getJSONObject("burst")))}"), asked.toList())
             assertEquals(
                 """{"kind":"play_integrity","nonce":"$attestNonce","token":"pi.token","package_name":"${app.packageName}"}""",
                 body.getJSONObject("attestation").toString(),

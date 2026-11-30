@@ -534,7 +534,7 @@ class FlowsActivityHaaTest {
                 """{"kind":"play_integrity","nonce":"$nonce","token":"pi.token","package_name":"${app.packageName}"}""",
                 inputs.getJSONObject("attestation").toString(),
             )
-            assertEquals(listOf("$nonce|b_1|ses_9"), asked.toList())
+            assertEquals(listOf("$nonce|b_1|ses_9|e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"), asked.toList())
         } finally {
             CheckInAttestation.tokenSource = before
         }
@@ -554,7 +554,7 @@ class FlowsActivityHaaTest {
             currentView = view("step_c", checkInAction.trimEnd().removeSuffix("}") + ""","checkInConfig":{"attestation_nonce":"$fresh","attestation_nonce_expires_at":"2099-01-01T00:00:00Z"}}""")
             submitCheckIn(activity, HaaBurst.encode("b_1", emptyList()))
             waitFor("the advance") { requests.any { it.second.endsWith("/advance") } }
-            assertEquals(listOf("$fresh|b_1|ses_9"), asked.toList())
+            assertEquals(listOf("$fresh|b_1|ses_9|e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"), asked.toList())
             assertEquals(fresh, JSONObject(requests.single { it.second.endsWith("/advance") }.third).getJSONObject("inputs").getJSONObject("attestation").getString("nonce"))
         } finally {
             CheckInAttestation.tokenSource = before

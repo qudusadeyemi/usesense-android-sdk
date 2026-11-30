@@ -220,12 +220,65 @@ class HaaCaptureKindsTest {
     private val nonce = "an_" + "A".repeat(43)
     private val burstId = "3f1c2a54-6b1e-4d2a-9c3e-0a1b2c3d4e5f"
 
+    /** The contract's worked example ("Attestation"), as sent. */
+    private val exampleBurst = JSONObject(
+        """{"burst_id":"3f2b8c1e-9a4d-4e7b-8c2a-1d5e6f7a8b9c","readings":[
+            {"lat":6.601234,"lng":3.351511,"accuracy_m":12.5,"captured_at":"2026-12-01T19:00:01.000Z","mock":false},
+            {"lat":-0.5,"lng":3.35,"accuracy_m":null,"captured_at":"2026-12-01T19:00:02.000Z"}]}""",
+    )
+
     @Test
-    fun `the attested data is nonce, burst_id and session_id joined by bars, hashed with SHA-256`() {
-        assertEquals("$nonce|$burstId|ses_42", CheckInAttestation.attestedData(nonce, burstId, "ses_42"))
-        // Computed independently: sha256(b"an_AAA...A|3f1c...|ses_42").
-        assertEquals("3260462f95f9cbed7d722bda1c8984a5932f6d57d0d9a89b71dbbf7afe7e96ea", CheckInAttestation.requestHash(nonce, burstId, "ses_42"))
-        assertEquals("MmBGL5X5y-19civaHImEpZMvbVfQ2aibcdu_ev5-luo", CheckInAttestation.classicNonce(nonce, burstId, "ses_42"))
+    fun `the contract's worked example gives exactly its R, and D ends with hex SHA-256 of R (FS1)`() {
+        val r = CheckInAttestation.readingsText(exampleBurst)
+        assertEquals("6.601234,3.351511,12.5,2026-12-01T19:00:01.000Z,0\n-0.500000,3.350000,,2026-12-01T19:00:02.000Z,", r)
+        // Computed independently (Python hashlib) from the contract's R; the server's H is pinned alongside when published.
+        assertEquals("67637819fe0543c5b958f05221043072296de4d1d125ead0f7d68bd04cb2f3fa", CheckInAttestation.sha256Hex(r))
+        assertEquals(
+            "an_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|3f2b8c1e-9a4d-4e7b-8c2a-1d5e6f7a8b9c|ses_7Qx2Lm9Pz|67637819fe0543c5b958f05221043072296de4d1d125ead0f7d68bd04cb2f3fa",
+            CheckInAttestation.attestedData(nonce, exampleBurst, "ses_7Qx2Lm9Pz"),
+        )
+        assertEquals("5326645ffe826081e9f2d65902f0973ff4311b2e5b9fe2ea50faf47e5f1eed21", CheckInAttestation.requestHash(nonce, exampleBurst, "ses_7Qx2Lm9Pz"))
+        assertEquals("UyZkX_6CYIHp8tZZAvCXP_QxGy5bn-LqUPr0fl8e7SE", CheckInAttestation.classicNonce(nonce, exampleBurst, "ses_7Qx2Lm9Pz"))
+    }
+
+    @Test
+    fun `R does not depend on the phone's locale (FS1)`() {
+        val before = java.util.Locale.getDefault()
+        try {
+            for (tag in listOf("de-DE", "ar-EG-u-nu-arab", "fr-FR", "hi-IN-u-nu-deva")) {
+                java.util.Locale.setDefault(java.util.Locale.forLanguageTag(tag))
+                assertEquals(tag, "6.601234,3.351511,12.5,2026-12-01T19:00:01.000Z,0\n-0.500000,3.350000,,2026-12-01T19:00:02.000Z,", CheckInAttestation.readingsText(exampleBurst))
+            }
+        } finally {
+            java.util.Locale.setDefault(before)
+        }
+        assertEquals("no readings give an empty R", "", CheckInAttestation.readingsText(HaaBurst.encode("b", emptyList())))
+        assertEquals("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", CheckInAttestation.sha256Hex(""))
+    }
+
+    @Test
+    fun `a burst sends lat and lng rounded to 6 decimals and accuracy_m to 1, so R rebuilds from what is parsed (FS1)`() {
+        val burst = HaaBurst.encode(
+            "b",
+            listOf(
+                LocationReading(6.6012344999, 3.35151150001, accuracyM = 12.34f, capturedAtMs = end - 2_000L),
+                LocationReading(-0.5000005, 3.35, accuracyM = 12.35f, capturedAtMs = end - 1_000L, mock = true),
+            ),
+            endedAtMs = end,
+        )
+        val readings = burst.getJSONArray("readings")
+        assertEquals(6.601234, readings.getJSONObject(0).getDouble("lat"), 0.0)
+        assertEquals(3.351512, readings.getJSONObject(0).getDouble("lng"), 0.0)
+        assertEquals(12.3, readings.getJSONObject(0).getDouble("accuracy_m"), 0.0)
+        assertEquals(-0.500001, readings.getJSONObject(1).getDouble("lat"), 0.0)
+        assertEquals(12.4, readings.getJSONObject(1).getDouble("accuracy_m"), 0.0)
+        // The server parses the JSON as sent and formats it back: the same R.
+        val parsed = JSONObject(burst.toString())
+        assertEquals(CheckInAttestation.readingsText(burst), CheckInAttestation.readingsText(parsed))
+        assertEquals(
+            "6.601234,3.351512,12.3,2025-11-24T16:00:58.000Z,0\n-0.500001,3.350000,12.4,2025-11-24T16:00:59.000Z,1",
+            CheckInAttestation.readingsText(parsed),
+        )
     }
 
     @Test
@@ -250,7 +303,7 @@ class HaaCaptureKindsTest {
             var asked: String? = null
             CheckInAttestation.tokenSource = { _, data -> asked = data; "tok.jws" }
             val a = kotlinx.coroutines.runBlocking { CheckInAttestation.attest(context, nonce, end + 60_000, burst, "ses_42", nowMs = end) }!!
-            assertEquals("$nonce|$burstId|ses_42", asked)
+            assertEquals("$nonce|$burstId|ses_42|e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", asked)
             assertEquals("tok.jws", a.getString("token"))
             assertEquals("com.example.app", a.getString("package_name"))
             assertEquals(nonce, a.getString("nonce"))

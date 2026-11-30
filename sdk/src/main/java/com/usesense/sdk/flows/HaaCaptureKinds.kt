@@ -127,15 +127,27 @@ internal object HaaBurst {
         val arr = JSONArray()
         for (r in readings.filter { isUsable(it, endedAtMs, endedAtRealtimeNanos) }.sortedBy { it.capturedAtMs }) {
             val o = JSONObject()
-                .put("lat", r.latitude)
-                .put("lng", r.longitude)
+                .put("lat", round6(r.latitude))
+                .put("lng", round6(r.longitude))
             val acc = r.accuracyM
-            if (acc != null && !acc.isNaN() && !acc.isInfinite() && acc >= 0f) o.put("accuracy_m", acc.toDouble()) else o.put("accuracy_m", JSONObject.NULL)
+            if (acc != null && !acc.isNaN() && !acc.isInfinite() && acc >= 0f) o.put("accuracy_m", round1(acc)) else o.put("accuracy_m", JSONObject.NULL)
             o.put("captured_at", iso(r.capturedAtMs)).put("mock", r.mock)
             arr.put(o)
         }
         return JSONObject().put("burst_id", burstId).put("readings", arr)
     }
+
+    /**
+     * Contract ("Attestation"): lat and lng are sent rounded to 6 decimals and
+     * accuracy_m to 1, so what the server parses formats back to the same
+     * text in R. Half up, on the decimal value (a Float accuracy is read
+     * through its shortest decimal form, never its binary expansion).
+     */
+    @JvmStatic
+    fun round6(v: Double): Double = java.math.BigDecimal.valueOf(v).setScale(6, java.math.RoundingMode.HALF_UP).toDouble()
+
+    @JvmStatic
+    fun round1(v: Float): Double = java.math.BigDecimal(v.toString()).setScale(1, java.math.RoundingMode.HALF_UP).toDouble()
 
     /** ISO 8601 UTC, as every contract timestamp. */
     @JvmStatic
@@ -266,8 +278,10 @@ internal object CheckInCapture {
  * The server alone sets the tier from it; nothing here can refuse a
  * check-in, so when no token can be had the check-in goes without one.
  *
- * Attested data `D = "<nonce>|<burst_id>|<session_id>"` (UTF-8, the exact
- * strings sent in the same request), `H = SHA-256(D)`. Play Integrity
+ * Attested data `D = "<nonce>|<burst_id>|<session_id>|<hex(SHA-256(R))>"`
+ * (UTF-8, the exact strings sent in the same request; R is the readings
+ * text, [readingsText]), `H = SHA-256(D)`. So the attestation covers the
+ * burst's readings too. Play Integrity
  * Standard `requestHash` = lowercase hex of H; the Classic API's `nonce` =
  * base64url of H without padding is the fallback. This is the binding the
  * Device Trust step already uses (PlayIntegrityNonceBinding) applied to D.
@@ -281,18 +295,48 @@ internal object CheckInAttestation {
     /** The most the whole attestation may hold up a check-in. */
     const val TOTAL_WAIT_MS = 15_000L
 
+    /**
+     * R: one line per reading of [burst], in the order sent, joined with
+     * "\n" (no trailing newline): `<lat 6dp>,<lng 6dp>,<accuracy_m 1dp or
+     * empty>,<captured_at as sent>,<mock 1 | 0 | empty>`. Numbers are
+     * formatted with Locale.ROOT ("." separator, no grouping, no exponent).
+     * No readings give "".
+     */
     @JvmStatic
-    fun attestedData(nonce: String, burstId: String, sessionId: String): String = "$nonce|$burstId|$sessionId"
+    fun readingsText(burst: JSONObject): String {
+        val arr = burst.optJSONArray("readings") ?: return ""
+        val lines = ArrayList<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val r = arr.optJSONObject(i) ?: continue
+            val lat = String.format(Locale.ROOT, "%.6f", r.getDouble("lat"))
+            val lng = String.format(Locale.ROOT, "%.6f", r.getDouble("lng"))
+            val acc = if (r.has("accuracy_m") && !r.isNull("accuracy_m")) String.format(Locale.ROOT, "%.1f", r.getDouble("accuracy_m")) else ""
+            val at = r.optString("captured_at", "")
+            val mock = if (r.has("mock") && !r.isNull("mock")) (if (r.getBoolean("mock")) "1" else "0") else ""
+            lines += "$lat,$lng,$acc,$at,$mock"
+        }
+        return lines.joinToString("\n")
+    }
+
+    /** Lowercase hex of SHA-256 of [text] in UTF-8. */
+    @JvmStatic
+    fun sha256Hex(text: String): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+
+    /** `D = "<nonce>|<burst_id>|<session_id>|<hex(SHA-256(R))>"`. */
+    @JvmStatic
+    fun attestedData(nonce: String, burst: JSONObject, sessionId: String): String =
+        "$nonce|${burst.optString("burst_id", "")}|$sessionId|${sha256Hex(readingsText(burst))}"
 
     /** Standard API requestHash: lowercase hex of SHA-256(D), 64 characters. */
     @JvmStatic
-    fun requestHash(nonce: String, burstId: String, sessionId: String): String =
-        com.usesense.sdk.signals.PlayIntegrityNonceBinding.requestHash(attestedData(nonce, burstId, sessionId))
+    fun requestHash(nonce: String, burst: JSONObject, sessionId: String): String =
+        com.usesense.sdk.signals.PlayIntegrityNonceBinding.requestHash(attestedData(nonce, burst, sessionId))
 
     /** Classic API nonce: base64url of SHA-256(D) without padding. */
     @JvmStatic
-    fun classicNonce(nonce: String, burstId: String, sessionId: String): String =
-        com.usesense.sdk.signals.PlayIntegrityNonceBinding.classicNonce(attestedData(nonce, burstId, sessionId))
+    fun classicNonce(nonce: String, burst: JSONObject, sessionId: String): String =
+        com.usesense.sdk.signals.PlayIntegrityNonceBinding.classicNonce(attestedData(nonce, burst, sessionId))
 
     /** `{kind: "play_integrity", nonce, token, package_name}`. */
     @JvmStatic
@@ -331,7 +375,7 @@ internal object CheckInAttestation {
         if (nonce.isNullOrEmpty() || isExpired(nonceExpiresAtMs, nowMs)) return null
         val burstId = burst.optString("burst_id", "").takeIf { it.isNotEmpty() } ?: return null
         val token = try {
-            kotlinx.coroutines.withTimeoutOrNull(TOTAL_WAIT_MS) { tokenSource(context, attestedData(nonce, burstId, sessionId)) }
+            kotlinx.coroutines.withTimeoutOrNull(TOTAL_WAIT_MS) { tokenSource(context, attestedData(nonce, burst, sessionId)) }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Throwable) {
