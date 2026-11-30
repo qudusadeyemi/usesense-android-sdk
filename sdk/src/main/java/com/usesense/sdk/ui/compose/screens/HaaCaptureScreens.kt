@@ -101,6 +101,8 @@ internal class DoorScreenState {
     var notice by mutableStateOf<String?>(null)
     var resultText by mutableStateOf<String?>(null)
     var canRetake by mutableStateOf(false)
+    /** Why the camera cannot be used (`camera_error`), once it is known. */
+    var cameraError by mutableStateOf<String?>(null)
 }
 
 /** What the door screens can ask the runner to do. */
@@ -112,6 +114,8 @@ internal class DoorScreenActions(
     val retakeAll: () -> Unit,
     val send: () -> Unit,
     val done: () -> Unit,
+    /** Goes on with no photo when the camera cannot be used, saying why. */
+    val continueWithout: () -> Unit = {},
 )
 
 /**
@@ -147,10 +151,11 @@ internal fun DoorPhotoScreen(state: DoorScreenState, actions: DoorScreenActions)
             secondaryText = when {
                 state.stage == DoorScreenState.Stage.REVIEW && DoorPhotoCapture.canTakeAnother(state.photos.size) -> "Take another photo"
                 state.stage == DoorScreenState.Stage.REVIEW -> "Take them again"
-                state.stage == DoorScreenState.Stage.RESULT && state.canRetake -> "Continue without"
+                state.stage == DoorScreenState.Stage.INTRO && state.cameraError != null -> "Continue without photos"
                 else -> null
             },
             onSecondary = when {
+                state.stage == DoorScreenState.Stage.INTRO -> actions.continueWithout
                 state.stage == DoorScreenState.Stage.REVIEW && DoorPhotoCapture.canTakeAnother(state.photos.size) -> actions.another
                 state.stage == DoorScreenState.Stage.REVIEW -> actions.retakeAll
                 else -> actions.done
@@ -205,7 +210,11 @@ private fun DoorCamera(state: DoorScreenState, actions: DoorScreenActions) {
         future.addListener({
             provider = runCatching { future.get() }.getOrNull()
             runCatching { provider?.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, capture) }
-                .onFailure { state.notice = "The camera could not start. Close other camera apps and try again." }
+                .onFailure {
+                    state.notice = "The camera could not start. Close other camera apps and try again."
+                    state.cameraError = DoorPhotoCapture.CAMERA_UNAVAILABLE
+                    state.stage = if (state.photos.isEmpty()) DoorScreenState.Stage.INTRO else DoorScreenState.Stage.REVIEW
+                }
         }, ContextCompat.getMainExecutor(context))
         onDispose { runCatching { provider?.unbind(preview, capture) } }
     }

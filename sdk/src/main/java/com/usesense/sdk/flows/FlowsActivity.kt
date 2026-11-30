@@ -1881,6 +1881,9 @@ internal class FlowsActivity : ComponentActivity() {
     private var doorPreviewFixer: LocationFixer? = null
     /** The burst tied to each photo, by its file path (DR-15). */
     private val doorBursts = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
+
+    /** Photos already stored, by local path: a retry does not upload them twice. */
+    private val doorDocumentIds = java.util.concurrent.ConcurrentHashMap<String, String>()
     private var doorCameraAsked = false
 
     /** Which surface asked for permissions: CheckInCapture or DoorPhotoCapture's capability. */
@@ -1939,6 +1942,7 @@ internal class FlowsActivity : ComponentActivity() {
         doorState = null
         doorKey = null
         doorBursts.clear()
+        doorDocumentIds.clear()
         doorCameraAsked = false
     }
 
@@ -2089,7 +2093,7 @@ internal class FlowsActivity : ComponentActivity() {
             review = { state.stage = DoorScreenState.Stage.REVIEW },
             another = { state.stage = DoorScreenState.Stage.CAMERA; startDoorPreviewBurst() },
             retakeAll = {
-                state.photos.forEach { doorBursts.remove(it.file.path); FrontagePhoto.delete(it.file) }
+                state.photos.forEach { doorBursts.remove(it.file.path); doorDocumentIds.remove(it.file.path); FrontagePhoto.delete(it.file) }
                 state.photos.clear()
                 state.notice = null
                 state.stage = DoorScreenState.Stage.CAMERA
@@ -2098,8 +2102,9 @@ internal class FlowsActivity : ComponentActivity() {
             send = { sendDoorPhotos(state) },
             done = {
                 removeDoorChrome()
-                lifecycleScope.launch { load() }
+                render()
             },
+            continueWithout = { continueDoorWithoutCamera(state) },
         )
         val v = ComposeView(this).apply { themedContent { DoorPhotoScreen(state, actions) } }
         doorView = v
@@ -2134,9 +2139,11 @@ internal class FlowsActivity : ComponentActivity() {
         if (!isGranted(android.Manifest.permission.CAMERA)) {
             // DR-15: the in-app camera only, so there is no gallery to fall back on.
             state.notice = "The photos need the camera. Tap Open camera to allow it, or allow it for this app in Settings."
+            state.cameraError = DoorPhotoCapture.CAMERA_DENIED
             return
         }
         state.notice = null
+        state.cameraError = null
         state.stage = DoorScreenState.Stage.CAMERA
         startDoorPreviewBurst()
     }
@@ -2214,8 +2221,11 @@ internal class FlowsActivity : ComponentActivity() {
     }
 
     /**
-     * Downscales each photo (DR-17: 960 px, quality 80, no EXIF), sends them
-     * with their bursts, and deletes the local copies once they are sent.
+     * Uploads each photo through the run's document route as a store-only
+     * `frontage` document (DR-17: 960 px, quality 80, no EXIF; captureMethod
+     * `camera`), deletes each local copy once it is stored, then advances the
+     * step with the document ids and bursts (DoorPhotoCapture.buildInputs).
+     * A photo already stored is not sent again on a retry.
      */
     private fun sendDoorPhotos(state: DoorScreenState) {
         if (!DoorPhotoCapture.canSubmit(state.photos.size)) return
@@ -2226,40 +2236,100 @@ internal class FlowsActivity : ComponentActivity() {
             // Each photo's burst ends within BURST_WAIT_MS of its shutter.
             val deadline = android.os.SystemClock.elapsedRealtime() + DoorPhotoCapture.BURST_WAIT_MS + 1_000
             while (held.any { !doorBursts.containsKey(it.file.path) } && android.os.SystemClock.elapsedRealtime() < deadline) kotlinx.coroutines.delay(200)
-            try {
-                val parts = withContext(Dispatchers.IO) {
-                    held.mapIndexedNotNull { i, p ->
-                        FrontagePhoto.prepareUpload(this@FlowsActivity, Uri.fromFile(p.file), DoorPhotoCapture.MAX_EDGE, DoorPhotoCapture.JPEG_QUALITY)
-                            ?.let { "photo_${i + 1}" to it.bytes }
+            val photos = ArrayList<DoorPhotoCapture.Photo>()
+            for (p in held) {
+                var documentId = doorDocumentIds[p.file.path]
+                if (documentId == null) {
+                    documentId = uploadDoorPhoto(p)
+                    if (documentId == null) {
+                        if (doorState !== state) return@launch
+                        state.notice = "A photo could not be sent. Check your connection and try again, or take it again."
+                        state.stage = DoorScreenState.Stage.REVIEW
+                        return@launch
                     }
+                    doorDocumentIds[p.file.path] = documentId
+                    // Stored: the local copy is no longer needed.
+                    FrontagePhoto.delete(p.file)
                 }
-                if (parts.size != held.size) {
-                    state.notice = "A photo could not be read. Take it again."
-                    state.stage = DoorScreenState.Stage.REVIEW
-                    return@launch
-                }
-                val meta = DoorPhotoCapture.metadata(
-                    held.mapIndexed { i, p ->
-                        DoorPhotoCapture.Photo("photo_${i + 1}", p.takenAtMs, doorBursts[p.file.path] ?: HaaBurst.encode(HaaBurst.newId(), emptyList()))
-                    },
-                )
-                val body = withContext(Dispatchers.IO) { client.submitDoorCapture(meta, parts) }
-                // Sent: the local copies are no longer needed.
-                held.forEach { FrontagePhoto.delete(it.file); doorBursts.remove(it.file.path) }
-                if (doorState !== state) return@launch
-                state.photos.clear()
-                val outcome = DoorPhotoCapture.decodeOutcome(body)
-                state.resultText = DoorPhotoCapture.reviewText(outcome)
-                state.canRetake = outcome.rescanAllowed
-                state.stage = DoorScreenState.Stage.RESULT
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                if (doorState !== state) return@launch
-                state.notice = "We could not send the photos. Check your connection and try again."
-                state.stage = DoorScreenState.Stage.REVIEW
+                photos.add(DoorPhotoCapture.Photo(documentId, p.takenAtMs, doorBursts[p.file.path] ?: HaaBurst.encode(HaaBurst.newId(), emptyList())))
             }
+            advanceDoor(state, DoorPhotoCapture.buildInputs(photos))
         }
+    }
+
+    /** One photo, downscaled and stored. Null when it could not be read or stored. */
+    private suspend fun uploadDoorPhoto(p: HeldPhoto): String? = try {
+        withContext(Dispatchers.IO) {
+            val upload = FrontagePhoto.prepareUpload(this@FlowsActivity, Uri.fromFile(p.file), DoorPhotoCapture.MAX_EDGE, DoorPhotoCapture.JPEG_QUALITY)
+                ?: return@withContext null
+            val res = client.uploadDocument(
+                data = Base64.encodeToString(upload.bytes, Base64.NO_WRAP),
+                mimeType = upload.mimeType,
+                side = "single",
+                documentType = DoorPhotoCapture.DOCUMENT_TYPE,
+                captureMethod = DoorPhotoCapture.CAPTURE_METHOD,
+            )
+            res.documentId.takeIf { res.status != "failed" && it.isNotEmpty() }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        null
+    }
+
+    /** The camera could not be used: the step goes on with no photo and says why. */
+    private fun continueDoorWithoutCamera(state: DoorScreenState) {
+        val reason = state.cameraError ?: return
+        state.stage = DoorScreenState.Stage.SENDING
+        state.notice = null
+        lifecycleScope.launch { advanceDoor(state, DoorPhotoCapture.buildInputs(emptyList(), reason)) }
+    }
+
+    /**
+     * Advances the door step. When the response carries the server's vision
+     * checks they are shown first (DR-16); with none, nothing is shown and
+     * the run moves on.
+     */
+    private suspend fun advanceDoor(state: DoorScreenState, inputs: JSONObject) {
+        val (next, body) = try {
+            withContext(Dispatchers.IO) { client.advanceWithBody(inputs) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FlowError) {
+            if (doorState !== state) return
+            if (e.code == Code.INVALID_INPUT || e.code == Code.NETWORK_UNAVAILABLE) {
+                state.notice = if (e.code == Code.INVALID_INPUT) e.message else "We could not send the photos. Check your connection and try again."
+                state.stage = if (state.photos.isEmpty()) DoorScreenState.Stage.INTRO else DoorScreenState.Stage.REVIEW
+            } else {
+                removeDoorChrome()
+                reportError(e)
+            }
+            return
+        } catch (e: Throwable) {
+            if (doorState !== state) return
+            state.notice = "We could not send the photos. Check your connection and try again."
+            state.stage = if (state.photos.isEmpty()) DoorScreenState.Stage.INTRO else DoorScreenState.Stage.REVIEW
+            return
+        }
+        view = next
+        fieldErrors = emptyMap()
+        invalidInputMessage = null
+        if (doorState !== state) {
+            render()
+            return
+        }
+        val outcome = DoorPhotoCapture.decodeOutcome(body)
+        if (outcome == null) {
+            removeDoorChrome()
+            render()
+            return
+        }
+        state.photos.forEach { doorBursts.remove(it.file.path); doorDocumentIds.remove(it.file.path) }
+        state.photos.clear()
+        state.resultText = DoorPhotoCapture.reviewText(outcome)
+        // Taking them again only means something while the step is still waiting for photos.
+        state.canRetake = outcome.rescanAllowed && next.pendingAction is PendingAction.CaptureDoor
+        state.stage = DoorScreenState.Stage.RESULT
     }
 
     // ── Scaffold ──────────────────────────────────────────────────────────────

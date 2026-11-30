@@ -72,8 +72,12 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   face screens, sent together.
 - **Door photo steps** (`door_photo_v1`, announced when location is declared
   and there is a rear camera): one to three photos with the in-app camera,
-  each tied to a location reading, scaled to 960 px with no EXIF, deleted
-  from the phone once sent.
+  each tied to a location reading, scaled to 960 px with no EXIF, stored
+  through the run's document upload as `frontage` documents and deleted
+  from the phone once stored. The step then advances with
+  `{capability: "photo", photos: [{document_id, captured_at, burst}]}`, the
+  same inputs as the iOS and web SDKs, plus `camera_error` when the camera
+  could not be used and the person went on without photos.
 - Each of these steps shows our own screen before any system prompt and
   records the consent for its purpose.
 - **Address module** (`com.usesense.sdk.address.UseSenseAddress`): opens the

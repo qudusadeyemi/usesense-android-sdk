@@ -2,7 +2,6 @@ package com.usesense.sdk.flows
 
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -12,7 +11,6 @@ import okio.Buffer
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
@@ -80,19 +78,16 @@ class FlowsClientAddressTest {
     }
 
     @Test
-    fun `door photos go as multipart, the metadata and one JPEG per photo`() {
-        val c = client(body = """{"outcome":"accepted","checks":{},"rescan_allowed":false}""")
-        val meta = JSONObject().put("kind", "door_photo")
-        val answer = c.submitDoorCapture(meta, listOf("photo_1" to byteArrayOf(1, 2, 3), "photo_2" to byteArrayOf(4)))
-        assertEquals("accepted", answer.getString("outcome"))
+    fun `a door advance posts the inputs to the run and hands back the raw response`() {
+        val c = client(body = """{"flowRun":{"id":"fr_1","state":"in_progress"},"door":{"checks":{"frontage_vision":"pass"}}}""")
+        val inputs = DoorPhotoCapture.buildInputs(listOf(DoorPhotoCapture.Photo("doc_1", 0L, HaaBurst.encode("b1", emptyList()))))
+        val (view, body) = c.advanceWithBody(inputs)
+        assertEquals("fr_1", view.id)
+        assertEquals("pass", body.getJSONObject("door").getJSONObject("checks").getString("frontage_vision"))
         val req = seen.single()
-        assertEquals("/v1/sdk/flow-runs/fr_1/door-captures", req.url.encodedPath)
+        assertEquals("/v1/sdk/flow-runs/fr_1/advance", req.url.encodedPath)
         assertEquals("Bearer tok_secret", req.header("Authorization"))
-        val parts = (req.body as MultipartBody).parts
-        assertEquals(3, parts.size)
-        val names = parts.map { it.headers!!["Content-Disposition"]!! }
-        assertTrue(names[0].contains("name=\"metadata\""))
-        assertTrue(names[1].contains("name=\"photo_1\""))
-        assertEquals("image/jpeg", parts[2].body.contentType().toString())
+        val sent = JSONObject(Buffer().also { req.body!!.writeTo(it) }.readUtf8())
+        assertEquals(inputs.toString(), sent.getJSONObject("inputs").toString())
     }
 }

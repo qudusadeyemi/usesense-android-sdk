@@ -43,6 +43,7 @@ class FlowsActivityHaaTest {
 
     @Volatile private var onAdvance: () -> MockResponse = { ok(view("step_b", """{"kind":"capture","capture":"form","fields":["x"]}""")) }
     @Volatile private var currentView: String = ""
+    private val documentCount = java.util.concurrent.atomic.AtomicInteger(0)
 
     private fun ok(body: String) = MockResponse().setResponseCode(200).setBody(body)
 
@@ -67,6 +68,7 @@ class FlowsActivityHaaTest {
                     val bare = path.substringBefore('?')
                     return when {
                         bare.endsWith("/advance") -> onAdvance()
+                        bare.endsWith("/documents") -> ok("""{"document_id":"doc_${documentCount.incrementAndGet()}","status":"stored"}""")
                         bare.endsWith("/address/consents") -> MockResponse().setResponseCode(204)
                         bare.endsWith("/address/profiles/NG") -> ok(
                             """{"country":"NG","profile":{"country":"NG","levels":[{"level":1,"label":"State","input":"picked"},
@@ -265,5 +267,124 @@ class FlowsActivityHaaTest {
         waitFor("the consent") { requests.any { it.second.endsWith("/address/consents") } }
         assertTrue(shadowOf(activity).lastRequestedPermission!!.requestedPermissions.contains(Manifest.permission.CAMERA))
         assertEquals("address.door_capture", JSONObject(requests.single { it.second.endsWith("/address/consents") }.third).getString("purpose"))
+    }
+
+    // ── Door photos: stored as frontage documents, then one advance ─────────
+
+    private val doorAction = """{"kind":"capture","capture":"door","toolId":"residency_digital"}"""
+
+    /** A door surface holding [count] real JPEGs taken "at the shutter", each with its burst. */
+    private fun doorWithPhotos(activity: FlowsActivity, count: Int): com.usesense.sdk.ui.compose.screens.DoorScreenState {
+        waitFor("the door surface") { activity.read<Any?>("doorState") != null }
+        val state: com.usesense.sdk.ui.compose.screens.DoorScreenState = activity.read("doorState")
+        val bursts: java.util.concurrent.ConcurrentHashMap<String, JSONObject> = activity.read("doorBursts")
+        repeat(count) { i ->
+            val file = FrontagePhoto.newCaptureFile(activity, "door")
+            val bmp = android.graphics.Bitmap.createBitmap(2000, 1500, android.graphics.Bitmap.Config.ARGB_8888)
+            file.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, it) }
+            state.photos.add(com.usesense.sdk.ui.compose.screens.HeldPhoto(file, 1_764_000_000_000L + i * 5_000L))
+            bursts[file.path] = HaaBurst.encode("burst_${i + 1}", listOf(LocationReading(6.5, 3.3, accuracyM = 9f, capturedAtMs = 1_764_000_000_200L)))
+        }
+        state.stage = com.usesense.sdk.ui.compose.screens.DoorScreenState.Stage.REVIEW
+        return state
+    }
+
+    private fun send(activity: FlowsActivity, state: com.usesense.sdk.ui.compose.screens.DoorScreenState) {
+        FlowsActivity::class.java.getDeclaredMethod("sendDoorPhotos", com.usesense.sdk.ui.compose.screens.DoorScreenState::class.java)
+            .apply { isAccessible = true }.invoke(activity, state)
+    }
+
+    @Test
+    fun `door photos are stored as frontage documents, then the step advances with their ids and bursts`() {
+        currentView = view("step_d", doorAction)
+        val activity = launch().get()
+        val state = doorWithPhotos(activity, 2)
+        val files = state.photos.map { it.file }
+        send(activity, state)
+        waitFor("the advance") { requests.any { it.second.endsWith("/advance") } }
+
+        val uploads = requests.filter { it.second.substringBefore('?').endsWith("/documents") }
+        assertEquals(2, uploads.size)
+        uploads.forEach { (method, _, body) ->
+            assertEquals("POST", method)
+            val b = JSONObject(body)
+            assertEquals("frontage", b.getString("documentType"))
+            assertEquals("camera", b.getString("captureMethod"))
+            assertEquals("single", b.getString("side"))
+            assertEquals("image/jpeg", b.getString("mimeType"))
+            val bytes = android.util.Base64.decode(b.getString("data"), android.util.Base64.DEFAULT)
+            val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+            assertEquals("DR-17: 960 px on the long edge", 960, maxOf(o.outWidth, o.outHeight))
+        }
+        assertFalse("no multipart door route", requests.any { it.second.contains("door-captures") })
+        assertTrue("local copies deleted after upload", files.none { it.exists() })
+
+        val inputs = JSONObject(requests.single { it.second.endsWith("/advance") }.third).getJSONObject("inputs")
+        assertEquals(setOf("capability", "photos"), inputs.keys().asSequence().toSet())
+        assertEquals("photo", inputs.getString("capability"))
+        val photos = inputs.getJSONArray("photos")
+        assertEquals(listOf("doc_1", "doc_2"), (0 until photos.length()).map { photos.getJSONObject(it).getString("document_id") })
+        assertEquals("2025-11-24T16:00:05.000Z", photos.getJSONObject(1).getString("captured_at"))
+        assertEquals("burst_1", photos.getJSONObject(0).getJSONObject("burst").getString("burst_id"))
+        assertEquals(1, photos.getJSONObject(0).getJSONObject("burst").getJSONArray("readings").length())
+
+        // The default advance returns the next step with no door checks: nothing is shown, the run moves on.
+        waitFor("the door surface to go") { activity.read<Any?>("doorState") == null }
+        assertEquals(emptyList<String>(), recorder.events.toList())
+    }
+
+    @Test
+    fun `vision checks in the advance response are shown, and a retake is offered only while the step waits`() {
+        currentView = view("step_d", doorAction)
+        onAdvance = {
+            ok(
+                view("step_d", doorAction).trimEnd().removeSuffix("}") +
+                    ""","door":{"outcome":"rejected","checks":{"frontage_vision":"fail"},"rescan_allowed":true}}""",
+            )
+        }
+        val activity = launch().get()
+        val state = doorWithPhotos(activity, 1)
+        send(activity, state)
+        waitFor("the result") { state.stage == com.usesense.sdk.ui.compose.screens.DoorScreenState.Stage.RESULT }
+        assertTrue(state.resultText!!.contains("outside"))
+        assertTrue(state.canRetake)
+    }
+
+    @Test
+    fun `a failed upload keeps the photos for another try and never advances`() {
+        currentView = view("step_d", doorAction)
+        val activity = launch().get()
+        server.dispatcher.let { inner ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    if (request.path.orEmpty().substringBefore('?').endsWith("/documents")) {
+                        requests += Triple(request.method.orEmpty(), request.path.orEmpty(), "")
+                        MockResponse().setResponseCode(500).setBody("""{"error":"boom"}""")
+                    } else inner.dispatch(request)
+            }
+        }
+        val state = doorWithPhotos(activity, 1)
+        val file = state.photos.single().file
+        send(activity, state)
+        waitFor("the review again") { state.stage == com.usesense.sdk.ui.compose.screens.DoorScreenState.Stage.REVIEW && state.notice != null }
+        assertTrue("the photo is kept for the retry", file.exists())
+        assertFalse(requests.any { it.second.endsWith("/advance") })
+    }
+
+    @Test
+    fun `with the camera refused the step goes on with no photo and camera_error`() {
+        currentView = view("step_d", doorAction)
+        val activity = launch().get()
+        waitFor("the door surface") { activity.read<Any?>("doorState") != null }
+        val state: com.usesense.sdk.ui.compose.screens.DoorScreenState = activity.read("doorState")
+        FlowsActivity::class.java.getDeclaredMethod("afterDoorPermissions").apply { isAccessible = true }.invoke(activity)
+        assertEquals("denied", state.cameraError)
+        FlowsActivity::class.java.getDeclaredMethod("continueDoorWithoutCamera", com.usesense.sdk.ui.compose.screens.DoorScreenState::class.java)
+            .apply { isAccessible = true }.invoke(activity, state)
+        waitFor("the advance") { requests.any { it.second.endsWith("/advance") } }
+        val inputs = JSONObject(requests.single { it.second.endsWith("/advance") }.third).getJSONObject("inputs")
+        assertEquals("""{"capability":"photo","photos":[],"camera_error":"denied"}""", inputs.toString())
+        assertFalse(requests.any { it.second.endsWith("/documents") })
     }
 }

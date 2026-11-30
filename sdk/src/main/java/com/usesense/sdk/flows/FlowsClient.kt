@@ -106,9 +106,13 @@ class FlowsClient(
     // query is a comma-separated list, the body an array.
     fun get(): FlowRunView = FlowRunView.decode(send(request("GET", "?caps=${capabilities.joinToString(",")}")))
 
-    fun advance(inputs: JSONObject): FlowRunView {
+    fun advance(inputs: JSONObject): FlowRunView = advanceWithBody(inputs).first
+
+    /** As [advance], with the raw response for a step that reads more than the run view (door photos). */
+    internal fun advanceWithBody(inputs: JSONObject): Pair<FlowRunView, JSONObject> {
         val body = JSONObject().put("inputs", inputs).put("client", clientInfo())
-        return FlowRunView.decode(send(request("POST", "/advance", body)))
+        val res = send(request("POST", "/advance", body))
+        return FlowRunView.decode(res) to res
     }
 
     /**
@@ -257,26 +261,6 @@ class FlowsClient(
             .put("locale", locale)
             .put("screen_id", screenId)
         sendNoContent(request("POST", "/address/consents", body))
-    }
-
-    /**
-     * Door photos inside a run (API-12, 16.3): multipart, a `metadata` JSON
-     * part and one JPEG part per photo, named as the metadata names them.
-     * Answers `{outcome, checks, message_key, rescan_allowed}`.
-     */
-    internal fun submitDoorCapture(metadata: JSONObject, photos: List<Pair<String, ByteArray>>): JSONObject {
-        val jpeg = "image/jpeg".toMediaType()
-        val body = okhttp3.MultipartBody.Builder().setType(okhttp3.MultipartBody.FORM)
-            .addFormDataPart("metadata", null, metadata.toString().toRequestBody(jsonMediaType))
-            .apply { photos.forEach { (part, bytes) -> addFormDataPart(part, "$part.jpg", bytes.toRequestBody(jpeg)) } }
-            .build()
-        val req = Request.Builder()
-            .url(url("/door-captures"))
-            .header("Authorization", "Bearer $sdkToken")
-            .header("User-Agent", "UseSense-Android-SDK/${DeviceSignalCollector.SDK_VERSION}")
-            .post(body)
-            .build()
-        return send(req)
     }
 
     /** As [send], for a route that answers 204 with no body. */

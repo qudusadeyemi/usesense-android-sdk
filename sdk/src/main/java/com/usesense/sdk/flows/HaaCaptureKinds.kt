@@ -153,31 +153,67 @@ internal object DoorPhotoCapture {
     @JvmStatic
     fun canTakeAnother(count: Int): Boolean = count < MAX_PHOTOS
 
-    /** One photo: its multipart part name, the shutter time and its burst. */
-    data class Photo(val part: String, val takenAtMs: Long, val burst: JSONObject)
+    /**
+     * The documentType the photos are uploaded as, through the run's document
+     * route: the server's store-only type for a photo of the building front
+     * (hosted-document-upload.ts), never read as an ID document. The server
+     * has no door-specific type.
+     */
+    const val DOCUMENT_TYPE = "frontage"
+
+    /** The upload's captureMethod: the in-app camera only (DR-15). */
+    const val CAPTURE_METHOD = "camera"
+
+    /** DR-5: this SDK has no AR module, so the capture is always photos. */
+    const val CAPTURE_CAPABILITY = "photo"
+
+    /** Why no photo could be taken, sent as `camera_error`. */
+    const val CAMERA_DENIED = "denied"
+    const val CAMERA_UNAVAILABLE = "unavailable"
+
+    /** One uploaded photo: its document id, the shutter time and its burst. */
+    data class Photo(val documentId: String, val capturedAtMs: Long, val burst: JSONObject)
 
     /**
-     * The metadata part of `POST /v1/sdk/flow-runs/{id}/door-captures`
-     * (16.3, API-12: "photo metadata, plus images"). `capability` is `photo`
-     * (DR-5): this SDK has no AR module.
+     * The inputs the door step advances with, the same on iOS and the web:
+     * `{capability: "photo", photos: [{document_id, captured_at, burst}],
+     * camera_error?}`. `burst` is `{burst_id, readings: [{lat, lng,
+     * accuracy_m, captured_at, mock}]}` (HaaBurst). With no photo (the
+     * camera could not be used) `photos` is empty and [cameraError] says why.
      */
     @JvmStatic
-    fun metadata(photos: List<Photo>): JSONObject {
+    fun buildInputs(photos: List<Photo>, cameraError: String? = null): JSONObject {
         val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
         val arr = JSONArray()
         photos.forEach { p ->
-            arr.put(JSONObject().put("part", p.part).put("taken_at", fmt.format(Date(p.takenAtMs))).put("burst", p.burst))
+            arr.put(
+                JSONObject()
+                    .put("document_id", p.documentId)
+                    .put("captured_at", fmt.format(Date(p.capturedAtMs)))
+                    .put("burst", p.burst),
+            )
         }
-        return JSONObject().put("kind", "door_photo").put("version", 1).put("capability", "photo").put("photos", arr)
+        return JSONObject().put("capability", CAPTURE_CAPABILITY).put("photos", arr).apply {
+            if (!cameraError.isNullOrEmpty()) put("camera_error", cameraError)
+        }
     }
 
-    /** The server's answer to a door capture (16.3). */
+    /** What the server said about the photos, when it says anything (DR-16). */
     data class Outcome(val outcome: String?, val messageKey: String?, val rescanAllowed: Boolean, val checks: Map<String, String>)
 
+    /**
+     * The vision checks in the advance response, read from its `door` object
+     * (`{outcome, checks, message_key, rescan_allowed}`). Null when the
+     * response carries no checks: then there is nothing to show and the run
+     * simply moves on. Where the server puts these is not settled yet; this
+     * is the one place that reads them.
+     */
     @JvmStatic
-    fun decodeOutcome(body: JSONObject): Outcome {
+    fun decodeOutcome(response: JSONObject?): Outcome? {
+        val body = response?.optJSONObject("door") ?: return null
         val checks = LinkedHashMap<String, String>()
         body.optJSONObject("checks")?.let { c -> c.keys().forEach { k -> checks[k] = c.optString(k, "") } }
+        if (checks.isEmpty()) return null
         return Outcome(
             outcome = body.optString("outcome", "").takeIf { it.isNotEmpty() },
             messageKey = body.optString("message_key", "").takeIf { it.isNotEmpty() },
