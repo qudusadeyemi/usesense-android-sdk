@@ -286,6 +286,43 @@ sealed class PendingAction {
     data class CaptureLocation(val spec: LocationCaptureSpec) : PendingAction()
     data class CaptureIdNumber(val idTypes: List<IdTypeSpec>) : PendingAction()
 
+    /**
+     * Address capture (Human at Address, `address_capture_v1`): the address
+     * as typed, with region pickers. Only sent to a client that announced
+     * the capability; others get an ordinary `form` capture.
+     */
+    data class CaptureAddress(val config: AddressCaptureConfig) : PendingAction()
+
+    /**
+     * Check-in (`check_in_v1`): a location burst and a selfie, submitted
+     * together. Only sent to a client that announced the capability.
+     */
+    data class CaptureCheckIn(
+        val toolId: String?,
+        /**
+         * `checkInConfig.attestation_nonce`: what the check-in's Play
+         * Integrity attestation is made over (contract, "Attestation").
+         * Single use; null for a server that sends none.
+         */
+        val attestationNonce: String? = null,
+        /** `checkInConfig.attestation_nonce_expires_at`, UTC milliseconds; 0 when not given. */
+        val attestationNonceExpiresAtMs: Long = 0L,
+        /** `subject_address.area`: the claimed address's area (R12); null when not sent. */
+        val subjectArea: String? = null,
+        /** `subject_address.region`. */
+        val subjectRegion: String? = null,
+        /** `operator_name`: who asked for the check. */
+        val operatorName: String? = null,
+    ) : PendingAction()
+
+    /**
+     * Door photos (`door_photo_v1`): one to three photos of the front of the
+     * place from the in-app camera. Only sent to a client that announced the
+     * capability. [minPhotos] and [maxPhotos] are the action's `min_photos`
+     * and `max_photos`, held to 1..3.
+     */
+    data class CaptureDoor(val toolId: String?, val minPhotos: Int = 1, val maxPhotos: Int = 3) : PendingAction()
+
     /** Device Trust with no camera: post the device's signals with [nonce]. */
     data class CaptureDevice(val toolId: String?, val nonce: String?) : PendingAction()
     data class Info(val info: InfoAction) : PendingAction()
@@ -347,6 +384,29 @@ sealed class PendingAction {
                         CaptureForm(fields = fields)
                     }
                     "location" -> CaptureLocation(spec = LocationCaptureSpec.decode(raw))
+                    // Map search waits for a provider (AC-13): a step that offers
+                    // only the map is still this kind; the runner asks the server
+                    // for its form fallback instead (AddressCapture.formFallbackInputs).
+                    "address" -> CaptureAddress(AddressCaptureConfig.decode(raw))
+                    "check_in" -> {
+                        val cfg = raw.optJSONObject("checkInConfig")
+                        CaptureCheckIn(
+                            toolId = raw.opt("toolId") as? String,
+                            attestationNonce = cfg?.optStringOrNull("attestation_nonce"),
+                            attestationNonceExpiresAtMs = CheckInCapture.isoMs(cfg?.optString("attestation_nonce_expires_at", "") ?: ""),
+                            subjectArea = raw.optJSONObject("subject_address")?.optStringOrNull("area"),
+                            subjectRegion = raw.optJSONObject("subject_address")?.optStringOrNull("region"),
+                            operatorName = raw.optStringOrNull("operator_name"),
+                        )
+                    }
+                    "door" -> {
+                        val max = raw.optInt("max_photos", 3).coerceIn(1, 3)
+                        CaptureDoor(
+                            toolId = raw.opt("toolId") as? String,
+                            minPhotos = raw.optInt("min_photos", 1).coerceIn(1, max),
+                            maxPhotos = max,
+                        )
+                    }
                     "id_number" -> {
                         val arr = raw.optJSONArray("idTypes")
                         val types = ArrayList<IdTypeSpec>(arr?.length() ?: 0)

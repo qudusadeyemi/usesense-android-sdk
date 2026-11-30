@@ -61,6 +61,15 @@ internal data class LocationReading(
     val mock: Boolean = false,
     /** How old the reading was when it reached us, in milliseconds. */
     val ageMs: Long = 0L,
+    /** Wall-clock time of the fix (UTC milliseconds), 0 when unknown. Sent with a check-in or door burst. */
+    val capturedAtMs: Long = 0L,
+    /**
+     * When the fix was taken on the monotonic clock
+     * (Location.elapsedRealtimeNanos), 0 when unknown. A burst judges a
+     * reading's age on this clock: the fix's wall time comes from the
+     * provider (GPS time) and need not agree with the phone's clock.
+     */
+    val realtimeNanos: Long = 0L,
 )
 
 /**

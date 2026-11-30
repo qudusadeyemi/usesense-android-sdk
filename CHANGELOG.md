@@ -15,13 +15,24 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   unaffected: no new permission, no capability announced, no location step
   sent. See README, Permissions.
 
+### Action required (only if you want address reminders on Android 13+)
+
+- **Declare `POST_NOTIFICATIONS` in your app** to let the SDK show address
+  reminders and results. The SDK does not declare it. Without it nothing is
+  shown and nothing fails. To open address prompts from links, set your
+  organisation's deep link scheme in the dashboard, add an intent filter
+  for `<that scheme>://prompt` to one of your activities, call
+  `UseSenseAddress.configure("<that scheme>")` once and pass intents to
+  `UseSenseAddress.handle`. There is no shared `usesense-address` scheme.
+  See README, Address prompts and reminders.
+
 ### Source-breaking
 
-- **`PendingAction` has a new subclass, `PendingAction.CaptureLocation`.** An
-  exhaustive `when` over `PendingAction` in your code no longer compiles. Add
-  one branch: `is PendingAction.CaptureLocation -> { /* not rendered here */ }`
-  or an `else ->` branch. Apps that only call `UseSenseFlows.run` are not
-  affected.
+- **`PendingAction` has new subclasses: `CaptureLocation`, `CaptureAddress`,
+  `CaptureCheckIn` and `CaptureDoor`.** An exhaustive `when` over
+  `PendingAction` in your code no longer compiles. Fix: add an `else ->`
+  branch (or one branch per new subclass). Apps that only call
+  `UseSenseFlows.run` are not affected.
 
 ### Added
 
@@ -53,6 +64,71 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   if the system recreates it anyway.
 - Public API: `PendingAction.CaptureLocation`, `LocationCaptureSpec` and
   `CaptureRung` (the decoded step). Nothing else is public.
+- **Address steps** (`address_capture_v1`, always announced by the runner):
+  typed address entry with region pickers read under the run, live hints
+  when what is typed looks wrong (never a block), shop opening hours, and
+  "Are you there now?", which hands over to the location step. System
+  back goes one address screen back. Map search is not offered yet; a step
+  that offers only the map goes on through the server's form fallback (the
+  same screens a client without `address_capture_v1` gets).
+- **Check-in steps** (`check_in_v1`, announced when location is declared and
+  there is a front camera): a location burst of up to 20 seconds and a
+  selfie on the existing face screens (its session started with
+  `purpose: "check_in"`), sent together as exactly `{burst, session_id}`.
+  The server's answer (`check_in` in the advance response) is shown in
+  words before the run moves on.
+- Check-in and door bursts follow the shared contract: readings older than
+  60 seconds at the end of the burst, with no capture time, or within
+  0.0001 degrees of 0,0 are dropped, an unknown or negative accuracy is
+  sent as null, and a burst with no usable reading is sent with an empty
+  list.
+- **Door photo steps** (`door_photo_v1`, announced when location is declared
+  and there is a rear camera): one to three photos (the step's
+  `min_photos` and `max_photos`) with the in-app camera,
+  each tied to a location reading (its age measured on the monotonic
+  clock), scaled to 960 px with no EXIF, stored
+  through the run's document upload as `frontage` documents and deleted
+  from the phone once stored. The step then advances with
+  `{capability: "photo", photos: [{document_id, captured_at, burst}]}`, the
+  same inputs as the iOS and web SDKs, plus `camera_error` when the camera
+  could not be used and the person went on without photos.
+- Each of these steps shows our own screen before any system prompt and
+  records the consent for its purpose, with the locale sent without
+  Unicode extensions. The door screen makes no claim that photos are
+  blurred (copy `door_capture.v2`).
+- **Address module** (`com.usesense.sdk.address.UseSenseAddress`): opens the
+  reminder link on the organisation's own scheme (`configure`; links on any
+  other scheme are ignored, and the exchange sends the scheme) and swaps
+  its one-time code for the
+  check's token (kept encrypted with an Android Keystore key), shows the
+  check's progress and "What's collected and how to stop", and schedules
+  local reminders. The exchange sends `{code, binding}`, a random id kept
+  per install outside Auto Backup; a link for a window whose observation
+  token is already held is opened without exchanging its code, tokens are
+  kept one per window, a link for a different check asks before switching
+  (naming the address's area and region and the company, when the server
+  sends them), and an address token from a claim prompt never replaces a
+  window's token. Opening progress fetches the reminders the server holds
+  for the phone; a reminder is shown only while its check runs and never
+  from 21:00 to 07:00 at the address; the SDK posts under its own tag and
+  removes only its own notifications. When a check-in is due, the
+  progress screen offers "Check in now": a location burst, a selfie on a
+  session from the window's check-in route, and the server's answer in
+  words. No background location. The SDK manifest adds two
+  activities/receivers that are not exported and no permission.
+- **Check-in attestation.** Every check-in carries a Play Integrity token
+  over the server's nonce, the burst and the selfie's session, so the
+  server can set its attestation tier. No token (no Play services, no
+  network, an expired nonce) sends the check-in without one; it is never
+  blocked. A check-in out of a run takes its selfie in the window's
+  environment.
+- `FlowsClient.initSession(toolId, deviceBinding)` keeps the signature it
+  shipped with (Java and Kotlin binaries compiled against an earlier
+  release still link).
+- Public API: `PendingAction.CaptureAddress`, `CaptureCheckIn` (`toolId`,
+  `attestationNonce`, `attestationNonceExpiresAtMs`),
+  `CaptureDoor` (`toolId`, `minPhotos`, `maxPhotos`), `AddressCaptureConfig`, and `UseSenseAddress` (`configure`,
+  `handle`, `open`, `isActive`, `clear`).
 
 ### Fixed
 

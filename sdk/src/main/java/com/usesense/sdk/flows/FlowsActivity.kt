@@ -58,9 +58,18 @@ import com.usesense.sdk.ui.compose.screens.FormScreen
 import com.usesense.sdk.ui.compose.screens.FormState
 import com.usesense.sdk.ui.compose.screens.IdNumberScreen
 import com.usesense.sdk.ui.compose.screens.IdTypeOption
+import com.usesense.sdk.ui.compose.screens.AddressCaptureScreen
+import com.usesense.sdk.ui.compose.screens.CheckInScreen
+import com.usesense.sdk.ui.compose.screens.CheckInScreenState
+import com.usesense.sdk.ui.compose.screens.DoorPhotoScreen
+import com.usesense.sdk.ui.compose.screens.DoorScreenActions
+import com.usesense.sdk.ui.compose.screens.DoorScreenState
+import com.usesense.sdk.ui.compose.screens.HeldPhoto
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
@@ -175,8 +184,9 @@ internal class FlowsActivity : ComponentActivity() {
         callback = cb
         client = FlowsClient(options.flowRunId, options.sdkToken, options.apiBaseUrl)
         // Only this Activity can render a location step, and only when the
-        // host app declares the location permissions (the SDK does not).
-        client.capabilities = LocationCapture.runnerCapabilities(LocationFixer.supported(this))
+        // host app declares the location permissions (the SDK does not). The
+        // Human at Address kinds are announced on the same terms (RunnerCapabilities).
+        client.capabilities = RunnerCapabilities.detect(this)
 
         // What a recreated runner was in the middle of: the camera app writing
         // a photo, a photo not yet uploaded, and the form the person was on.
@@ -185,6 +195,7 @@ internal class FlowsActivity : ComponentActivity() {
             PendingFrontage(Uri.parse(uri), savedInstanceState.getString(STATE_PENDING_METHOD) ?: CAPTURE_CAMERA)
         }
         restoredForm = FormSnapshot.fromBundle(savedInstanceState?.getBundle(STATE_FORM))
+        restoredAddress = savedInstanceState?.getBundle(STATE_ADDRESS)
         // Capture files an earlier runner left behind (never the one in use:
         // it is minutes old at most).
         FrontagePhoto.clearStale(this, keep = frontageCaptureFile)
@@ -200,6 +211,7 @@ internal class FlowsActivity : ComponentActivity() {
         // app might re-launch with the same callback before they GC.
         locationFixer?.cancel()
         locationFixer = null
+        removeHaaChrome()
         // The run is over for this runner: no capture file is needed any more.
         // A recreation (not finishing) keeps them for the next instance.
         if (isFinishing) FrontagePhoto.clearStale(this, olderThanMs = 0L)
@@ -213,6 +225,9 @@ internal class FlowsActivity : ComponentActivity() {
             outState.putString(STATE_PENDING_URI, it.uri.toString())
             outState.putString(STATE_PENDING_METHOD, it.method)
         }
+        val address = addressController?.state
+        val aKey = addressKey
+        if (address != null && aKey != null) outState.putBundle(STATE_ADDRESS, address.toBundle(aKey))
         val form = formState
         val key = formKey
         if (form != null && key != null) {
@@ -238,6 +253,9 @@ internal class FlowsActivity : ComponentActivity() {
             locationFixer = null
             burstPausedByStop = true
         }
+        // A door preview burst only shows the accuracy: it is taken again on return.
+        doorPreviewFixer?.cancel()
+        doorPreviewFixer = null
         super.onStop()
     }
 
@@ -388,6 +406,8 @@ internal class FlowsActivity : ComponentActivity() {
             pollUntilActionable()
             return
         }
+        // A Human at Address screen left by the step before this one.
+        removeHaaChrome(keep = action)
         when (action) {
             is PendingAction.CaptureFace -> launchFaceCapture(action.toolId)
             is PendingAction.CaptureDevice -> runDeviceCheck(action)
@@ -395,6 +415,10 @@ internal class FlowsActivity : ComponentActivity() {
             is PendingAction.CaptureForm -> installFormSurface(action.fields)
             is PendingAction.CaptureLocation -> installLocationSurface(action.spec)
             is PendingAction.CaptureIdNumber -> presentIdNumber(action.idTypes)
+            is PendingAction.CaptureAddress ->
+                if (AddressCapture.renderable(action.config)) installAddressSurface(action.config) else askForAddressForm()
+            is PendingAction.CaptureCheckIn -> installCheckInSurface(action)
+            is PendingAction.CaptureDoor -> installDoorSurface(action)
             is PendingAction.Info -> installInfoSurface(action.info)
             is PendingAction.RedirectToConsent -> launchConsent(action.consentUrl)
             // Unreachable (isAwaitingReview above), kept for an exhaustive when.
@@ -1453,7 +1477,14 @@ internal class FlowsActivity : ComponentActivity() {
             }
         }
 
-    private fun launchFaceCapture(toolId: String?) {
+    /** What a finished face capture does on a face step: advance with the session. */
+    private fun advanceWithFace(result: UseSenseResult) {
+        val inputs = JSONObject().put("sessionId", result.sessionId)
+        result.identityId?.let { inputs.put("identityId", it) }
+        lifecycleScope.launch { advance(inputs) }
+    }
+
+    private fun launchFaceCapture(toolId: String?, purpose: String? = null, onCaptured: (UseSenseResult) -> Unit = ::advanceWithFace) {
         // Hosted parity: show the face primer first ("Take a selfie" + the do's),
         // then mint the capture session on the CTA and hand off to the existing
         // capture UI. The CTA shows progress while init-session is in flight.
@@ -1466,7 +1497,7 @@ internal class FlowsActivity : ComponentActivity() {
                     logoUrl = brandLogo(),
                     onStart = {
                         busy.value = true
-                        beginFaceCapture(toolId)
+                        beginFaceCapture(toolId, purpose, onCaptured)
                     },
                     isBusy = busy.value,
                     title = text(c?.face?.title, "Take a selfie"),
@@ -1490,12 +1521,12 @@ internal class FlowsActivity : ComponentActivity() {
         facePrimerView = null
     }
 
-    private fun beginFaceCapture(toolId: String?) {
+    private fun beginFaceCapture(toolId: String?, purpose: String?, onCaptured: (UseSenseResult) -> Unit) {
         lifecycleScope.launch {
             try {
                 // Same-device proof for a Device Trust check earlier in the run (never blocks).
                 val binding = withContext(Dispatchers.IO) { collectDeviceBinding() }
-                val response = withContext(Dispatchers.IO) { client.initSession(toolId, binding) }
+                val response = withContext(Dispatchers.IO) { client.initSessionFor(toolId, binding, purpose) }
                 // No version segment here: every path in UseSenseApiService
                 // carries its own. Appending "/v1" produced `/v1/v1/...`,
                 // which the server rejected before reading the request body --
@@ -1539,9 +1570,7 @@ internal class FlowsActivity : ComponentActivity() {
                 )
                 val bridge = object : UseSenseCallback {
                     override fun onSuccess(result: UseSenseResult) {
-                        val inputs = JSONObject().put("sessionId", result.sessionId)
-                        result.identityId?.let { inputs.put("identityId", it) }
-                        lifecycleScope.launch { advance(inputs) }
+                        onCaptured(result)
                     }
 
                     override fun onError(error: UseSenseError) {
@@ -1560,7 +1589,7 @@ internal class FlowsActivity : ComponentActivity() {
                 // the consumed one: it re-runs init-session for this step.
                 val runClient = client
                 val refreshSession: suspend () -> com.usesense.sdk.api.models.CreateSessionResponse = {
-                    withContext(Dispatchers.IO) { runClient.initSession(toolId, collectDeviceBinding()) }
+                    withContext(Dispatchers.IO) { runClient.initSessionFor(toolId, collectDeviceBinding(), purpose) }
                 }
                 HostedPageActivity.startWithPrebuiltSession(
                     context = this@FlowsActivity,
@@ -1834,6 +1863,686 @@ internal class FlowsActivity : ComponentActivity() {
         ).apply { topMargin = 16 })
     }
 
+    // ── Human at Address: address, check-in and door photos ─────────────────
+
+    /** The address step on screen, and the step it belongs to. */
+    private var addressController: AddressCaptureController? = null
+    private var addressKey: String? = null
+    private var addressView: ComposeView? = null
+    /** The address step a recreated runner was showing; applied to the same step only. */
+    private var restoredAddress: Bundle? = null
+
+    private var checkInState: CheckInScreenState? = null
+    private var checkInKey: String? = null
+    private var checkInView: ComposeView? = null
+    private var checkInFixer: LocationFixer? = null
+
+    private var doorState: DoorScreenState? = null
+    private var doorKey: String? = null
+    private var doorView: ComposeView? = null
+    private var doorPreviewFixer: LocationFixer? = null
+    /** The burst tied to each photo, by its file path (DR-15). */
+    private val doorBursts = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
+
+    /** Photos already stored, by local path: a retry does not upload them twice. */
+    private val doorDocumentIds = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private var doorCameraAsked = false
+
+    /** Which surface asked for permissions: CheckInCapture or DoorPhotoCapture's capability. */
+    private var haaPermissionFor: String? = null
+
+    /**
+     * Location for a check-in, camera and location for door photos. Shown
+     * only after our own explanation screen (PR-3). A refusal never ends
+     * the step: a check-in goes on without a position, and door photos say
+     * what is needed.
+     */
+    private val requestHaaPermissions = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        val forKind = haaPermissionFor
+        haaPermissionFor = null
+        when (forKind) {
+            CheckInCapture.CAPABILITY -> if (checkInState != null) runCheckInBurst()
+            DoorPhotoCapture.CAPABILITY -> if (doorState != null) afterDoorPermissions()
+        }
+    }
+
+    private fun addOverlay(view: ComposeView) {
+        root.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
+    /** Removes the address, check-in and door screens, except the one for [keep]'s kind. */
+    private fun removeHaaChrome(keep: PendingAction? = null) {
+        if (keep !is PendingAction.CaptureAddress) removeAddressChrome()
+        if (keep !is PendingAction.CaptureCheckIn) removeCheckInChrome()
+        if (keep !is PendingAction.CaptureDoor) removeDoorChrome()
+    }
+
+    /**
+     * System back on an address screen goes one screen back, as the
+     * on-screen Back does (A6). On the first screen it lets the press
+     * through, so leaving the step works as it always has. Enabled only
+     * while an address step is on screen; it reads the stage when pressed,
+     * so it never lags behind the screen.
+     */
+    private val addressBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            val c = addressController
+            if (c != null && c.state.stage != AddressCaptureState.Stage.INTRO) {
+                c.back()
+                return
+            }
+            isEnabled = false
+            onBackPressedDispatcher.onBackPressed()
+            isEnabled = addressController != null
+        }
+    }
+
+    private fun removeAddressChrome() {
+        addressBack.isEnabled = false
+        addressView?.let { root.removeView(it) }
+        addressView = null
+        addressController = null
+        addressKey = null
+    }
+
+    private fun removeCheckInChrome() {
+        checkInFixer?.cancel()
+        checkInFixer = null
+        checkInView?.let { root.removeView(it) }
+        checkInView = null
+        checkInState = null
+        checkInKey = null
+    }
+
+    private fun removeDoorChrome() {
+        doorPreviewFixer?.cancel()
+        doorPreviewFixer = null
+        doorState?.photos?.forEach { FrontagePhoto.delete(it.file) }
+        doorView?.let { root.removeView(it) }
+        doorView = null
+        doorState = null
+        doorKey = null
+        doorBursts.clear()
+        doorDocumentIds.clear()
+        doorCameraAsked = false
+    }
+
+    /**
+     * Records a consent grant from our own screen and waits for the 204
+     * (FS2: the server refuses a check-in or door photo with no grant on
+     * file). One retry; false when it still did not go through.
+     */
+    private suspend fun recordConsentAwaited(purpose: String, textVersion: String, screenId: String): Boolean {
+        val runClient = client
+        repeat(2) {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching { runClient.recordAddressConsent(purpose, "granted", textVersion, screenId, ConsentLocale.tag()) }.isSuccess
+            }
+            if (ok) return true
+        }
+        return false
+    }
+
+    private fun installAddressSurface(config: AddressCaptureConfig) {
+        val key = FormSurface.key("address", view?.cursorStepId)
+        val existing = addressController
+        if (existing != null && FormSurface.reuses(addressKey, key, view?.cursorStepId != null, afterInvalidInput)) {
+            // The same step again: a server invalid_input, or a busy run.
+            if (afterInvalidInput) existing.state.applyServerErrors(fieldErrors, invalidInputMessage) else existing.state.isBusy = false
+            return
+        }
+        removeAddressChrome()
+        removeFormChrome()
+        dropPendingFrontage()
+        val state = AddressCaptureState(
+            config = config,
+            asksHereNow = AddressCapture.asksHereNow(config, LocationFixer.supported(this)),
+            deviceCountry = Locale.getDefault().country,
+        )
+        restoredAddress?.let { state.restore(it, key) }
+        restoredAddress = null
+        val runClient = client
+        lateinit var controller: AddressCaptureController
+        controller = AddressCaptureController(
+            state = state,
+            scope = lifecycleScope,
+            readProfile = { runClient.addressProfile(it) },
+            readRegions = { c, parent, q -> runClient.addressRegions(c, parent, q) },
+            recordConsent = {
+                runClient.recordAddressConsent(
+                    "address.claim", "granted", AddressCapture.COPY_VERSION, "address_capture.intro", ConsentLocale.tag(),
+                )
+            },
+            submit = { inputs ->
+                lifecycleScope.launch {
+                    advance(inputs)
+                    // The same step again (invalid_input, refreshed in render) or a new one.
+                    if (addressController !== controller) return@launch
+                    if (view?.pendingAction !is PendingAction.CaptureAddress) removeAddressChrome()
+                }
+            },
+            io = { block -> withContext(Dispatchers.IO) { block() } },
+            sdkVersion = DeviceSignalCollector.SDK_VERSION,
+        )
+        addressController = controller
+        addressKey = key
+        // Added last so it is asked first; added once.
+        addressBack.remove()
+        onBackPressedDispatcher.addCallback(this, addressBack)
+        addressBack.isEnabled = true
+        if (state.stage == AddressCaptureState.Stage.REGIONS) controller.ensureProfile()
+        val v = ComposeView(this).apply { themedContent { AddressCaptureScreen(controller, brandName()) } }
+        addressView = v
+        addOverlay(v)
+    }
+
+    /** True while the form-fallback marker is out: the answer to it must not be the address step again. */
+    private var addressFormAsking = false
+
+    /**
+     * A map-only address step: this SDK draws no map, so it advances the
+     * parked `address` capture with exactly `{"addr_entry_mode":
+     * "form_fallback"}` (contract, "The address step: asking for the form
+     * fallback") and the person goes on through the server's form screens.
+     * Each time the run is read and shows the address step again (before
+     * the first form screen was submitted) the marker is sent again. Only
+     * if the server answers the marker itself with the address step is the
+     * retry screen shown, so the two can never loop.
+     */
+    private fun askForAddressForm() {
+        removeAddressChrome()
+        if (addressFormAsking) {
+            showUnsupportedStep(PendingAction.Unsupported("capture:address", "This step offers map search only, and the server sent no form instead"))
+            return
+        }
+        addressFormAsking = true
+        lifecycleScope.launch {
+            try {
+                advance(AddressCapture.formFallbackInputs())
+            } finally {
+                addressFormAsking = false
+            }
+        }
+    }
+
+    private fun installCheckInSurface(action: PendingAction.CaptureCheckIn) {
+        val key = FormSurface.key("check_in", view?.cursorStepId)
+        val existing = checkInState
+        if (existing != null && checkInKey == key) {
+            // The server answered with the same check-in step: let the person try again.
+            existing.stage = CheckInScreenState.Stage.INTRO
+            existing.busy = false
+            return
+        }
+        removeCheckInChrome()
+        val state = CheckInScreenState()
+        checkInState = state
+        checkInKey = key
+        val toolId = action.toolId
+        val whose = CheckInCapture.whoseLines(action.subjectArea, action.subjectRegion, action.operatorName)
+        val v = ComposeView(this).apply {
+            themedContent {
+                CheckInScreen(
+                    state,
+                    brandName(),
+                    onStart = { startCheckIn(toolId) },
+                    onContinue = {
+                        removeCheckInChrome()
+                        render()
+                    },
+                    whose = whose,
+                )
+            }
+        }
+        checkInView = v
+        addOverlay(v)
+    }
+
+    private var checkInToolId: String? = null
+
+    /** The device key's registration with this run's organisation (contract, "Android device key"). */
+    private var deviceKeyRegistration: kotlinx.coroutines.Deferred<com.usesense.sdk.address.AddressDeviceKey.Registration>? = null
+
+    private val deviceKeyRegistry by lazy { com.usesense.sdk.address.AddressStore(applicationContext) }
+
+    /**
+     * Starts the registration once per check-in screen; a registration that
+     * already succeeded for this run is not asked again. Never blocks the
+     * check-in and never fails it.
+     */
+    private fun startDeviceKeyRegistration() {
+        // A scope already registered is answered from the store, without the network.
+        if (deviceKeyRegistration?.isActive == true) return
+        val c = client
+        deviceKeyRegistration = com.usesense.sdk.address.AddressDeviceKey.registerAsync(
+            deviceKeyRegistry,
+            com.usesense.sdk.address.AddressDeviceKey.runScope(c.runId),
+            { body -> c.registerAndroidDeviceKey(body) },
+        )
+    }
+
+    /** After our screen: the consent, then the system location prompt if one is needed. */
+    private fun startCheckIn(toolId: String?) {
+        val state = checkInState ?: return
+        if (state.busy) return
+        state.busy = true
+        state.notice = null
+        checkInToolId = toolId
+        lifecycleScope.launch {
+            // The grant is on file before anything else happens (FS2).
+            if (!recordConsentAwaited(CheckInCapture.CONSENT_PURPOSE, CheckInCapture.COPY_VERSION, CheckInCapture.CONSENT_SCREEN)) {
+                if (checkInState === state) {
+                    state.busy = false
+                    state.notice = HaaRefusal.CONSENT_FAILED
+                }
+                return@launch
+            }
+            if (checkInState !== state) return@launch
+            val missing = LocationFixer.requestable(this@FlowsActivity).filterNot(::isGranted)
+            if (LocationFixer(this@FlowsActivity).currentGrant().canLocate || missing.isEmpty()) {
+                runCheckInBurst()
+            } else {
+                haaPermissionFor = CheckInCapture.CAPABILITY
+                requestHaaPermissions.launch(missing.toTypedArray())
+            }
+        }
+    }
+
+    /** SDK-32: the burst first (at most BURST_WAIT_MS), then the selfie. */
+    private fun runCheckInBurst() {
+        val state = checkInState ?: return
+        state.stage = CheckInScreenState.Stage.LOCATING
+        state.status = LocationCapture.statusText(LocationCaptureState.ACQUIRING)
+        val fixer = LocationFixer(this)
+        checkInFixer = fixer
+        val burstId = HaaBurst.newId()
+        // The device key is made and registered while the burst runs, so the selfie can be signed.
+        startDeviceKeyRegistration()
+        fixer.start(CheckInCapture.BURST_WAIT_MS, null) { fix, st -> if (checkInFixer === fixer) state.status = LocationCapture.statusText(st, fix?.accuracyM) }
+        lifecycleScope.launch {
+            val deadline = android.os.SystemClock.elapsedRealtime() + CheckInCapture.BURST_WAIT_MS + 500
+            while (fixer.isRunning && android.os.SystemClock.elapsedRealtime() < deadline) kotlinx.coroutines.delay(200)
+            if (checkInFixer !== fixer) return@launch
+            fixer.cancel()
+            checkInFixer = null
+            val burst = HaaBurst.encode(burstId, fixer.keptReadings)
+            state.status = "Next, a selfie"
+            // A registration still running gets a short wait; then the selfie goes ahead regardless.
+            com.usesense.sdk.address.AddressDeviceKey.awaitAtMost(deviceKeyRegistration)
+            if (checkInState !== state) return@launch
+            launchFaceCapture(checkInToolId, CheckInCapture.FACE_PURPOSE) { result -> submitCheckIn(state, burst, result) }
+        }
+    }
+
+    /**
+     * Advances with exactly `{burst, session_id}`. The server's result is in
+     * `check_in` at the top level of the response: shown when present
+     * (SDK-34: the server decides), and the run moves on from there.
+     */
+    private fun submitCheckIn(state: CheckInScreenState, burst: JSONObject, result: UseSenseResult) {
+        state.stage = CheckInScreenState.Stage.SUBMITTING
+        state.status = "Sending your check-in"
+        lifecycleScope.launch {
+            val attestation = checkInAttestation(burst, result.sessionId)
+            val (next, body) = try {
+                withContext(Dispatchers.IO) { client.advanceWithBody(CheckInCapture.encodeInputs(burst, result.sessionId, attestation)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: FlowError) {
+                if (HaaRefusal.isRefusal(e)) {
+                    refusedCheckIn(state, e.serverCode)
+                    return@launch
+                }
+                removeCheckInChrome()
+                reportError(e)
+                return@launch
+            } catch (e: Throwable) {
+                removeCheckInChrome()
+                reportError(FlowError(Code.UNKNOWN, e.message ?: "Unknown error"))
+                return@launch
+            }
+            view = next
+            fieldErrors = emptyMap()
+            invalidInputMessage = null
+            val outcome = CheckInCapture.decodeAdvance(body)
+            if (checkInState !== state || outcome == null) {
+                if (checkInState === state) removeCheckInChrome()
+                render()
+                return@launch
+            }
+            state.resultText = CheckInCapture.resultText(outcome)
+            state.resultGood = CheckInCapture.isGood(outcome)
+            state.busy = false
+            state.stage = CheckInScreenState.Stage.RESULT
+        }
+    }
+
+    /**
+     * FS2: a check-in refused for this try (consent_required, session_invalid,
+     * session_used, window_ended). The run is read again; if it still waits
+     * on the check-in, the person stays on it with the reason and the next
+     * try starts a new face session. Otherwise the run goes on as it says.
+     */
+    private suspend fun refusedCheckIn(state: CheckInScreenState, code: String?) {
+        val fresh = runCatching { withContext(Dispatchers.IO) { client.get() } }.getOrNull()
+        if (fresh != null) view = fresh
+        if (checkInState !== state) return
+        if (view?.pendingAction is PendingAction.CaptureCheckIn) {
+            state.stage = CheckInScreenState.Stage.INTRO
+            state.busy = false
+            state.status = null
+            state.notice = HaaRefusal.checkInText(code)
+        } else {
+            removeCheckInChrome()
+            render()
+        }
+    }
+
+    /**
+     * The check-in's attestation over the run's nonce (contract,
+     * "Attestation"). A nonce that expired while the person was busy is
+     * replaced by the newest one: the run is read again. Never blocks the
+     * check-in: no nonce or no token sends it without one.
+     */
+    private suspend fun checkInAttestation(burst: JSONObject, sessionId: String): JSONObject? {
+        val first = view?.pendingAction as? PendingAction.CaptureCheckIn ?: return null
+        // FS6: the re-read of an expired nonce counts against the same deadline as the token.
+        return withTimeoutOrNull(CheckInAttestation.totalWaitMs) {
+            var action = first
+            if (action.attestationNonce != null && CheckInAttestation.isExpired(action.attestationNonceExpiresAtMs, System.currentTimeMillis())) {
+                // Awaited, not joined: a blocking read that outlives the deadline is left to finish on its own.
+                val read = kotlinx.coroutines.CoroutineScope(Dispatchers.IO).async { runCatching { client.get() }.getOrNull() }
+                val fresh = read.await()
+                action = fresh?.pendingAction as? PendingAction.CaptureCheckIn ?: return@withTimeoutOrNull null
+            }
+            val scope = com.usesense.sdk.address.AddressDeviceKey.runScope(client.runId)
+            CheckInAttestation.attest(applicationContext, action.attestationNonce, action.attestationNonceExpiresAtMs, burst, sessionId) { d ->
+                com.usesense.sdk.address.AddressDeviceKey.sign(deviceKeyRegistry, scope, d)
+            }
+        }
+    }
+
+    private fun installDoorSurface(action: PendingAction.CaptureDoor) {
+        val key = FormSurface.key("door", view?.cursorStepId)
+        if (doorState != null && doorKey == key) return
+        removeDoorChrome()
+        val state = DoorScreenState(action.minPhotos, action.maxPhotos)
+        doorState = state
+        doorKey = key
+        val actions = DoorScreenActions(
+            start = { startDoor() },
+            shutter = { capture -> takeDoorPhoto(state, capture) },
+            review = { state.stage = DoorScreenState.Stage.REVIEW },
+            another = { state.stage = DoorScreenState.Stage.CAMERA; startDoorPreviewBurst() },
+            retakeAll = {
+                state.photos.forEach { doorBursts.remove(it.file.path); doorDocumentIds.remove(it.file.path); FrontagePhoto.delete(it.file) }
+                state.photos.clear()
+                state.notice = null
+                state.stage = DoorScreenState.Stage.CAMERA
+                startDoorPreviewBurst()
+            },
+            send = { sendDoorPhotos(state) },
+            done = {
+                removeDoorChrome()
+                render()
+            },
+            continueWithout = { continueDoorWithoutCamera(state) },
+        )
+        val v = ComposeView(this).apply { themedContent { DoorPhotoScreen(state, actions) } }
+        doorView = v
+        addOverlay(v)
+    }
+
+    /** After our screen (PR-3): the consent, then the camera and location prompts. */
+    private fun startDoor() {
+        val state = doorState ?: return
+        lifecycleScope.launch {
+            // The grant is on file before the camera (FS2).
+            if (!recordConsentAwaited(DoorPhotoCapture.CONSENT_PURPOSE, DoorPhotoCapture.COPY_VERSION, DoorPhotoCapture.CONSENT_SCREEN)) {
+                if (doorState === state) state.notice = HaaRefusal.CONSENT_FAILED
+                return@launch
+            }
+            if (doorState === state) doorAfterConsent(state)
+        }
+    }
+
+    private fun doorAfterConsent(state: DoorScreenState) {
+        val camera = android.Manifest.permission.CAMERA
+        if (!isGranted(camera) && doorCameraAsked && !shouldShowRequestPermissionRationale(camera)) {
+            // Refused for good: only Settings can change it.
+            runCatching {
+                startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+            }
+            return
+        }
+        val missing = (listOf(camera) + LocationFixer.requestable(this)).filterNot(::isGranted)
+        if (missing.isEmpty()) {
+            afterDoorPermissions()
+        } else {
+            if (camera in missing) doorCameraAsked = true
+            haaPermissionFor = DoorPhotoCapture.CAPABILITY
+            state.notice = null
+            requestHaaPermissions.launch(missing.toTypedArray())
+        }
+    }
+
+    private fun afterDoorPermissions() {
+        val state = doorState ?: return
+        if (!isGranted(android.Manifest.permission.CAMERA)) {
+            // DR-15: the in-app camera only, so there is no gallery to fall back on.
+            state.notice = "The photos need the camera. Tap Open camera to allow it, or allow it for this app in Settings."
+            state.cameraError = DoorPhotoCapture.CAMERA_DENIED
+            return
+        }
+        state.notice = null
+        state.cameraError = null
+        state.stage = DoorScreenState.Stage.CAMERA
+        startDoorPreviewBurst()
+    }
+
+    /** DR-16: the accuracy shown on the camera screen, before any photo. */
+    private fun startDoorPreviewBurst() {
+        val state = doorState ?: return
+        doorPreviewFixer?.cancel()
+        if (!LocationFixer(this).currentGrant().canLocate) {
+            state.locating = false
+            return
+        }
+        val fixer = LocationFixer(this)
+        doorPreviewFixer = fixer
+        state.locating = true
+        fixer.start(DoorPhotoCapture.BURST_WAIT_MS, null) { fix, _ ->
+            if (doorPreviewFixer !== fixer) return@start
+            fix?.accuracyM?.let { state.accuracyM = it }
+            if (!fixer.isRunning) state.locating = false
+        }
+    }
+
+    private fun takeDoorPhoto(state: DoorScreenState, capture: androidx.camera.core.ImageCapture) {
+        if (state.shutterBusy || !state.canTakeAnother()) return
+        state.shutterBusy = true
+        val file = runCatching { FrontagePhoto.newCaptureFile(this, "door") }.getOrNull()
+        if (file == null) {
+            state.shutterBusy = false
+            state.notice = "The photo could not be saved. Try again."
+            return
+        }
+        val options = androidx.camera.core.ImageCapture.OutputFileOptions.Builder(file).build()
+        capture.takePicture(
+            options,
+            androidx.core.content.ContextCompat.getMainExecutor(this),
+            object : androidx.camera.core.ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(output: androidx.camera.core.ImageCapture.OutputFileResults) {
+                    state.shutterBusy = false
+                    if (doorState !== state) {
+                        FrontagePhoto.delete(file)
+                        return
+                    }
+                    val taken = System.currentTimeMillis()
+                    state.photos.add(HeldPhoto(file, taken))
+                    state.notice = null
+                    startPhotoBurst(file)
+                    if (!state.canTakeAnother()) state.stage = DoorScreenState.Stage.REVIEW
+                }
+
+                override fun onError(exception: androidx.camera.core.ImageCaptureException) {
+                    state.shutterBusy = false
+                    FrontagePhoto.delete(file)
+                    state.notice = "The photo could not be taken. Try again."
+                }
+            },
+        )
+    }
+
+    /** DR-15: a burst started at the shutter, so it is within 10 seconds of the photo. */
+    private fun startPhotoBurst(file: java.io.File) {
+        val burstId = HaaBurst.newId()
+        if (!LocationFixer(this).currentGrant().canLocate) {
+            doorBursts[file.path] = HaaBurst.encode(burstId, emptyList())
+            return
+        }
+        val fixer = LocationFixer(this)
+        val state = doorState
+        fixer.start(DoorPhotoCapture.BURST_WAIT_MS, null) { fix, _ -> fix?.accuracyM?.let { state?.accuracyM = it } }
+        lifecycleScope.launch {
+            val deadline = android.os.SystemClock.elapsedRealtime() + DoorPhotoCapture.BURST_WAIT_MS + 500
+            while (fixer.isRunning && android.os.SystemClock.elapsedRealtime() < deadline) kotlinx.coroutines.delay(200)
+            fixer.cancel()
+            doorBursts[file.path] = HaaBurst.encode(burstId, fixer.keptReadings)
+        }
+    }
+
+    /**
+     * Uploads each photo through the run's document route as a store-only
+     * `frontage` document (DR-17: 960 px, quality 80, no EXIF; captureMethod
+     * `camera`), deletes each local copy once it is stored, then advances the
+     * step with the document ids and bursts (DoorPhotoCapture.buildInputs).
+     * A photo already stored is not sent again on a retry.
+     */
+    private fun sendDoorPhotos(state: DoorScreenState) {
+        if (!state.canSubmit()) {
+            if (state.photos.size < state.minPhotos) state.notice = "Take at least ${state.minPhotos} photos of the front."
+            return
+        }
+        state.stage = DoorScreenState.Stage.SENDING
+        state.notice = null
+        val held = state.photos.toList()
+        lifecycleScope.launch {
+            // Each photo's burst ends within BURST_WAIT_MS of its shutter.
+            val deadline = android.os.SystemClock.elapsedRealtime() + DoorPhotoCapture.BURST_WAIT_MS + 1_000
+            while (held.any { !doorBursts.containsKey(it.file.path) } && android.os.SystemClock.elapsedRealtime() < deadline) kotlinx.coroutines.delay(200)
+            val photos = ArrayList<DoorPhotoCapture.Photo>()
+            for (p in held) {
+                var documentId = doorDocumentIds[p.file.path]
+                if (documentId == null) {
+                    documentId = uploadDoorPhoto(p)
+                    if (documentId == null) {
+                        if (doorState !== state) return@launch
+                        state.notice = "A photo could not be sent. Check your connection and try again, or take it again."
+                        state.stage = DoorScreenState.Stage.REVIEW
+                        return@launch
+                    }
+                    doorDocumentIds[p.file.path] = documentId
+                    // Stored: the local copy is no longer needed.
+                    FrontagePhoto.delete(p.file)
+                }
+                photos.add(DoorPhotoCapture.Photo(documentId, p.takenAtMs, doorBursts[p.file.path] ?: HaaBurst.encode(HaaBurst.newId(), emptyList())))
+            }
+            advanceDoor(state, DoorPhotoCapture.buildInputs(photos))
+        }
+    }
+
+    /** One photo, downscaled and stored. Null when it could not be read or stored. */
+    private suspend fun uploadDoorPhoto(p: HeldPhoto): String? = try {
+        withContext(Dispatchers.IO) {
+            val upload = FrontagePhoto.prepareUpload(this@FlowsActivity, Uri.fromFile(p.file), DoorPhotoCapture.MAX_EDGE, DoorPhotoCapture.JPEG_QUALITY)
+                ?: return@withContext null
+            val res = client.uploadDocument(
+                data = Base64.encodeToString(upload.bytes, Base64.NO_WRAP),
+                mimeType = upload.mimeType,
+                side = "single",
+                documentType = DoorPhotoCapture.DOCUMENT_TYPE,
+                captureMethod = DoorPhotoCapture.CAPTURE_METHOD,
+            )
+            res.documentId.takeIf { res.status != "failed" && it.isNotEmpty() }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        null
+    }
+
+    /** The camera could not be used: the step goes on with no photo and says why. */
+    private fun continueDoorWithoutCamera(state: DoorScreenState) {
+        val reason = state.cameraError ?: return
+        state.stage = DoorScreenState.Stage.SENDING
+        state.notice = null
+        lifecycleScope.launch { advanceDoor(state, DoorPhotoCapture.buildInputs(emptyList(), reason)) }
+    }
+
+    /**
+     * Advances the door step. When the response carries the server's vision
+     * checks they are shown first (DR-16); with none, nothing is shown and
+     * the run moves on.
+     */
+    private suspend fun advanceDoor(state: DoorScreenState, inputs: JSONObject) {
+        val (next, body) = try {
+            withContext(Dispatchers.IO) { client.advanceWithBody(inputs) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FlowError) {
+            if (doorState !== state) return
+            if (HaaRefusal.isRefusal(e)) {
+                // FS2: refused for this try. Read the run again and stay on the step if it still waits.
+                val fresh = runCatching { withContext(Dispatchers.IO) { client.get() } }.getOrNull()
+                if (fresh != null) view = fresh
+                if (doorState !== state) return
+                if (view?.pendingAction is PendingAction.CaptureDoor) {
+                    state.notice = HaaRefusal.doorText(e.serverCode)
+                    state.stage = if (state.photos.isEmpty()) DoorScreenState.Stage.INTRO else DoorScreenState.Stage.REVIEW
+                } else {
+                    removeDoorChrome()
+                    render()
+                }
+                return
+            }
+            if (e.code == Code.INVALID_INPUT || e.code == Code.NETWORK_UNAVAILABLE) {
+                state.notice = if (e.code == Code.INVALID_INPUT) e.message else "We could not send the photos. Check your connection and try again."
+                state.stage = if (state.photos.isEmpty()) DoorScreenState.Stage.INTRO else DoorScreenState.Stage.REVIEW
+            } else {
+                removeDoorChrome()
+                reportError(e)
+            }
+            return
+        } catch (e: Throwable) {
+            if (doorState !== state) return
+            state.notice = "We could not send the photos. Check your connection and try again."
+            state.stage = if (state.photos.isEmpty()) DoorScreenState.Stage.INTRO else DoorScreenState.Stage.REVIEW
+            return
+        }
+        view = next
+        fieldErrors = emptyMap()
+        invalidInputMessage = null
+        if (doorState !== state) {
+            render()
+            return
+        }
+        val outcome = DoorPhotoCapture.decodeOutcome(body)
+        if (outcome == null) {
+            removeDoorChrome()
+            render()
+            return
+        }
+        state.photos.forEach { doorBursts.remove(it.file.path); doorDocumentIds.remove(it.file.path) }
+        state.photos.clear()
+        state.resultText = DoorPhotoCapture.reviewText(outcome)
+        // Taking them again only means something while the step is still waiting for photos.
+        state.canRetake = outcome.rescanAllowed && next.pendingAction is PendingAction.CaptureDoor
+        state.stage = DoorScreenState.Stage.RESULT
+    }
+
     // ── Scaffold ──────────────────────────────────────────────────────────────
 
     private fun installScaffold() {
@@ -1912,6 +2621,7 @@ internal class FlowsActivity : ComponentActivity() {
         private const val STATE_PENDING_URI = "usesense.flows.frontage_pending_uri"
         private const val STATE_PENDING_METHOD = "usesense.flows.frontage_pending_method"
         private const val STATE_FORM = "usesense.flows.form"
+        private const val STATE_ADDRESS = "usesense.flows.address"
 
         /** How long Continue waits for a stale fix to be taken again. */
         private const val SUBMIT_REFRESH_WAIT_MS = 10_000L

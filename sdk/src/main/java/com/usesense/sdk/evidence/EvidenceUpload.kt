@@ -126,16 +126,27 @@ object EvidenceDigest {
     }
 }
 
-/** The binding block: a Play Integrity token whose requestHash is the digest, or why there is none. */
+/**
+ * The binding block: a Play Integrity token whose requestHash is the digest,
+ * or why there is none. [androidDevice]: the install's registered device key
+ * over the digest (contract, "Android device key"), sent as
+ * `android_device: {key_id, signature}`; left out when there is no
+ * registered key, so the block is then exactly what it was without one.
+ */
 data class BindingV2Evidence(
     val digest: String,
     val integrityToken: String? = null,
     val errorName: String? = null,
     val errorMessage: String? = null,
+    val androidDevice: AndroidDeviceSignature? = null,
 ) {
+    /** A key id and a base64 DER SHA256withECDSA signature over the UTF-8 bytes of the lowercase hex digest. */
+    data class AndroidDeviceSignature(val keyId: String, val signature: String)
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("version", "binding_v2")
         put("digest", digest)
+        androidDevice?.let { put("android_device", JSONObject().put("key_id", it.keyId).put("signature", it.signature)) }
         if (integrityToken != null) {
             put("android", JSONObject().put("integrity_token", integrityToken))
         } else {

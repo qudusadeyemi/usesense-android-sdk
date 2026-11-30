@@ -789,6 +789,63 @@ A location step can also offer an optional photo of the building, taken with the
 
 Only the runner Activity (`UseSenseFlows.run`) renders location steps. A `FlowsClient` you drive yourself does not announce `location_v1` and is never sent one.
 
+### Address steps (Human at Address)
+
+The runner renders three more Flow steps. Each is announced to the server only when it can work in your app, so an app that cannot gets the server's fallback (a plain form, or a screen asking to update the app) instead of a step it cannot show.
+
+| Step | Capability | Announced when | What the person does |
+| --- | --- | --- | --- |
+| Address | `address_capture_v1` | Always (typing an address needs no permission) | Types the address: country and kind of place when the step asks, the regions picked from lists, street, area, landmark and "How would someone find you?", opening hours for a shop, and "Are you there now?" (only when location steps are possible). Map search is not offered yet. |
+| Check-in | `check_in_v1` | Location permissions declared (see above) and a front camera | A location burst, then a selfie on the usual face screens, sent together. |
+| Door photos | `door_photo_v1` | Location permissions declared and a rear camera | One to three photos of the front of the place with the in-app camera (no gallery), each tied to a location reading taken at the shutter. |
+
+Each step starts with our own screen saying what is collected; the system prompt (location, camera) comes only after the person taps on, and a refusal never fails the step. Photos are scaled to 960 px, re-encoded (no EXIF) and deleted from the phone once sent. Nothing new is declared in the SDK manifest for these steps: the camera permission was already there, and location is yours to declare as above.
+
+### Address prompts and reminders
+
+After an address step a check can run for a few days (for example confirming where someone lives over three nights). The SDK can show its progress and remind the person, from `com.usesense.sdk.address.UseSenseAddress`:
+
+```kotlin
+// Once, for example in Application.onCreate: your organisation's deep link scheme,
+// the deep_link_scheme set in the dashboard (Address settings).
+UseSenseAddress.configure("acmebank")
+
+// In the activity that receives your links (see the intent filter below):
+override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    if (UseSenseAddress.handle(this, intent)) { /* the progress screen is opening */ }
+}
+
+// Anywhere, e.g. a "Check progress" button:
+UseSenseAddress.open(activity)      // false when no check is running on this device
+UseSenseAddress.isActive(context)
+UseSenseAddress.clear(context)      // forget the tokens and reminders on this device (only ours)
+```
+
+**Deep link.** Each organisation has its own deep link scheme (`deep_link_scheme`, set in the dashboard); there is no scheme shared between apps. The server's `address.capture_prompt_due` webhook carries a link `<your scheme>://prompt?...` with a one-time code (with no scheme set, it carries no link). If you relay those prompts (push, SMS, inbox), declare **your own scheme** in an intent filter on one of your activities, give the same value to `UseSenseAddress.configure`, and pass each intent to `UseSenseAddress.handle`. The SDK registers no scheme itself, and `handle` takes only links on the configured scheme (none until `configure` is called). `configure` trims and lowercases the value and never throws: it returns false, and logs why, for a scheme the server would refuse. The code is bound to your scheme: the SDK sends the scheme with the exchange, and a code from another app's link is refused.
+
+```xml
+<activity android:name=".MainActivity" android:exported="true">
+    <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <!-- Your organisation's scheme, the same value you pass to UseSenseAddress.configure. -->
+        <data android:scheme="acmebank" android:host="prompt" />
+    </intent-filter>
+</activity>
+```
+
+`handle` swaps the code for the check's token, which the SDK keeps encrypted with an Android Keystore key and sends only to the Sense API. Pass `apiBaseUrl` if your runs use a different API host. The SDK keeps one token per check. A link for a different check than the one the phone follows never replaces it silently: the progress screen says whose address and which company the new check is for, and asks before opening it; the other check keeps running.
+
+**Notifications.** The SDK can schedule reminders itself (for example the evening before the first night) and show results, with texts from the server. **The SDK does not declare `POST_NOTIFICATIONS`.** On Android 13 and later, declare it in your app if you use address steps:
+
+```xml
+<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+```
+
+Without it nothing is shown and nothing fails. With it, the progress screen offers "Turn on reminders" and explains why before the system prompt. Reminders use an inexact alarm (no exact-alarm permission), so one may arrive a few minutes late, and they are set again the next time the progress screen opens after a reboot. Each time the progress screen opens it fetches the reminders the server holds for the phone. A reminder is shown only while its check is still running, never between 21:00 and 07:00 at the address (it waits until 07:00, or is dropped if it would be out of date by then), and only the SDK's own notifications are ever removed: yours are left alone. Tapping one opens the progress screen and tells the server it was seen, so the same message is not sent again by another channel. No location is collected in the background.
+
 ## Server-Side Webhook Verification
 
 **This is the most important section for secure integration.**

@@ -356,7 +356,8 @@ class FlowsActivityLocationTest {
         val controller = launch()
         val activity = controller.awaitSurface("location:step_a")
 
-        assertEquals("device_signals_v1", requests.first().let { server.takeRequest().requestUrl!!.queryParameter("caps") })
+        // address_capture_v1 needs no permission; nothing that needs location is announced.
+        assertEquals("device_signals_v1,address_capture_v1", requests.first().let { server.takeRequest().requestUrl!!.queryParameter("caps") })
         val form = activity.form()!!
         assertTrue(form.statusLine!!.contains("still continue"))
         assertNull(form.statusAction)
@@ -368,7 +369,8 @@ class FlowsActivityLocationTest {
         val controller = launch()
         val activity = controller.awaitSurface("location:step_a")
 
-        assertEquals("device_signals_v1,location_v1", server.takeRequest().requestUrl!!.queryParameter("caps"))
+        // The test device has no camera, so check_in_v1 and door_photo_v1 are not announced.
+        assertEquals("device_signals_v1,location_v1,address_capture_v1", server.takeRequest().requestUrl!!.queryParameter("caps"))
         val form = activity.form()!!
         assertTrue(form.statusLine!!.contains("confirm this address"))
         assertEquals("Share my location", form.statusAction!!.title)

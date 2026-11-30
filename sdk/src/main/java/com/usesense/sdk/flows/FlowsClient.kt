@@ -106,9 +106,13 @@ class FlowsClient(
     // query is a comma-separated list, the body an array.
     fun get(): FlowRunView = FlowRunView.decode(send(request("GET", "?caps=${capabilities.joinToString(",")}")))
 
-    fun advance(inputs: JSONObject): FlowRunView {
+    fun advance(inputs: JSONObject): FlowRunView = advanceWithBody(inputs).first
+
+    /** As [advance], with the raw response for a step that reads more than the run view (door photos). */
+    internal fun advanceWithBody(inputs: JSONObject): Pair<FlowRunView, JSONObject> {
         val body = JSONObject().put("inputs", inputs).put("client", clientInfo())
-        return FlowRunView.decode(send(request("POST", "/advance", body)))
+        val res = send(request("POST", "/advance", body))
+        return FlowRunView.decode(res) to res
     }
 
     /**
@@ -149,24 +153,25 @@ class FlowsClient(
      * lets the server reuse a Device Trust check from earlier in the run only
      * when it came from this device.
      */
-    fun initSession(toolId: String?, deviceBinding: JSONObject? = null): CreateSessionResponse {
+    fun initSession(toolId: String?, deviceBinding: JSONObject? = null): CreateSessionResponse =
+        initSessionFor(toolId, deviceBinding, null)
+
+    /**
+     * [initSession] with the session's `purpose` (`check_in` for a
+     * check-in's selfie). Internal, so the public [initSession] keeps the
+     * exact signature it shipped with: adding a parameter to it, even a
+     * defaulted one, removes the JVM method compiled callers link against.
+     */
+    internal fun initSessionFor(toolId: String?, deviceBinding: JSONObject?, purpose: String?): CreateSessionResponse {
         val body = JSONObject().apply {
             toolId?.let { put("toolId", it) }
+            // `check_in` for a check-in's selfie (haa-phase1-contract.md).
+            purpose?.let { put("purpose", it) }
             // What this SDK can do, e.g. run a server step-up round.
             put("capabilities", org.json.JSONArray(com.usesense.sdk.finalization.StepUpCapability.ALL))
             deviceBinding?.let { put("device_binding", it) }
         }
-        val responseJson = send(request("POST", "/init-session", body))
-        if (!responseJson.has("expires_at") || responseJson.isNull("expires_at")) {
-            val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
-                timeZone = TimeZone.getTimeZone("UTC")
-            }
-            responseJson.put("expires_at", fmt.format(Date(System.currentTimeMillis() + 15 * 60_000)))
-        }
-        val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
-        val adapter = moshi.adapter(CreateSessionResponse::class.java)
-        return adapter.fromJson(responseJson.toString())
-            ?: throw FlowError(FlowError.Code.UNKNOWN, "Failed to decode init-session response")
+        return decodeSession(send(request("POST", "/init-session", body)))
     }
 
     /** `message` carries the server's instruction for the reasons where our
@@ -211,7 +216,96 @@ class FlowsClient(
         )
     }
 
+    // ── Human at Address ─────────────────────────────────────────────────────
+
+    /** Reference reads already made in this run, by path (AC-6: the data is cacheable). */
+    private val referenceCache = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
+
+    private fun referenceRead(suffix: String): JSONObject {
+        referenceCache[suffix]?.let { return it }
+        val body = send(request("GET", suffix))
+        referenceCache[suffix] = body
+        return body
+    }
+
+    /**
+     * The country profile for the address screens (7.2): the SDK projection
+     * at `GET /v1/sdk/flow-runs/{id}/address/profiles/{country}`.
+     */
+    internal fun addressProfile(country: String): JSONObject {
+        require(country.matches(Regex("^[A-Za-z]{2}$"))) { "country must be an ISO 3166-1 alpha-2 code" }
+        return referenceRead("/address/profiles/${country.uppercase()}")
+    }
+
+    /**
+     * Regions under [parent] (level 1 when null), or a name and alias search
+     * with [query]: `GET /v1/sdk/flow-runs/{id}/address/regions`.
+     */
+    internal fun addressRegions(country: String, parent: String?, query: String?): JSONObject {
+        val q = StringBuilder("/address/regions?country=").append(enc(country.uppercase()))
+        if (!parent.isNullOrBlank()) q.append("&parent=").append(enc(parent))
+        if (!query.isNullOrBlank()) q.append("&q=").append(enc(query.take(100)))
+        return referenceRead(q.toString())
+    }
+
+    private fun enc(v: String): String = java.net.URLEncoder.encode(v, "UTF-8").replace("+", "%20")
+
+    /**
+     * Records a grant or a withdrawal on our own explanation screen (PR-1,
+     * PR-3): `POST /v1/sdk/flow-runs/{id}/address/consents`, answered 204.
+     */
+    internal fun recordAddressConsent(purpose: String, action: String, textVersion: String, screenId: String, locale: String) {
+        val body = JSONObject()
+            .put("purpose", purpose)
+            .put("action", action)
+            .put("text_version", textVersion)
+            .put("locale", ConsentLocale.normalize(locale))
+            .put("screen_id", screenId)
+        sendNoContent(request("POST", "/address/consents", body))
+    }
+
+    /** As [send], for a route that answers 204 with no body. */
+    /** The run's id: the device key's registration scope. */
+    internal val runId: String get() = flowRunId
+
+    /**
+     * Registers the install's device key with the run's organisation
+     * (contract, "Android device key"):
+     * `POST /v1/sdk/flow-runs/:id/address/attestation/android-device-key`
+     * with `{key_id, certificate_chain}`. A 422 `attestation_invalid` or a
+     * 503 `verifier_unavailable` throws a [FlowError] with that code.
+     */
+    internal fun registerAndroidDeviceKey(body: JSONObject): JSONObject = send(request("POST", "/address/attestation/android-device-key", body))
+
+    private fun sendNoContent(request: Request) {
+        val response: Response = try {
+            httpClient.newCall(request).execute()
+        } catch (e: IOException) {
+            throw FlowError(FlowError.Code.NETWORK_UNAVAILABLE, e.message ?: "Network unavailable")
+        }
+        response.use { res ->
+            if (res.isSuccessful) return
+            val envelope = runCatching { JSONObject(res.body?.string().orEmpty()) }.getOrNull()
+            throw translate(res.code, envelope?.optString("code", null), envelope?.optString("error", null) ?: "Request failed with status ${res.code}")
+        }
+    }
+
     companion object {
+        /** Decodes an init-session answer; the same shape in a run and out of one. */
+        @JvmStatic
+        internal fun decodeSession(responseJson: JSONObject): CreateSessionResponse {
+            if (!responseJson.has("expires_at") || responseJson.isNull("expires_at")) {
+                val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }
+                responseJson.put("expires_at", fmt.format(Date(System.currentTimeMillis() + 15 * 60_000)))
+            }
+            val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+            val adapter = moshi.adapter(CreateSessionResponse::class.java)
+            return adapter.fromJson(responseJson.toString())
+                ?: throw FlowError(FlowError.Code.UNKNOWN, "Failed to decode init-session response")
+        }
+
         /**
          * Every runner request is a blocking execute() on Dispatchers.IO, which
          * coroutine cancellation cannot interrupt, so the client itself must be
