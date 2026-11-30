@@ -250,7 +250,7 @@ class FlowsClient(
             .put("purpose", purpose)
             .put("action", action)
             .put("text_version", textVersion)
-            .put("locale", locale)
+            .put("locale", ConsentLocale.normalize(locale))
             .put("screen_id", screenId)
         sendNoContent(request("POST", "/address/consents", body))
     }

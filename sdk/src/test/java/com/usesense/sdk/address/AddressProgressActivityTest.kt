@@ -143,6 +143,23 @@ class AddressProgressActivityTest {
         assertEquals(AddressProgressActivity.COLLECTED_SCREEN, body.getString("screen_id"))
     }
 
+    @Test
+    fun `a withdrawal out of a run sends the locale without extensions (A2)`() {
+        val before = java.util.Locale.getDefault()
+        java.util.Locale.setDefault(java.util.Locale.forLanguageTag("en-GB-u-ca-gregory-nu-latn"))
+        try {
+            val a = launch("usesense-address://prompt?code=abcDEF123456")
+            waitFor("progress") { a.state().progress != null }
+            AddressProgressActivity::class.java.getDeclaredMethod("withdraw", String::class.java).apply { isAccessible = true }
+                .invoke(a, "address.physical_activity")
+            waitFor("the withdrawal") { a.state().withdrawn.contains("address.physical_activity") }
+            val body = JSONObject(requests.single { it.path!!.endsWith("/consents") }.body.readUtf8())
+            assertEquals("en-GB", body.getString("locale"))
+        } finally {
+            java.util.Locale.setDefault(before)
+        }
+    }
+
     private fun hold(token: AddressToken) = AddressStore(app).saveToken(token)
 
     @Test

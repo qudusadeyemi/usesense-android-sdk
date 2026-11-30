@@ -46,6 +46,21 @@ internal object RunnerCapabilities {
     }
 }
 
+/**
+ * The `locale` of a consent record. The server takes plain BCP 47 tags only
+ * (privacy/consent.ts: up to three subtags of 2 to 8 characters), so the
+ * extensions a phone may carry (`-u-ca-gregory`, `-u-nu-latn`, `-x-...`)
+ * are stripped first. Every consent the SDK sends goes through here.
+ */
+internal object ConsentLocale {
+    @JvmStatic
+    fun tag(locale: Locale = Locale.getDefault()): String = locale.stripExtensions().toLanguageTag()
+
+    /** [tag] for a tag already in hand. */
+    @JvmStatic
+    fun normalize(tag: String): String = tag(Locale.forLanguageTag(tag))
+}
+
 /** A location burst as the residency engine reads it (`CheckInBurst`, residency/types.ts). */
 internal object HaaBurst {
     private fun iso(ms: Long): String =

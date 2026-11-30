@@ -37,7 +37,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.DateFormat
-import java.util.Locale
 
 /** What the progress screen shows. */
 internal class ProgressScreenState {
@@ -201,7 +200,7 @@ internal class AddressProgressActivity : ComponentActivity() {
         // Our screen came first (PR-3): the grant is recorded, best effort, before any prompt.
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching {
-                AddressClient(token.apiBaseUrl).consent(token, "address.check_in", "granted", CHECK_IN_COPY_VERSION, Locale.getDefault().toLanguageTag(), CHECK_IN_SCREEN)
+                AddressClient(token.apiBaseUrl).consent(token, "address.check_in", "granted", CHECK_IN_COPY_VERSION, com.usesense.sdk.flows.ConsentLocale.tag(), CHECK_IN_SCREEN)
             }
         }
         val missing = com.usesense.sdk.flows.LocationFixer.requestable(this).filter {
@@ -307,7 +306,7 @@ internal class AddressProgressActivity : ComponentActivity() {
         state.busy = true
         lifecycleScope.launch {
             val ok = withContext(Dispatchers.IO) {
-                runCatching { AddressClient(token.apiBaseUrl).withdraw(token, purpose, COPY_VERSION, Locale.getDefault().toLanguageTag(), COLLECTED_SCREEN) }.isSuccess
+                runCatching { AddressClient(token.apiBaseUrl).withdraw(token, purpose, COPY_VERSION, com.usesense.sdk.flows.ConsentLocale.tag(), COLLECTED_SCREEN) }.isSuccess
             }
             state.busy = false
             if (ok) {

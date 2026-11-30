@@ -66,6 +66,29 @@ class FlowsClientAddressTest {
         assertEquals("en-NG", body.getString("locale"))
     }
 
+    /** privacy/consent.ts LOCALE: what the server takes. */
+    private val serverLocale = Regex("^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$")
+
+    @Test
+    fun `a consent's locale is sent without Unicode or private-use extensions, as the server takes it (A2)`() {
+        val c = client(status = 204, body = "")
+        c.recordAddressConsent("address.claim", "granted", "v1", "s", "en-GB-u-ca-gregory-nu-latn")
+        val body = JSONObject(Buffer().also { seen.single().body!!.writeTo(it) }.readUtf8())
+        assertEquals("en-GB", body.getString("locale"))
+
+        for (tag in listOf("th-TH-u-nu-thai", "ar-EG-u-nu-arab", "yo-NG-x-lvariant-ibadan", "de-DE-u-co-phonebk", "en-NG")) {
+            val sent = ConsentLocale.tag(java.util.Locale.forLanguageTag(tag))
+            assertEquals(tag, true, serverLocale.matches(sent))
+        }
+        val before = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("fr-FR-u-fw-mon"))
+            assertEquals("fr-FR", ConsentLocale.tag())
+        } finally {
+            java.util.Locale.setDefault(before)
+        }
+    }
+
     @Test
     fun `a refused consent is an error the caller can see`() {
         val c = client(status = 404, body = """{"error":"Address tools are not enabled","code":"address_not_enabled"}""")

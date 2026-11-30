@@ -1951,7 +1951,7 @@ internal class FlowsActivity : ComponentActivity() {
         val runClient = client
         lifecycleScope.launch {
             withContext(Dispatchers.IO) {
-                runCatching { runClient.recordAddressConsent(purpose, "granted", textVersion, screenId, Locale.getDefault().toLanguageTag()) }
+                runCatching { runClient.recordAddressConsent(purpose, "granted", textVersion, screenId, ConsentLocale.tag()) }
             }
         }
     }
@@ -1983,7 +1983,7 @@ internal class FlowsActivity : ComponentActivity() {
             readRegions = { c, parent, q -> runClient.addressRegions(c, parent, q) },
             recordConsent = {
                 runClient.recordAddressConsent(
-                    "address.claim", "granted", AddressCapture.COPY_VERSION, "address_capture.intro", Locale.getDefault().toLanguageTag(),
+                    "address.claim", "granted", AddressCapture.COPY_VERSION, "address_capture.intro", ConsentLocale.tag(),
                 )
             },
             submit = { inputs ->

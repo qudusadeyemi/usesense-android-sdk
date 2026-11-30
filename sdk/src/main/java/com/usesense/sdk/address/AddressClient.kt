@@ -104,7 +104,7 @@ internal class AddressClient(
             .put("purpose", purpose)
             .put("action", action)
             .put("text_version", textVersion)
-            .put("locale", locale)
+            .put("locale", com.usesense.sdk.flows.ConsentLocale.normalize(locale))
             .put("screen_id", screenId)
         send(builder("/v1/address/windows/${enc(window)}/consents", token.token).post(body.toString().toRequestBody(json)).build())
     }
