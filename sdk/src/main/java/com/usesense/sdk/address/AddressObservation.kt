@@ -617,14 +617,22 @@ internal object AddressObservation {
         w.integrityNonce?.takeIf { w.integrityNonceExpiresAtMs == 0L || w.integrityNonceExpiresAtMs > now }
 
     /**
-     * `{kind: "play_integrity", nonce, token, device_key_id, package_name}`
-     * with requestHash over `nonce|window_id|device_key_id`; null when the
+     * `{kind: "play_integrity", nonce, token, device_key_id, package_name,
+     * device_signature}` with requestHash over `nonce|window_id|device_key_id`
+     * and `device_signature` = base64 DER SHA256withECDSA over the UTF-8
+     * bytes of the nonce, by the key `device_key_id` names; null when the
      * device key is not registered for the window or no token can be had.
      */
     internal suspend fun integrityAttestation(context: Context, windowId: String, nonce: String): JSONObject? {
         val keyId = deviceKeyId(addressStore(context), AddressDeviceKey.windowScope(windowId)) ?: return null
         val token = unlessCancelled { integrityToken(context, BatchAttestation.integrityData(nonce, windowId, keyId)) }?.takeIf { it.isNotEmpty() } ?: return null
-        return JSONObject().put("kind", "play_integrity").put("nonce", nonce).put("token", token).put("device_key_id", keyId).put("package_name", context.packageName)
+        val att = JSONObject().put("kind", "play_integrity").put("nonce", nonce).put("token", token).put("device_key_id", keyId).put("package_name", context.packageName)
+        // Contract change (a): proof the named key is held, a DER SHA256withECDSA signature over the UTF-8 nonce,
+        // base64, by that same key. Left out (never a wrong one) when the key cannot sign now.
+        unlessCancelled { signer(addressStore(context), AddressDeviceKey.windowScope(windowId), nonce) }
+            ?.takeIf { it.keyId == keyId }
+            ?.let { att.put("device_signature", it.signature) }
+        return att
     }
 
     // ── The envelope ──────────────────────────────────────────────────────────

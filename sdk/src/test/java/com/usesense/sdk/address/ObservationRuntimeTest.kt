@@ -789,6 +789,29 @@ class ObservationRuntimeTest {
     }
 
     @Test
+    fun `the integrity refresh carries device_signature over the nonce with the device key (contract change a)`() = runBlocking {
+        envelopeAfterUpload { put("integrity_nonce", JSONObject().put("nonce", "an_3").put("expires_at", com.usesense.sdk.flows.HaaBurst.isoTime(now + 600_000L))) }
+        server.enqueue(envelope())
+        assertTrue(AddressObservation.heartbeat(app, W, "integrity"))
+        val att = body(server.takeRequest()).getJSONObject("attestation")
+        assertEquals("kid-1", att.getString("device_key_id"))
+        val sig = java.util.Base64.getDecoder().decode(att.getString("device_signature"))
+        val ok = Signature.getInstance("SHA256withECDSA").apply { initVerify(keyPair.public); update("an_3".toByteArray(Charsets.UTF_8)) }.verify(sig)
+        assertTrue("DER SHA256withECDSA over the UTF-8 nonce", ok)
+    }
+
+    @Test
+    fun `no device_signature when the signing key is not the one named, and the refresh still goes`() = runBlocking {
+        AddressObservation.signer = { _, _, _ -> AddressDeviceKey.Signed("kid-other", "c2ln") }
+        envelopeAfterUpload { put("integrity_nonce", JSONObject().put("nonce", "an_4").put("expires_at", com.usesense.sdk.flows.HaaBurst.isoTime(now + 600_000L))) }
+        server.enqueue(envelope())
+        assertTrue(AddressObservation.heartbeat(app, W, "integrity"))
+        val att = body(server.takeRequest()).getJSONObject("attestation")
+        assertEquals("an_4", att.getString("nonce"))
+        assertFalse(att.has("device_signature"))
+    }
+
+    @Test
     fun `heartbeats alone are at most one a minute, and every heartbeat_seconds from the floor`() = runBlocking {
         AddressObservation.begin(app, window(), setupTest = false)
         server.enqueue(envelope())
