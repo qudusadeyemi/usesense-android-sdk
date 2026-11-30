@@ -83,6 +83,18 @@ internal class AddressClient(
             ?: throw FlowError(FlowError.Code.UNKNOWN, "Empty check-in answer")
     }
 
+    /**
+     * Registers the install's device key with the window's organisation
+     * (contract, "Android device key"):
+     * `POST /v1/address/windows/:id/attestation/android-device-key` with
+     * `{key_id, certificate_chain}`. 200 `{registered, security_level}`; a
+     * 422 `attestation_invalid` or 503 `verifier_unavailable` throws.
+     */
+    fun registerAndroidDeviceKey(token: AddressToken, body: JSONObject): JSONObject? {
+        val window = token.windowId ?: throw FlowError(FlowError.Code.UNKNOWN, "No window")
+        return send(builder("/v1/address/windows/${enc(window)}/attestation/android-device-key", token.token).post(body.toString().toRequestBody(json)).build())
+    }
+
     /** The progress object (16.4). */
     fun progress(token: AddressToken): JSONObject {
         val window = token.windowId ?: throw FlowError(FlowError.Code.UNKNOWN, "No window to show")

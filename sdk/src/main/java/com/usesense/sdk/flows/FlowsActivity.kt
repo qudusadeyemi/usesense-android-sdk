@@ -2102,6 +2102,27 @@ internal class FlowsActivity : ComponentActivity() {
 
     private var checkInToolId: String? = null
 
+    /** The device key's registration with this run's organisation (contract, "Android device key"). */
+    private var deviceKeyRegistration: kotlinx.coroutines.Deferred<com.usesense.sdk.address.AddressDeviceKey.Registration>? = null
+
+    private val deviceKeyRegistry by lazy { com.usesense.sdk.address.AddressStore(applicationContext) }
+
+    /**
+     * Starts the registration once per check-in screen; a registration that
+     * already succeeded for this run is not asked again. Never blocks the
+     * check-in and never fails it.
+     */
+    private fun startDeviceKeyRegistration() {
+        // A scope already registered is answered from the store, without the network.
+        if (deviceKeyRegistration?.isActive == true) return
+        val c = client
+        deviceKeyRegistration = com.usesense.sdk.address.AddressDeviceKey.registerAsync(
+            deviceKeyRegistry,
+            com.usesense.sdk.address.AddressDeviceKey.runScope(c.runId),
+            { body -> c.registerAndroidDeviceKey(body) },
+        )
+    }
+
     /** After our screen: the consent, then the system location prompt if one is needed. */
     private fun startCheckIn(toolId: String?) {
         val state = checkInState ?: return
@@ -2137,6 +2158,8 @@ internal class FlowsActivity : ComponentActivity() {
         val fixer = LocationFixer(this)
         checkInFixer = fixer
         val burstId = HaaBurst.newId()
+        // The device key is made and registered while the burst runs, so the selfie can be signed.
+        startDeviceKeyRegistration()
         fixer.start(CheckInCapture.BURST_WAIT_MS, null) { fix, st -> if (checkInFixer === fixer) state.status = LocationCapture.statusText(st, fix?.accuracyM) }
         lifecycleScope.launch {
             val deadline = android.os.SystemClock.elapsedRealtime() + CheckInCapture.BURST_WAIT_MS + 500
@@ -2146,6 +2169,9 @@ internal class FlowsActivity : ComponentActivity() {
             checkInFixer = null
             val burst = HaaBurst.encode(burstId, fixer.keptReadings)
             state.status = "Next, a selfie"
+            // A registration still running gets a short wait; then the selfie goes ahead regardless.
+            com.usesense.sdk.address.AddressDeviceKey.awaitAtMost(deviceKeyRegistration)
+            if (checkInState !== state) return@launch
             launchFaceCapture(checkInToolId, CheckInCapture.FACE_PURPOSE) { result -> submitCheckIn(state, burst, result) }
         }
     }
@@ -2231,7 +2257,10 @@ internal class FlowsActivity : ComponentActivity() {
                 val fresh = read.await()
                 action = fresh?.pendingAction as? PendingAction.CaptureCheckIn ?: return@withTimeoutOrNull null
             }
-            CheckInAttestation.attest(applicationContext, action.attestationNonce, action.attestationNonceExpiresAtMs, burst, sessionId)
+            val scope = com.usesense.sdk.address.AddressDeviceKey.runScope(client.runId)
+            CheckInAttestation.attest(applicationContext, action.attestationNonce, action.attestationNonceExpiresAtMs, burst, sessionId) { d ->
+                com.usesense.sdk.address.AddressDeviceKey.sign(deviceKeyRegistry, scope, d)
+            }
         }
     }
 

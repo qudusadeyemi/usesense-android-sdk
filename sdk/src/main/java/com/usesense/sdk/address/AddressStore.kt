@@ -73,7 +73,7 @@ internal class KeystoreSecretBox(private val alias: String = ALIAS) : SecretBox 
 internal class AddressStore(
     context: Context,
     private val box: SecretBox = boxOverride ?: KeystoreSecretBox(),
-) {
+) : DeviceKeyRegistry {
     private val prefs: SharedPreferences = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     /**
@@ -297,6 +297,30 @@ internal class AddressStore(
         prefs.edit().putStringSet(KEY_WITHDRAWN, withdrawn() + purpose).apply()
     }
 
+    /**
+     * The device key's registrations (contract, "Android device key"):
+     * `<key_id>|<scope>` for each scope it was registered with, and the key
+     * ids the server refused. Not secret: the key id is a hash of a public key.
+     */
+    override fun isDeviceKeyRegistered(keyId: String, scope: String): Boolean =
+        "$keyId|$scope" in prefs.getStringSet(KEY_DEVICE_REGISTERED, emptySet()).orEmpty()
+
+    override fun isDeviceKeyRegisteredAnywhere(keyId: String): Boolean =
+        prefs.getStringSet(KEY_DEVICE_REGISTERED, emptySet()).orEmpty().any { it.startsWith("$keyId|") }
+
+    override fun markDeviceKeyRegistered(keyId: String, scope: String) {
+        // Only the current key's registrations are kept: a key made after a loss starts again.
+        val kept = prefs.getStringSet(KEY_DEVICE_REGISTERED, emptySet()).orEmpty().filter { it.startsWith("$keyId|") }.toSet()
+        prefs.edit().putStringSet(KEY_DEVICE_REGISTERED, kept + "$keyId|$scope").apply()
+    }
+
+    override fun isDeviceKeyRejected(keyId: String): Boolean =
+        keyId in prefs.getStringSet(KEY_DEVICE_REJECTED, emptySet()).orEmpty()
+
+    override fun markDeviceKeyRejected(keyId: String) {
+        prefs.edit().putStringSet(KEY_DEVICE_REJECTED, prefs.getStringSet(KEY_DEVICE_REJECTED, emptySet()).orEmpty() + keyId).apply()
+    }
+
     /** Everything the module holds goes. */
     fun clearAll() {
         memoryTokens = null
@@ -323,6 +347,8 @@ internal class AddressStore(
         private const val KEY_SCHEDULED = "scheduled"
         private const val KEY_WITHDRAWN = "withdrawn"
         private const val KEY_BINDING = "binding"
+        private const val KEY_DEVICE_REGISTERED = "device_key_registered"
+        private const val KEY_DEVICE_REJECTED = "device_key_rejected"
         const val BINDING_FILE = "com.usesense.address.binding"
         val BINDING = Regex("^[A-Za-z0-9._:-]{8,128}$")
     }

@@ -859,12 +859,14 @@ internal class UseSenseSession(
         val challenge = geometricCoherenceConfig?.meshBindingChallenge?.takeIf { it.isNotEmpty() }
         if (issued.bindingV2Enabled && pkg != null && challenge != null) {
             val digest = EvidenceDigest.digest(sid, challenge, digestFrames, colour, closer)
+            // Signed while the token is fetched: the install's device key, once it is registered.
+            val device = meshScope.async { deviceKeySignature(digest) }
             binding = if (!capability.bindingV2) {
                 BindingV2Evidence(digest, errorName = "NoCloudProject", errorMessage = "googleCloudProjectNumber not configured")
             } else {
                 val r = signalCollector.standardIntegrityToken(meshScope, digest, BINDING_V2_WAIT_MS)
                 BindingV2Evidence(digest, integrityToken = r.token, errorName = r.errorName, errorMessage = r.errorMessage)
-            }
+            }.copy(androidDevice = runCatching { device.await() }.getOrNull())
         }
         com.usesense.sdk.api.uploadTrace(
             "evidence frames=${digestFrames.size} colour=${colour?.segments?.size ?: -1}/${colour?.completed} " +
@@ -875,6 +877,21 @@ internal class UseSenseSession(
     }
 
     private fun buffer(): FrameBuffer = frameCaptureManager!!.getFrameBuffer()
+
+    /**
+     * The binding v2 `android_device` signature (contract, "Android device
+     * key"): the install's device key, when it exists and is registered,
+     * over the UTF-8 bytes of the lowercase hex [digest]. Null otherwise.
+     * Never makes a key and never throws.
+     */
+    private suspend fun deviceKeySignature(digest: String): BindingV2Evidence.AndroidDeviceSignature? = try {
+        com.usesense.sdk.address.AddressDeviceKey.sign(com.usesense.sdk.address.AddressStore(context), null, digest)
+            ?.let { BindingV2Evidence.AndroidDeviceSignature(it.keyId, it.signature) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        null
+    }
 
     /**
      * v4.2: Run the on-device antispoof classifier across the captured frames

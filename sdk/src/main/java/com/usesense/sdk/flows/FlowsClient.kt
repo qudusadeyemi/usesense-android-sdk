@@ -265,6 +265,18 @@ class FlowsClient(
     }
 
     /** As [send], for a route that answers 204 with no body. */
+    /** The run's id: the device key's registration scope. */
+    internal val runId: String get() = flowRunId
+
+    /**
+     * Registers the install's device key with the run's organisation
+     * (contract, "Android device key"):
+     * `POST /v1/sdk/flow-runs/:id/address/attestation/android-device-key`
+     * with `{key_id, certificate_chain}`. A 422 `attestation_invalid` or a
+     * 503 `verifier_unavailable` throws a [FlowError] with that code.
+     */
+    internal fun registerAndroidDeviceKey(body: JSONObject): JSONObject = send(request("POST", "/address/attestation/android-device-key", body))
+
     private fun sendNoContent(request: Request) {
         val response: Response = try {
             httpClient.newCall(request).execute()

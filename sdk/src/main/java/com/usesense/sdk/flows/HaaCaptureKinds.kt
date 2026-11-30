@@ -3,6 +3,7 @@ package com.usesense.sdk.flows
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.SystemClock
+import kotlinx.coroutines.async
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -341,10 +342,20 @@ internal object CheckInAttestation {
     fun classicNonce(nonce: String, burst: JSONObject, sessionId: String): String =
         com.usesense.sdk.signals.PlayIntegrityNonceBinding.classicNonce(attestedData(nonce, burst, sessionId))
 
-    /** `{kind: "play_integrity", nonce, token, package_name}`. */
+    /**
+     * `{kind: "play_integrity", nonce, token, package_name}`, plus
+     * `device_key_id` and `device_signature` when the install's registered
+     * device key signed D ([device]; contract, "Android device key").
+     */
     @JvmStatic
-    fun encode(nonce: String, token: String, packageName: String): JSONObject =
-        JSONObject().put("kind", KIND).put("nonce", nonce).put("token", token).put("package_name", packageName)
+    @JvmOverloads
+    fun encode(nonce: String, token: String, packageName: String, device: com.usesense.sdk.address.AddressDeviceKey.Signed? = null): JSONObject =
+        JSONObject().put("kind", KIND).put("nonce", nonce).put("token", token).put("package_name", packageName).apply {
+            if (device != null) {
+                put("device_key_id", device.keyId)
+                put("device_signature", device.signature)
+            }
+        }
 
     /**
      * Gets a Play Integrity token over D: Standard with requestHash first,
@@ -371,20 +382,49 @@ internal object CheckInAttestation {
     /**
      * The `attestation` input for this check-in, or null to send it without
      * one: no nonce, a nonce already expired at [nowMs] (the caller reads a
-     * newer one where it can), or no token within [TOTAL_WAIT_MS]. Never
-     * throws.
+     * newer one where it can), or no token within [TOTAL_WAIT_MS]. With a
+     * token, [deviceSigner] is asked to sign D with the install's device key
+     * (it returns null when the key is not registered); a missing or failed
+     * signature only leaves the device fields out. Never throws.
      */
-    suspend fun attest(context: Context, nonce: String?, nonceExpiresAtMs: Long, burst: JSONObject, sessionId: String, nowMs: Long = System.currentTimeMillis()): JSONObject? {
+    suspend fun attest(
+        context: Context,
+        nonce: String?,
+        nonceExpiresAtMs: Long,
+        burst: JSONObject,
+        sessionId: String,
+        nowMs: Long = System.currentTimeMillis(),
+        deviceSigner: (suspend (String) -> com.usesense.sdk.address.AddressDeviceKey.Signed?)? = null,
+    ): JSONObject? {
         if (nonce.isNullOrEmpty() || isExpired(nonceExpiresAtMs, nowMs)) return null
         val burstId = burst.optString("burst_id", "").takeIf { it.isNotEmpty() } ?: return null
-        val token = try {
-            kotlinx.coroutines.withTimeoutOrNull(totalWaitMs) { tokenSource(context, attestedData(nonce, burst, sessionId)) }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            null
+        val data = attestedData(nonce, burst, sessionId)
+        return kotlinx.coroutines.coroutineScope {
+            // Signed while the token is fetched, so the signature adds no wait of its own.
+            val signing = deviceSigner?.let { sign ->
+                async {
+                    try {
+                        kotlinx.coroutines.withTimeoutOrNull(com.usesense.sdk.address.AddressDeviceKey.SIGN_WAIT_MS) { sign(data) }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+            }
+            val token = try {
+                kotlinx.coroutines.withTimeoutOrNull(totalWaitMs) { tokenSource(context, data) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }?.takeIf { it.isNotEmpty() }
+            if (token == null) {
+                signing?.cancel()
+                return@coroutineScope null
+            }
+            encode(nonce, token, context.packageName, signing?.await())
         }
-        return token?.takeIf { it.isNotEmpty() }?.let { encode(nonce, it, context.packageName) }
     }
 
     @JvmStatic

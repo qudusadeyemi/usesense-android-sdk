@@ -313,9 +313,14 @@ internal class AddressProgressActivity : ComponentActivity() {
         }
     }
 
+    /** The device key's registration with the window's organisation, started at the check-in. */
+    private var deviceKeyRegistration: kotlinx.coroutines.Deferred<AddressDeviceKey.Registration>? = null
+
     private fun runCheckInBurst() {
         val burstId = com.usesense.sdk.flows.HaaBurst.newId()
         val fixer = com.usesense.sdk.flows.LocationFixer(this)
+        // The device key is made and registered while the burst runs, so the selfie can be signed.
+        deviceKeyRegistration = store.token()?.let { registerDeviceKey(store, it) }
         lifecycleScope.launch {
             if (fixer.currentGrant().canLocate) {
                 fixer.start(com.usesense.sdk.flows.CheckInCapture.BURST_WAIT_MS, null) { _, _ -> }
@@ -324,6 +329,8 @@ internal class AddressProgressActivity : ComponentActivity() {
                 fixer.cancel()
             }
             val burst = com.usesense.sdk.flows.HaaBurst.encode(burstId, fixer.keptReadings)
+            // A registration still running gets a short wait; then the selfie goes ahead regardless.
+            AddressDeviceKey.awaitAtMost(deviceKeyRegistration)
             beginCheckInFace(burst)
         }
     }
@@ -610,7 +617,11 @@ internal class AddressProgressActivity : ComponentActivity() {
                     // a new init-session would start another face session, so the check-in goes without.
                     state.checkInStatus = "Sending your check-in"
                     val n = nonces[result.sessionId]
-                    val attestation = com.usesense.sdk.flows.CheckInAttestation.attest(app, n?.first, n?.second ?: 0L, burst, result.sessionId)
+                    val scope = token.windowId?.let(AddressDeviceKey::windowScope)
+                    val attestation = com.usesense.sdk.flows.CheckInAttestation.attest(app, n?.first, n?.second ?: 0L, burst, result.sessionId) { d ->
+                        // Only a key registered for this window's organisation signs the check-in.
+                        scope?.let { AddressDeviceKey.sign(store, it, d) }
+                    }
                     submitCheckInFor(app, store, state, token, burst, result.sessionId, attestation)
                 }
             }
@@ -650,6 +661,19 @@ internal class AddressProgressActivity : ComponentActivity() {
                 state.checkInGood = com.usesense.sdk.flows.CheckInCapture.isGood(result)
             }
             loadInto(app, store, state)
+        }
+
+        /**
+         * Starts the device key's registration with [token]'s window (contract,
+         * "Android device key"); null when the token has no window. Never
+         * blocks or fails the check-in: a 422 is not asked again, anything
+         * else is asked again at the next check-in.
+         */
+        internal fun registerDeviceKey(store: AddressStore, token: AddressToken): kotlinx.coroutines.Deferred<AddressDeviceKey.Registration>? {
+            val window = token.windowId ?: return null
+            return AddressDeviceKey.registerAsync(store, AddressDeviceKey.windowScope(window), { body ->
+                AddressClient(token.apiBaseUrl).registerAndroidDeviceKey(token, body)
+            })
         }
 
         private fun endCheckIn(state: ProgressScreenState, notice: String?) {
