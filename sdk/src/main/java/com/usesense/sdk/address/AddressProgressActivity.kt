@@ -460,7 +460,7 @@ internal class AddressProgressActivity : ComponentActivity() {
     /** Whose address this check is about and who asked (R12), when the server says. */
     @Composable
     private fun Whose(p: ProgressView) {
-        val lines = listOfNotNull(p.place()?.let { "Address: $it" }, p.operatorName?.let { "Checked for: $it" })
+        val lines = com.usesense.sdk.flows.CheckInCapture.whoseLines(p.subjectArea, p.subjectRegion, p.operatorName)
         if (lines.isEmpty()) return
         lines.forEach { HaaBody(it) }
         Spacer(Modifier.height(14.dp))

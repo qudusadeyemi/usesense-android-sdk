@@ -2074,6 +2074,7 @@ internal class FlowsActivity : ComponentActivity() {
         checkInState = state
         checkInKey = key
         val toolId = action.toolId
+        val whose = CheckInCapture.whoseLines(action.subjectArea, action.subjectRegion, action.operatorName)
         val v = ComposeView(this).apply {
             themedContent {
                 CheckInScreen(
@@ -2084,6 +2085,7 @@ internal class FlowsActivity : ComponentActivity() {
                         removeCheckInChrome()
                         render()
                     },
+                    whose = whose,
                 )
             }
         }

@@ -573,4 +573,24 @@ class FlowsActivityHaaTest {
             CheckInAttestation.tokenSource = before
         }
     }
+
+    @Test
+    fun `the in-run check-in screen says whose address and who asked, and nothing when neither is sent (R12)`() {
+        currentView = view("step_c", checkInAction.trimEnd().removeSuffix("}") + ""","subject_address":{"area":"Ikeja","region":"Lagos"},"operator_name":"Acme Bank"}""")
+        val activity = launch().get()
+        waitFor("the check-in screen") { activity.read<Any?>("checkInState") != null }
+        waitFor("the explanation") { com.usesense.sdk.testing.ComposeSemantics.texts(activity.window.decorView).any { it.startsWith("A check-in takes") } }
+        val shown = com.usesense.sdk.testing.ComposeSemantics.texts(activity.window.decorView)
+        assertTrue(shown.toString(), shown.contains("Address: Ikeja, Lagos") && shown.contains("Checked for: Acme Bank"))
+    }
+
+    @Test
+    fun `the in-run check-in screen has no whose-address line when the server sends none`() {
+        currentView = view("step_c", checkInAction.trimEnd().removeSuffix("}") + ""","subject_address":null,"operator_name":null}""")
+        val activity = launch().get()
+        waitFor("the check-in screen") { activity.read<Any?>("checkInState") != null }
+        waitFor("the explanation") { com.usesense.sdk.testing.ComposeSemantics.texts(activity.window.decorView).any { it.startsWith("A check-in takes") } }
+        val shown = com.usesense.sdk.testing.ComposeSemantics.texts(activity.window.decorView)
+        assertTrue(shown.toString(), shown.none { it.startsWith("Address:") || it.startsWith("Checked for:") })
+    }
 }

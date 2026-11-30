@@ -64,7 +64,14 @@ internal class CheckInScreenState {
  * then the selfie on the existing face screens. The result is the server's.
  */
 @Composable
-internal fun CheckInScreen(state: CheckInScreenState, displayName: String?, onStart: () -> Unit, onContinue: () -> Unit = {}) {
+internal fun CheckInScreen(
+    state: CheckInScreenState,
+    displayName: String?,
+    onStart: () -> Unit,
+    onContinue: () -> Unit = {},
+    /** CheckInCapture.whoseLines: whose address and who asked, when the server says (R12). */
+    whose: List<String> = emptyList(),
+) {
     HaaScreen(
         screenKey = state.stage,
         title = when (state.stage) {
@@ -83,6 +90,10 @@ internal fun CheckInScreen(state: CheckInScreenState, displayName: String?, onSt
     ) {
         when (state.stage) {
             CheckInScreenState.Stage.INTRO -> {
+                if (whose.isNotEmpty()) {
+                    whose.forEach { HaaBody(it) }
+                    Spacer(Modifier.height(10.dp))
+                }
                 HaaBody("A check-in takes about twenty seconds. We check your location once, then take a selfie to confirm it is you.")
                 Spacer(Modifier.height(10.dp))
                 HaaBody("${displayName ?: "We"} use this to confirm the address. Your location is read only now, never in the background.")

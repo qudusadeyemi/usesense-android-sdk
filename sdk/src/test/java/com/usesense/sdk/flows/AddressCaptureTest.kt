@@ -47,6 +47,21 @@ class AddressCaptureTest {
         val withNonce = PendingAction.decode(JSONObject("""{"kind":"capture","capture":"check_in","toolId":"residency_digital","window_id":"w",
             "checkInConfig":{"attestation_nonce":"an_x","attestation_nonce_expires_at":"2026-11-30T10:10:00Z"}}""")) as PendingAction.CaptureCheckIn
         assertEquals("an_x", withNonce.attestationNonce)
+        assertNull(withNonce.subjectArea); assertNull(withNonce.subjectRegion); assertNull(withNonce.operatorName)
+        val whose = PendingAction.decode(JSONObject("""{"kind":"capture","capture":"check_in","toolId":"residency_digital","window_id":"w",
+            "subject_address":{"area":"Ikeja","region":"Lagos"},"operator_name":"Acme Bank"}""")) as PendingAction.CaptureCheckIn
+        assertEquals("Ikeja", whose.subjectArea)
+        assertEquals("Lagos", whose.subjectRegion)
+        assertEquals("Acme Bank", whose.operatorName)
+        val regionOnly = PendingAction.decode(JSONObject("""{"kind":"capture","capture":"check_in","subject_address":{"region":"Lagos"},"operator_name":null}""")) as PendingAction.CaptureCheckIn
+        assertNull(regionOnly.subjectArea); assertEquals("Lagos", regionOnly.subjectRegion); assertNull(regionOnly.operatorName)
+        val nulls = PendingAction.decode(JSONObject("""{"kind":"capture","capture":"check_in","subject_address":null,"operator_name":null}""")) as PendingAction.CaptureCheckIn
+        assertNull(nulls.subjectRegion); assertNull(nulls.operatorName)
+
+        assertEquals(listOf("Address: Ikeja, Lagos", "Checked for: Acme Bank"), CheckInCapture.whoseLines("Ikeja", "Lagos", "Acme Bank"))
+        assertEquals(listOf("Address: Lagos"), CheckInCapture.whoseLines(null, "Lagos", null))
+        assertEquals(listOf("Checked for: Acme Bank"), CheckInCapture.whoseLines(null, null, "Acme Bank"))
+        assertEquals(emptyList<String>(), CheckInCapture.whoseLines(null, null, null))
         assertEquals(java.time.Instant.parse("2026-11-30T10:10:00Z").toEpochMilli(), withNonce.attestationNonceExpiresAtMs)
         val door = PendingAction.decode(JSONObject("""{"kind":"capture","capture":"door"}"""))
         assertEquals(PendingAction.CaptureDoor(null), door)

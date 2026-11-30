@@ -196,6 +196,18 @@ internal object CheckInCapture {
     internal fun isoMs(v: String): Long = if (v.isEmpty()) 0L else runCatching { java.time.Instant.parse(v).toEpochMilli() }.getOrNull()
         ?: runCatching { java.time.OffsetDateTime.parse(v).toInstant().toEpochMilli() }.getOrDefault(0L)
 
+    /**
+     * Whose address a check-in is about and who asked (R12), as the
+     * progress screen and both check-in explanations say it: "Address:
+     * Ikeja, Lagos" and "Checked for: Acme Bank". A missing part is left
+     * out; with neither there are no lines.
+     */
+    @JvmStatic
+    fun whoseLines(area: String?, region: String?, operatorName: String?): List<String> {
+        val place = listOfNotNull(area?.takeIf { it.isNotBlank() }, region?.takeIf { it.isNotBlank() }).joinToString(", ").ifBlank { null }
+        return listOfNotNull(place?.let { "Address: $it" }, operatorName?.takeIf { it.isNotBlank() }?.let { "Checked for: $it" })
+    }
+
     /** The server's check-in result: `{result, unit_date?, message_key}`. */
     data class Result(val result: String, val unitDate: String?, val messageKey: String?)
 

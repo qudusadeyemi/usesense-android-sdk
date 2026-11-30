@@ -307,6 +307,12 @@ sealed class PendingAction {
         val attestationNonce: String? = null,
         /** `checkInConfig.attestation_nonce_expires_at`, UTC milliseconds; 0 when not given. */
         val attestationNonceExpiresAtMs: Long = 0L,
+        /** `subject_address.area`: the claimed address's area (R12); null when not sent. */
+        val subjectArea: String? = null,
+        /** `subject_address.region`. */
+        val subjectRegion: String? = null,
+        /** `operator_name`: who asked for the check. */
+        val operatorName: String? = null,
     ) : PendingAction()
 
     /**
@@ -388,6 +394,9 @@ sealed class PendingAction {
                             toolId = raw.opt("toolId") as? String,
                             attestationNonce = cfg?.optStringOrNull("attestation_nonce"),
                             attestationNonceExpiresAtMs = CheckInCapture.isoMs(cfg?.optString("attestation_nonce_expires_at", "") ?: ""),
+                            subjectArea = raw.optJSONObject("subject_address")?.optStringOrNull("area"),
+                            subjectRegion = raw.optJSONObject("subject_address")?.optStringOrNull("region"),
+                            operatorName = raw.optStringOrNull("operator_name"),
                         )
                     }
                     "door" -> {
