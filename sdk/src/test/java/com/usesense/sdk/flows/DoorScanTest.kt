@@ -168,6 +168,13 @@ class DoorScanTest {
         assertFalse("CHECKING is not announced yet", DoorScan.announces(context, DoorScan.provider()))
     }
 
+    @Test
+    fun `out of a run the progress read announces photos always, and the scan only with a module that can scan`() {
+        assertEquals(listOf("door_photo_v1"), DoorScan.progressCapabilities(context, null))
+        assertEquals(listOf("door_photo_v1"), DoorScan.progressCapabilities(context, FakeProvider(DoorScanAvailability.UNSUPPORTED)))
+        assertEquals(listOf("door_photo_v1", "door_scan_v1"), DoorScan.progressCapabilities(context, FakeProvider(DoorScanAvailability.READY)))
+    }
+
     // ── The scan block (contract section 2) ──────────────────────────────────
 
     @Test

@@ -187,6 +187,34 @@ internal object DoorScan {
         runCatching { prefs(context).edit().putBoolean(KEY_INSTALL_OFFERED, true).apply() }
     }
 
+    /**
+     * The door capabilities announced on the progress read out of a run
+     * (contract section 6): `door_photo_v1` always (every client offers
+     * photos out of a run), `door_scan_v1` when the module can scan.
+     */
+    @JvmStatic
+    fun progressCapabilities(context: Context, provider: DoorScanProvider? = provider()): List<String> =
+        listOf(DoorPhotoCapture.CAPABILITY) + if (announces(context, provider)) listOf(CAPABILITY) else emptyList()
+
+    // ── Scans already sent, for `retry` (contract section 6) ─────────────────
+
+    private const val KEY_SENT = "sent:"
+
+    /** How many scans this phone already sent for [claim] (a run or a window), 0 to 2. */
+    @JvmStatic
+    fun scansSent(context: Context, claim: String): Int =
+        runCatching { prefs(context).getInt(KEY_SENT + claim, 0) }.getOrDefault(0).coerceIn(0, MAX_RETRY)
+
+    /** Counts a scan the server answered; a resend of the same scan_id is not counted again. */
+    @JvmStatic
+    fun markSent(context: Context, claim: String, scanId: String) {
+        runCatching {
+            val p = prefs(context)
+            if (p.getString(KEY_SENT + claim + ":last", null) == scanId) return
+            p.edit().putInt(KEY_SENT + claim, p.getInt(KEY_SENT + claim, 0) + 1).putString(KEY_SENT + claim + ":last", scanId).apply()
+        }
+    }
+
     // ── The action's scan block (contract section 2) ─────────────────────────
 
     /**
@@ -343,10 +371,7 @@ internal object DoorScan {
         else -> null
     }
 
-    /**
-     * The `retry` field: how many earlier scans of this step the server
-     * answered `rescan`, held to 0..2 (DR-8).
-     */
+    /** The `retry` field: the scans this phone already sent for the claim, held to 0..2 (contract section 6). */
     @JvmStatic
     fun retryOf(rescans: Int): Int = rescans.coerceIn(0, MAX_RETRY)
 

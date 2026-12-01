@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
+import com.usesense.sdk.door.DoorScanRequest
 import com.usesense.sdk.door.DoorScanResult
 import com.usesense.sdk.flows.ConsentLocale
 import com.usesense.sdk.flows.DoorPhotoCapture
@@ -56,8 +57,8 @@ internal class AddressDoorActivity : ComponentActivity() {
 
     private var pending: DoorScan.Finished? = null
     private var capability: DoorScan.Capability? = null
-    private var block: DoorScanBlock = DoorScanBlock.DEFAULT
-    private var rescans = 0
+    /** The progress view's `next_action.scan`; null means photos only (contract section 6). */
+    private var block: DoorScanBlock? = null
     private var registration: kotlinx.coroutines.Deferred<AddressDeviceKey.Registration>? = null
 
     private val askPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -102,6 +103,10 @@ internal class AddressDoorActivity : ComponentActivity() {
             done = { finish() },
         )
         setContent { UseSenseTheme { DoorCaptureScreen(state, photoActions, scanActions) } }
+        block = if (!intent.getBooleanExtra(EXTRA_SCAN, false)) null else run {
+            val r = DoorScanRequest.fromIntent(intent)
+            DoorScanBlock(r.minPathM, r.maxPathM, r.minDurationS, r.maxDurationS, intent.getIntExtra(EXTRA_RETRIES_LEFT, 0))
+        }
         if (savedInstanceState == null) offerScan()
     }
 
@@ -113,6 +118,9 @@ internal class AddressDoorActivity : ComponentActivity() {
             pending?.discard()
         }
     }
+
+    /** The claim a scan counts against for `retry`: this window. */
+    private fun claim(): String = "window:${token?.windowId}"
 
     private fun client(t: AddressToken) = AddressClient(t.apiBaseUrl)
 
@@ -136,6 +144,7 @@ internal class AddressDoorActivity : ComponentActivity() {
 
     private fun offerScan() {
         val provider = DoorScan.provider() ?: return
+        val block = block?.takeIf { it.retriesLeft > 0 } ?: return
         val scan = DoorScanScreenState()
         state.scan = scan
         val app = applicationContext
@@ -185,7 +194,8 @@ internal class AddressDoorActivity : ComponentActivity() {
         val provider = DoorScan.provider() ?: return toPhotos(null)
         val install = capability?.needsInstall == true
         if (install) DoorScan.markInstallOffered(applicationContext)
-        val intent = runCatching { provider.scanIntent(this, block.request(install)) }.getOrNull()
+        val b = block ?: return toPhotos(null)
+        val intent = runCatching { provider.scanIntent(this, b.request(install)) }.getOrNull()
             ?: return toPhotos(DoorScan.fallbackText(DoorScanResult.FALLBACK_UNAVAILABLE))
         scan.stage = DoorScanScreenState.Stage.SCANNING
         runCatching { scanDoor.launch(intent) }.onFailure { toPhotos(DoorScan.fallbackText(DoorScanResult.FALLBACK_UNAVAILABLE)) }
@@ -208,7 +218,7 @@ internal class AddressDoorActivity : ComponentActivity() {
             }
             return
         }
-        val finished = DoorScan.Finished.from(data, rescans) ?: return toPhotos(DoorScan.fallbackText(DoorScanResult.FALLBACK_UNAVAILABLE))
+        val finished = DoorScan.Finished.from(data, DoorScan.scansSent(applicationContext, claim())) ?: return toPhotos(DoorScan.fallbackText(DoorScanResult.FALLBACK_UNAVAILABLE))
         DoorScan.storeCapability(applicationContext, finished.capability)
         pending?.discard()
         pending = finished
@@ -279,6 +289,7 @@ internal class AddressDoorActivity : ComponentActivity() {
             scan.stage = DoorScanScreenState.Stage.SEND_FAILED
             return
         }
+        DoorScan.markSent(applicationContext, claim(), finished.scanId)
         finished.discard()
         if (pending === finished) pending = null
         val answer = DoorScan.decodeAnswer(body)
@@ -286,8 +297,7 @@ internal class AddressDoorActivity : ComponentActivity() {
             finish()
             return
         }
-        if (answer.outcome == DoorScan.OUTCOME_RESCAN) rescans++
-        block = block.copy(retriesLeft = answer.retriesLeft)
+        block = block?.copy(retriesLeft = answer.retriesLeft)
         scan.resultText = DoorScan.answerText(answer)
         scan.resultGood = answer.outcome == DoorScan.OUTCOME_ACCEPTED
         scan.canScanAgain = answer.canScanAgain
@@ -471,10 +481,21 @@ internal class AddressDoorActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_WINDOW = "usesense.address.door.window"
+        const val EXTRA_SCAN = "usesense.address.door.scan"
+        const val EXTRA_RETRIES_LEFT = "usesense.address.door.retries_left"
 
+        /** The door capture for [windowId]; [scan] is the progress view's `next_action.scan` (null: photos only). */
         @JvmStatic
-        fun intent(context: Context, windowId: String?): Intent =
-            Intent(context, AddressDoorActivity::class.java).apply { windowId?.let { putExtra(EXTRA_WINDOW, it) } }
+        @JvmOverloads
+        fun intent(context: Context, windowId: String?, scan: DoorScanBlock? = null): Intent =
+            Intent(context, AddressDoorActivity::class.java).apply {
+                windowId?.let { putExtra(EXTRA_WINDOW, it) }
+                if (scan != null) {
+                    scan.request().toIntentExtras(this)
+                    putExtra(EXTRA_SCAN, true)
+                    putExtra(EXTRA_RETRIES_LEFT, scan.retriesLeft)
+                }
+            }
 
         /** The words for a refused door capture out of a run (contract section 6). */
         @JvmStatic

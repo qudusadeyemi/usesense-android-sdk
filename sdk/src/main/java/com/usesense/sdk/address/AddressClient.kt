@@ -95,10 +95,16 @@ internal class AddressClient(
         return send(builder("/v1/address/windows/${enc(window)}/attestation/android-device-key", token.token).post(body.toString().toRequestBody(json)).build())
     }
 
-    /** The progress object (16.4). */
-    fun progress(token: AddressToken): JSONObject {
+    /**
+     * The progress object (16.4). [caps] are announced in the
+     * `X-UseSense-Capabilities` header (Phase 2b contract section 6, which
+     * takes it or `?caps=`), so the server can offer the door scan out of a run.
+     */
+    fun progress(token: AddressToken, caps: List<String> = emptyList()): JSONObject {
         val window = token.windowId ?: throw FlowError(FlowError.Code.UNKNOWN, "No window to show")
-        return send(builder("/v1/address/windows/${enc(window)}/progress", token.token).get().build())
+        val req = builder("/v1/address/windows/${enc(window)}/progress", token.token)
+            .apply { if (caps.isNotEmpty()) header(CAPABILITIES_HEADER, caps.joinToString(",")) }
+        return send(req.get().build())
             ?: throw FlowError(FlowError.Code.UNKNOWN, "Empty progress answer")
     }
 
@@ -185,6 +191,9 @@ internal class AddressClient(
     companion object {
         /** Contract section 6: a frontage upload is at most 4 MiB. */
         const val MAX_FRONTAGE_BYTES = 4 * 1024 * 1024
+
+        /** Contract section 6: the capabilities on the progress read. */
+        const val CAPABILITIES_HEADER = "X-UseSense-Capabilities"
     }
 
     private fun enc(v: String) = java.net.URLEncoder.encode(v, "UTF-8").replace("+", "%20")

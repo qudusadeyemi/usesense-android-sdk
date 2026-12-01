@@ -2380,9 +2380,6 @@ internal class FlowsActivity : ComponentActivity() {
     /** The capability decided at this prompt (DR-5). */
     private var doorScanCapability: DoorScan.Capability? = null
 
-    /** Scans of a step the server answered `rescan`, by step: the payload's `retry` (DR-8). */
-    private val doorScanRescans = HashMap<String, Int>()
-
     private val scanDoor = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         onScanResult(result.resultCode, result.data)
     }
@@ -2483,7 +2480,7 @@ internal class FlowsActivity : ComponentActivity() {
             }
             return
         }
-        val finished = DoorScan.Finished.from(data, doorScanRescans[doorKey] ?: 0)
+        val finished = DoorScan.Finished.from(data, DoorScan.scansSent(applicationContext, scanClaim()))
             ?: return scanToPhotos(state, DoorScan.fallbackText(com.usesense.sdk.door.DoorScanResult.FALLBACK_UNAVAILABLE))
         DoorScan.storeCapability(applicationContext, finished.capability)
         doorScanPending?.discard()
@@ -2492,6 +2489,9 @@ internal class FlowsActivity : ComponentActivity() {
     }
 
     /** Photos from here on (DR-8, contract section 7): the Phase 1 screens, with [notice] when there is one. */
+    /** The claim a scan counts against for `retry`: this run. */
+    private fun scanClaim(): String = "run:${client.runId}"
+
     private fun scanToPhotos(state: DoorScreenState, notice: String?) {
         doorScanPending?.discard()
         doorScanPending = null
@@ -2598,7 +2598,8 @@ internal class FlowsActivity : ComponentActivity() {
         view = next
         fieldErrors = emptyMap()
         invalidInputMessage = null
-        // Answered: the files on the phone are no longer needed (DR-9).
+        // Answered: counted for `retry`, and the files on the phone are no longer needed (DR-9).
+        DoorScan.markSent(applicationContext, scanClaim(), finished.scanId)
         finished.discard()
         if (doorScanPending === finished) doorScanPending = null
         if (doorState !== state) {
@@ -2611,8 +2612,6 @@ internal class FlowsActivity : ComponentActivity() {
             render()
             return
         }
-        val key = doorKey
-        if (answer.outcome == DoorScan.OUTCOME_RESCAN && key != null) doorScanRescans[key] = (doorScanRescans[key] ?: 0) + 1
         val stillDoor = next.pendingAction is PendingAction.CaptureDoor
         (next.pendingAction as? PendingAction.CaptureDoor)?.scan?.let { doorScanBlock = it }
         scan.resultText = DoorScan.answerText(answer)

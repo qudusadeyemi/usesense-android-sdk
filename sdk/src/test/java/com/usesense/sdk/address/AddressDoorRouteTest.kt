@@ -74,6 +74,28 @@ class AddressDoorRouteTest {
     }
 
     @Test
+    fun `the progress read announces the door capabilities in X-UseSense-Capabilities`() {
+        val c = client(body = "{}")
+        c.progress(token, listOf("door_photo_v1", "door_scan_v1"))
+        val req = seen.single()
+        assertEquals("/v1/address/windows/win%201/progress", req.url.encodedPath)
+        assertEquals("door_photo_v1,door_scan_v1", req.header("X-UseSense-Capabilities"))
+        assertEquals(null, req.url.query)
+        c.progress(token)
+        assertEquals(null, seen.last().header("X-UseSense-Capabilities"))
+    }
+
+    @Test
+    fun `the progress view offers the scan only through next_action door_capture with a scan block`() {
+        fun view(next: String) = ProgressView.decode(JSONObject("""{"window_id":"w","state":"active","next_action":$next}"""))
+        val scan = view("""{"kind":"door_capture","scan":{"min_path_m":5,"max_path_m":150,"min_duration_s":15,"max_duration_s":120,"retries_left":1}}""")
+        assertEquals("door_capture", scan.nextAction)
+        assertEquals(com.usesense.sdk.flows.DoorScanBlock(5.0, 150.0, 15, 120, 1), scan.doorScan)
+        assertEquals("no scan block: photos only", null, view("""{"kind":"door_capture"}""").doorScan)
+        assertEquals("only for the door capture", null, view("""{"kind":"check_in","scan":{"retries_left":1}}""").doorScan)
+    }
+
+    @Test
     fun `an image over 4 MiB is not sent`() {
         val c = client(body = """{"document_id":"doc_9"}""")
         try {

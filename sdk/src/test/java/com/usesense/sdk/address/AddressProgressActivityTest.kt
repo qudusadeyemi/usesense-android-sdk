@@ -130,6 +130,8 @@ class AddressProgressActivityTest {
         assertEquals(AddressStore(app).bindingId(), ex.getString("binding"))
         val pr = requests.first { it.path!!.endsWith("/progress") }
         assertEquals("/v1/address/windows/win_1/progress", pr.path)
+        // Phase 2b contract section 6: photos are always announced out of a run; no sdk-ar here, so no scan.
+        assertEquals("door_photo_v1", pr.getHeader("X-UseSense-Capabilities"))
         assertEquals("Bearer obs_tok", pr.getHeader("Authorization"))
         assertEquals("obs_tok", AddressStore(app).token()!!.token)
         assertTrue(a.state().progress!!.headline().startsWith("1 of 3 nights confirmed."))

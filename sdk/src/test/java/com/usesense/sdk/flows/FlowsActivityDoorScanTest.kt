@@ -314,6 +314,27 @@ class FlowsActivityDoorScanTest {
     }
 
     @Test
+    fun `retry counts the scans this phone sent for the claim, once per scan_id, held to 2`() {
+        assertEquals(0, DoorScan.scansSent(app, "window:w1"))
+        DoorScan.markSent(app, "window:w1", "scan-a")
+        DoorScan.markSent(app, "window:w1", "scan-a")
+        assertEquals("a resend of the same scan is not counted again", 1, DoorScan.scansSent(app, "window:w1"))
+        DoorScan.markSent(app, "window:w1", "scan-b")
+        DoorScan.markSent(app, "window:w1", "scan-c")
+        assertEquals(2, DoorScan.scansSent(app, "window:w1"))
+        assertEquals("another claim starts at 0", 0, DoorScan.scansSent(app, "run:fr_9"))
+    }
+
+    @Test
+    fun `out of a run the door capture carries the progress scan block, and without it photos only`() {
+        val withScan = com.usesense.sdk.address.AddressDoorActivity.intent(app, "w1", DoorScanBlock(6.0, 100.0, 20, 90, 1))
+        assertTrue(withScan.getBooleanExtra(com.usesense.sdk.address.AddressDoorActivity.EXTRA_SCAN, false))
+        assertEquals(1, withScan.getIntExtra(com.usesense.sdk.address.AddressDoorActivity.EXTRA_RETRIES_LEFT, 0))
+        assertEquals(com.usesense.sdk.door.DoorScanRequest(6.0, 100.0, 20, 90, false), com.usesense.sdk.door.DoorScanRequest.fromIntent(withScan))
+        assertFalse(com.usesense.sdk.address.AddressDoorActivity.intent(app, "w1", null).hasExtra(com.usesense.sdk.address.AddressDoorActivity.EXTRA_SCAN))
+    }
+
+    @Test
     fun `the scan consent is the door consent, recorded before the camera prompt`() {
         currentView = view("step_d", doorWithScan)
         val activity = launch()

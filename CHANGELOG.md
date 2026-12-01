@@ -33,7 +33,10 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   409 `scan_not_offered` and every failure fall back to photos. A lost response
   is sent again with the same `scan_id` and text.
 - Out of a run, the progress screen offers "Capture the front now" when the
-  check waits for the door capture: the scan or photos, sent to
+  check waits for the door capture: the scan only when the progress view's
+  `next_action` is `{kind: "door_capture", scan: {...}}` with `retries_left`
+  above 0 (the progress read announces `door_photo_v1`, and `door_scan_v1`
+  when the module can scan, in `X-UseSense-Capabilities`), else photos, sent to
   `POST /v1/address/windows/:id/frontage-uploads` and
   `POST /v1/address/windows/:id/door-captures` with the check's token.
 - `PendingAction.CaptureDoor` gains `scan: DoorScanBlock?` (defaulted, so
@@ -47,6 +50,8 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   `door.scan_photos_only`, `door.photos_received`, `door.camera_unavailable`),
   with a generic line for a key this SDK does not know. `retries_left` is read
   as at most 2.
+- The payload's `retry` is the number of scans this phone already sent for the
+  claim (the run, or the window out of a run), counted once per `scan_id`.
 - No copy says or implies that images are blurred or anonymised.
 
 ### Human at Address Phase 2: background observation

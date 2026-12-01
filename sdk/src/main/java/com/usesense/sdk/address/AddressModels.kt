@@ -277,6 +277,11 @@ internal data class ProgressView(
     val subjectRegion: String? = null,
     /** R12 `operator_name`: who asked for the check. */
     val operatorName: String? = null,
+    /**
+     * Phase 2b contract section 6: `next_action.scan` when the door capture
+     * is next and the server offers the scan to this phone; null means photos only.
+     */
+    val doorScan: com.usesense.sdk.flows.DoorScanBlock? = null,
 ) {
     /** "Ikeja, Lagos": whose address this check is about, in short (A3, R12). Null when the server sent none. */
     fun place(): String? = listOfNotNull(subjectArea, subjectRegion).joinToString(", ").ifBlank { null }
@@ -335,6 +340,7 @@ internal data class ProgressView(
                 subjectArea = o.optJSONObject("subject_address")?.optStringOrNull("area"),
                 subjectRegion = o.optJSONObject("subject_address")?.optStringOrNull("region"),
                 operatorName = o.optStringOrNull("operator_name"),
+                doorScan = if (next?.optString("kind", "") == "door_capture") com.usesense.sdk.flows.DoorScan.decodeBlock(next.optJSONObject("scan")) else null,
             )
         }
     }

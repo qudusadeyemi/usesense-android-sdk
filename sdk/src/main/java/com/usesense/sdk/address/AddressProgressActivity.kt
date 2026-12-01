@@ -421,7 +421,7 @@ internal class AddressProgressActivity : ComponentActivity() {
     private fun openDoorCapture() {
         val token = store.token() ?: return
         if (!token.isObservation || token.windowId == null) return
-        runCatching { doorCapture.launch(AddressDoorActivity.intent(this, token.windowId)) }
+        runCatching { doorCapture.launch(AddressDoorActivity.intent(this, token.windowId, state.progress?.doorScan)) }
     }
 
     private fun reschedule() {
@@ -806,7 +806,8 @@ internal class AddressProgressActivity : ComponentActivity() {
             }
             val client = AddressClient(token.apiBaseUrl)
             try {
-                val body = withContext(Dispatchers.IO) { client.progress(token) }
+                // Contract section 6: the door capabilities go with the read, so the server can offer the scan.
+                val body = withContext(Dispatchers.IO) { client.progress(token, com.usesense.sdk.flows.DoorScan.progressCapabilities(app)) }
                 state.progress = ProgressView.decode(body)
                 state.progress?.let { runCatching { ObservationStore(app).saveLastProgress(window, progressSummary(it)) } }
                 state.error = null
