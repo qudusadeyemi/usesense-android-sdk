@@ -39,7 +39,7 @@ class AddressDoorRouteTest {
 
     @Test
     fun `a scan answer is posted to door-captures with the observation token, and the answer read back`() {
-        val c = client(body = """{"outcome":"rescan","checks":{"tracking_quality":"fail"},"message_key":"door.scan_tracking_poor","rescan_allowed":true,"retries_left":1}""")
+        val c = client(body = """{"outcome":"rescan","checks":{"tracking_quality":"fail"},"message_key":"door.scan_retry.tracking_quality","rescan_allowed":true,"retries_left":1}""")
         val inputs = DoorScan.inputs("scan", """{"kind":"door_scan"}""")
         val answer = DoorScan.decodeAnswer(c.doorCapture(token, inputs))!!
         val req = seen.single()
@@ -68,9 +68,23 @@ class AddressDoorRouteTest {
         assertTrue(req.body!!.contentType().toString().startsWith("multipart/form-data"))
         val body = bodyOf(req)
         assertTrue(body.contains("name=\"captureMethod\"\r\nContent-Length: 13\r\n\r\nscan_keyframe"))
-        assertTrue(body.contains("name=\"documentType\"\r\nContent-Length: 8\r\n\r\nfrontage"))
+        assertFalse("only the image part and captureMethod", body.contains("documentType"))
         assertTrue(body.contains("name=\"file\"; filename=\"frontage.jpg\""))
         assertFalse("the token is never in the URL", req.url.toString().contains("obs_secret"))
+    }
+
+    @Test
+    fun `an image over 4 MiB is not sent`() {
+        val c = client(body = """{"document_id":"doc_9"}""")
+        try {
+            c.frontageUpload(token, ByteArray(AddressClient.MAX_FRONTAGE_BYTES + 1), "image/jpeg", "camera")
+            fail("expected a refusal")
+        } catch (e: FlowError) {
+            assertEquals(FlowError.Code.INVALID_INPUT, e.code)
+        }
+        assertTrue(seen.isEmpty())
+        c.frontageUpload(token, ByteArray(AddressClient.MAX_FRONTAGE_BYTES), "image/jpeg", "camera")
+        assertEquals(1, seen.size)
     }
 
     @Test

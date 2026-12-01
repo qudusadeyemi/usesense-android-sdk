@@ -29,7 +29,8 @@ class DoorScanPayloadTest {
         ),
         gps = listOf(
             ScanRecording.Fix(0, 6.6401234567, 3.37121, 9.54, "fused", false),
-            ScanRecording.Fix(1000, null, null, 3.0, "fused", true),
+            // The scan screen already keeps no position for a mocked fix; the payload drops one regardless.
+            ScanRecording.Fix(1000, 6.7, 3.4, 3.0, "fused", true),
             ScanRecording.Fix(2000, 6.64013, 3.3712, null, "fused", false),
         ),
         heading = heading,
@@ -39,6 +40,7 @@ class DoorScanPayloadTest {
         depth = ScanRecording.Depth("depth_api", 1.3, 6.8, 0.21),
         keyframeTimes = mapOf("start" to 0L, "mid" to 100L, "door" to 200L),
         pathLengthM = 18.4,
+        device = ScanRecording.Device("samsung", "SM-A035F", "Android 13"),
     )
 
     @Test
@@ -61,7 +63,8 @@ class DoorScanPayloadTest {
             "\"door\":{\"p\":[3.1,-0.2,-17.6],\"plane_normal\":[0.1,0,0.99],\"source\":\"hit_test\"}," +
             "\"depth\":{\"mode\":\"depth_api\",\"door_distance_m\":1.3,\"range_m\":6.8,\"planarity\":0.21}," +
             "\"keyframes\":[{\"role\":\"start\",\"t\":0,\"document_id\":\"doc_s\"},{\"role\":\"mid\",\"t\":100,\"document_id\":\"doc_m\"},{\"role\":\"door\",\"t\":200,\"document_id\":\"doc_d\"}]," +
-            "\"path_length_m\":18.4,\"retry\":0}"
+            "\"path_length_m\":18.4,\"retry\":0," +
+            "\"device\":{\"platform\":\"android\",\"manufacturer\":\"samsung\",\"model\":\"SM-A035F\",\"os\":\"Android 13\"}}"
         assertEquals(golden, text)
         // It is JSON, UTF-8 and well under 512 KiB.
         JSONObject(text)

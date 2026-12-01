@@ -124,6 +124,14 @@ internal object DoorScanPayload {
             }
             field("path_length_m") { num(rec.pathLengthM, 3) }
             field("retry") { raw(retry.coerceIn(0, 2).toString()) }
+            field("device") {
+                obj {
+                    field("platform") { str("android") }
+                    field("manufacturer") { str(rec.device.manufacturer) }
+                    field("model") { str(rec.device.model) }
+                    field("os") { str(rec.device.os) }
+                }
+            }
         }
         return w.toString()
     }

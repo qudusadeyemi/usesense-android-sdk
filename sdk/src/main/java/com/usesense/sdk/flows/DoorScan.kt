@@ -262,7 +262,8 @@ internal object DoorScan {
         val outcome = door?.optString("outcome", "")?.takeIf { it.isNotEmpty() } ?: return null
         val checks = LinkedHashMap<String, String>()
         door.optJSONObject("checks")?.let { c -> c.keys().forEach { k -> checks[k] = c.optString(k, "") } }
-        val retries = door.optInt("retries_left", 0).coerceAtLeast(0)
+        // Contract section 2: min(2, 3 minus the scans made), so never above 2.
+        val retries = door.optInt("retries_left", 0).coerceIn(0, MAX_RETRY)
         return Answer(
             outcome = outcome,
             checks = checks,
@@ -281,24 +282,50 @@ internal object DoorScan {
     fun isScanNotOffered(e: FlowError): Boolean = e.serverCode == "scan_not_offered"
 
     /**
-     * What the person reads after a scan answer: the server's message_key
-     * when this SDK knows it, else the outcome. Never says or implies that
-     * images are blurred (contract section 3).
+     * What the person reads after a scan answer: the wording for the
+     * server's message_key (contract section 8), a generic line for a key
+     * this SDK does not know, and the outcome when there is no key. Never
+     * says or implies that images are blurred (contract section 3).
      */
     @JvmStatic
-    fun answerText(a: Answer): String = when (a.messageKey) {
-        "door.scan_accepted", "door_scan.accepted" -> ACCEPTED_TEXT
-        "door.scan_tracking_poor", "door_scan.tracking_quality" -> "The camera lost its place during the scan. Walk more slowly and keep the camera pointed ahead."
-        "door.scan_no_ground", "door_scan.ground_plane" -> "We could not see the ground during the scan. Hold the phone at chest height and point it ahead as you walk."
-        "door.scan_no_door", "door_scan.door_plane" -> "We could not find the door or wall where you tapped. Stand facing the door, a step or two away, and tap again."
-        "door.scan_not_at_place", "door_scan.at_place" -> "Your location did not match the address during the scan."
-        else -> when (a.outcome) {
-            OUTCOME_ACCEPTED -> ACCEPTED_TEXT
-            OUTCOME_REPLAY_SUSPECTED -> "Thanks. We have your scan. A person will look at it."
-            OUTCOME_PHOTOS_ONLY -> "We could not use the scan. Please take photos of the front instead."
-            else -> if (a.canScanAgain) "We could not use this scan. Please scan again, or take photos instead." else "We could not use this scan. Please take photos of the front instead."
-        }
+    fun answerText(a: Answer): String = a.messageKey?.let { messageText(it) ?: GENERIC_TEXT } ?: when (a.outcome) {
+        OUTCOME_ACCEPTED -> ACCEPTED_TEXT
+        OUTCOME_REPLAY_SUSPECTED -> RECEIVED_TEXT
+        OUTCOME_PHOTOS_ONLY -> PHOTOS_ONLY_TEXT
+        else -> if (a.canScanAgain) "We could not use this scan. Please scan again, or take photos instead." else PHOTOS_ONLY_TEXT
     }
+
+    /** The English wording for each door message key the server sends; null for a key not listed here. */
+    @JvmStatic
+    fun messageText(key: String): String? = when (key) {
+        "door.scan_accepted" -> ACCEPTED_TEXT
+        // Replay suspected: deliberately neutral (contract section 8).
+        "door.scan_received" -> RECEIVED_TEXT
+        "door.scan_photos_only" -> PHOTOS_ONLY_TEXT
+        "door.photos_received" -> "Thanks. We have your photos of the front."
+        "door.camera_unavailable" -> "Thanks. We noted that the camera could not be used."
+        "door.scan_retry.limits" -> "The scan was too short or too long. Please scan again from the street or gate, or take photos instead."
+        else -> if (key.startsWith(RETRY_PREFIX)) retryText(key.removePrefix(RETRY_PREFIX)) else null
+    }
+
+    private const val RETRY_PREFIX = "door.scan_retry."
+
+    /** `door.scan_retry.<check>`: what to do differently, by the check that failed (spec 9.5). */
+    private fun retryText(check: String): String = when (check) {
+        "tracking_quality" -> "The camera lost its place during the scan. Walk more slowly with the camera pointed ahead, in good light."
+        "ground_plane" -> "We could not see the ground during the scan. Hold the phone at chest height and point it ahead as you walk."
+        "door_plane" -> "We could not find the door or wall where you tapped. Stand facing the door, a step or two away, and tap again."
+        "at_place" -> "Your location during the scan did not match the address. Scan again at the address, or take photos instead."
+        "depth_parallax" -> "The scan did not show enough of the way to the door. Start further back and walk to the door."
+        "scale" -> "The scan did not match your location readings. Scan again outside with location on, or take photos instead."
+        "heading" -> "The direction of the scan did not match your location readings. Keep the phone away from metal and scan again, or take photos instead."
+        "frontage_vision" -> "The door photo did not clearly show the front of the place. Scan again and finish facing the door."
+        else -> "We could not use this scan. Please scan again, or take photos instead."
+    }
+
+    const val GENERIC_TEXT = "Thanks. We have your answer."
+    const val RECEIVED_TEXT = "Thanks. We have your scan."
+    const val PHOTOS_ONLY_TEXT = "We could not use the scan. Please take photos of the front instead."
 
     const val ACCEPTED_TEXT = "Thanks. Your scan of the way to your door is saved."
 

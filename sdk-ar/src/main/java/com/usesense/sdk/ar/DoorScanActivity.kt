@@ -383,7 +383,7 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 "fallback",
             )
         }
-        val depth = depthSummary(frame)
+        val depth = if (depthEnabled) depthSummary(frame) else ScanRecording.Depth("none", null, featureRange(s, frame), null)
 
         var horizontal = 0
         var vertical = 0
@@ -433,6 +433,7 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
             depth = depth,
             keyframeTimes = keyframes.mapValues { it.value.first },
             pathLengthM = path,
+            device = ScanRecording.Device.current(),
         )
         runOnUiThread {
             stage = Stage.REVIEW
@@ -468,6 +469,27 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
         } catch (_: Throwable) {
             ScanRecording.Depth("depth_api", null, null, null)
         }
+    }
+
+    /** Without depth: the spread of the tracked planes and feature points from the camera (contract section 4). */
+    private fun featureRange(s: Session, frame: Frame): Double? = try {
+        val cam = frame.camera.pose
+        val points = ArrayList<DoubleArray>()
+        frame.acquirePointCloud().use { pc ->
+            val buf = pc.points
+            while (buf.remaining() >= 4) {
+                val x = buf.get(); val y = buf.get(); val z = buf.get(); buf.get()
+                points += doubleArrayOf(x.toDouble(), y.toDouble(), z.toDouble())
+            }
+        }
+        for (plane in s.getAllTrackables(Plane::class.java)) {
+            if (plane.trackingState != TrackingState.TRACKING || plane.subsumedBy != null) continue
+            val c = plane.centerPose
+            points += doubleArrayOf(c.tx().toDouble(), c.ty().toDouble(), c.tz().toDouble())
+        }
+        DepthSummary.featureRange(doubleArrayOf(cam.tx().toDouble(), cam.ty().toDouble(), cam.tz().toDouble()), points)
+    } catch (_: Throwable) {
+        null
     }
 
     private fun takeKeyframe(frame: Frame, role: String, t: Long) {

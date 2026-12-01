@@ -230,7 +230,7 @@ class FlowsActivityDoorScanTest {
     @Test
     fun `a rescan with retries left offers another scan, and the next scan says retry 1`() {
         currentView = view("step_d", doorWithScan)
-        onAdvance = { ok(view("step_d", doorWithScan.replace("\"retries_left\":2", "\"retries_left\":1"), ""","door":{"outcome":"rescan","checks":{"tracking_quality":"fail"},"message_key":"door.scan_tracking_poor","rescan_allowed":true,"retries_left":1}""")) }
+        onAdvance = { ok(view("step_d", doorWithScan.replace("\"retries_left\":2", "\"retries_left\":1"), ""","door":{"outcome":"rescan","checks":{"tracking_quality":"fail"},"message_key":"door.scan_retry.tracking_quality","rescan_allowed":true,"retries_left":1}""")) }
         val activity = launch()
         val scan = offered(activity)
         activity.deliver(Activity.RESULT_OK, scanResult())

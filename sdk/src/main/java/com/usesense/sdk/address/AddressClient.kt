@@ -160,14 +160,14 @@ internal class AddressClient(
     /**
      * A frontage image out of a run (contract section 6):
      * `POST /v1/address/windows/:id/frontage-uploads`, multipart with the
-     * JPEG as `file`, `documentType` `frontage` and the `captureMethod`
-     * (`camera` or `scan_keyframe`). Answers `{document_id}`.
+     * JPEG in part `file` and the field `captureMethod` (`camera` or
+     * `scan_keyframe`), at most [MAX_FRONTAGE_BYTES]. Answers `{document_id}`.
      */
     fun frontageUpload(token: AddressToken, bytes: ByteArray, mimeType: String, captureMethod: String): String {
         val window = token.windowId ?: throw FlowError(FlowError.Code.UNKNOWN, "No window")
+        if (bytes.isEmpty() || bytes.size > MAX_FRONTAGE_BYTES) throw FlowError(FlowError.Code.INVALID_INPUT, "Image too large", "invalid_request")
         val body = okhttp3.MultipartBody.Builder()
             .setType(okhttp3.MultipartBody.FORM)
-            .addFormDataPart("documentType", com.usesense.sdk.flows.DoorPhotoCapture.DOCUMENT_TYPE)
             .addFormDataPart("captureMethod", captureMethod)
             .addFormDataPart("file", "frontage.jpg", bytes.toRequestBody(mimeType.toMediaType()))
             .build()
@@ -180,6 +180,11 @@ internal class AddressClient(
     fun stop(token: AddressToken) {
         val window = token.windowId ?: return
         send(builder("/v1/address/windows/${enc(window)}/stop", token.token).post(JSONObject().put("reason", "customer").toString().toRequestBody(json)).build())
+    }
+
+    companion object {
+        /** Contract section 6: a frontage upload is at most 4 MiB. */
+        const val MAX_FRONTAGE_BYTES = 4 * 1024 * 1024
     }
 
     private fun enc(v: String) = java.net.URLEncoder.encode(v, "UTF-8").replace("+", "%20")

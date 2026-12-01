@@ -319,7 +319,7 @@ class DoorScanTest {
 
     @Test
     fun `rescan with retries left offers another scan or photos, with none photos`() {
-        val again = answer("""{"door":{"outcome":"rescan","checks":{"tracking_quality":"fail"},"message_key":"door.scan_tracking_poor","rescan_allowed":true,"retries_left":1}}""")
+        val again = answer("""{"door":{"outcome":"rescan","checks":{"tracking_quality":"fail"},"message_key":"door.scan_retry.tracking_quality","rescan_allowed":true,"retries_left":1}}""")
         assertTrue(again.canScanAgain)
         assertFalse(again.photosNext)
         assertTrue(DoorScan.answerText(again).contains("Walk more slowly"))
@@ -360,8 +360,34 @@ class DoorScanTest {
         val words = Regex("blur|anonym|mask|pixelat", RegexOption.IGNORE_CASE)
         val all = DoorScan.INTRO_TEXT + listOf("accepted", "rescan", "replay_suspected", "photos_only").map {
             DoorScan.answerText(DoorScan.Answer(it, emptyMap(), null, it == "rescan", if (it == "rescan") 1 else 0))
-        } + listOf("limits", "install", "unavailable").mapNotNull { DoorScan.fallbackText(it) }
+        } + listOf("limits", "install", "unavailable").mapNotNull { DoorScan.fallbackText(it) } +
+            MESSAGE_KEYS.map { DoorScan.messageText(it)!! }
         all.forEach { assertFalse(it, words.containsMatchIn(it)) }
+    }
+
+    private val MESSAGE_KEYS = listOf(
+        "door.scan_accepted", "door.scan_received", "door.scan_retry.limits", "door.scan_photos_only", "door.photos_received",
+        "door.camera_unavailable", "door.scan_retry.tracking_quality", "door.scan_retry.ground_plane", "door.scan_retry.door_plane",
+        "door.scan_retry.at_place", "door.scan_retry.depth_parallax", "door.scan_retry.scale", "door.scan_retry.heading",
+        "door.scan_retry.frontage_vision",
+    )
+
+    @Test
+    fun `every message key the server sends has its own wording, and an unknown key a generic line`() {
+        val texts = MESSAGE_KEYS.map { DoorScan.messageText(it) }
+        texts.forEach { assertNotNull(it) }
+        assertEquals("each check has its own words", MESSAGE_KEYS.size, texts.toSet().size)
+        assertNotNull("a check this SDK does not know still reads as a retry", DoorScan.messageText("door.scan_retry.new_check"))
+        assertNull(DoorScan.messageText("door.something_new"))
+        val unknown = DoorScan.Answer("accepted", emptyMap(), "door.something_new", false, 0)
+        assertEquals(DoorScan.GENERIC_TEXT, DoorScan.answerText(unknown))
+        assertEquals(DoorScan.RECEIVED_TEXT, DoorScan.answerText(DoorScan.Answer("replay_suspected", emptyMap(), "door.scan_received", false, 0)))
+    }
+
+    @Test
+    fun `retries_left is never above 2 (min of 2 and 3 minus the scans made)`() {
+        assertEquals(2, DoorScan.decodeAnswer(JSONObject("""{"outcome":"rescan","retries_left":3,"rescan_allowed":true}"""))!!.retriesLeft)
+        assertEquals(0, DoorScan.decodeAnswer(JSONObject("""{"outcome":"rescan","retries_left":-1}"""))!!.retriesLeft)
     }
 
     @Test

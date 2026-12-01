@@ -185,6 +185,15 @@ class ScanSessionLogicTest {
     }
 
     @Test
+    fun `without depth the range is the spread of tracked planes and points from the camera, null under two`() {
+        val cam = doubleArrayOf(0.0, 1.5, 0.0)
+        val pts = listOf(doubleArrayOf(0.0, 1.5, -1.0), doubleArrayOf(3.0, 1.5, -4.0), doubleArrayOf(0.0, 0.0, -2.0))
+        assertEquals(4.0, DepthSummary.featureRange(cam, pts)!!, 1e-9)
+        assertNull(DepthSummary.featureRange(cam, pts.take(1)))
+        assertNull(DepthSummary.featureRange(cam, emptyList()))
+    }
+
+    @Test
     fun `too few valid depths give nulls`() {
         val s = DepthSummary.compute(ShortArray(100), 10, 10, 10, 10.0, 10.0, 5.0, 5.0)
         assertNull(s.doorDistanceM)

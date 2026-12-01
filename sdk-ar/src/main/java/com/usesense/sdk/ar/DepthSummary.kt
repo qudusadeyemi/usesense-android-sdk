@@ -83,6 +83,24 @@ internal object DepthSummary {
     }
 
     /**
+     * `range_m` without depth (contract section 4, mode `none`): the distance
+     * between the nearest and the farthest tracked plane or feature point
+     * from the camera at the door keyframe; null when fewer than two.
+     */
+    fun featureRange(camera: DoubleArray, points: List<DoubleArray>): Double? {
+        if (points.size < 2) return null
+        var lo = Double.MAX_VALUE
+        var hi = 0.0
+        for (p in points) {
+            val d = sqrt((p[0] - camera[0]) * (p[0] - camera[0]) + (p[1] - camera[1]) * (p[1] - camera[1]) + (p[2] - camera[2]) * (p[2] - camera[2]))
+            if (!d.isFinite()) continue
+            if (d < lo) lo = d
+            if (d > hi) hi = d
+        }
+        return if (lo == Double.MAX_VALUE) null else hi - lo
+    }
+
+    /**
      * Fits z = a x + b y + c by least squares and returns the share of points
      * within [PLANE_TOLERANCE_M] of the plane (measured along its normal).
      */

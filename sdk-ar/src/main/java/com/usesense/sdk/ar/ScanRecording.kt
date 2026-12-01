@@ -27,7 +27,20 @@ internal data class ScanRecording(
     /** Keyframe times by role (`start`, `mid`, `door`). */
     val keyframeTimes: Map<String, Long>,
     val pathLengthM: Double,
+    /** The phone, for the per-model switch (DR-7). */
+    val device: Device,
 ) {
+    /** `device`: the platform is always `android`; [os] is `Android <release>`. */
+    data class Device(val manufacturer: String, val model: String, val os: String) {
+        companion object {
+            fun current(): Device = Device(
+                android.os.Build.MANUFACTURER.orEmpty(),
+                android.os.Build.MODEL.orEmpty(),
+                "Android ${android.os.Build.VERSION.RELEASE.orEmpty()}".trim(),
+            )
+        }
+    }
+
     /** A camera pose: position [p] (x, y, z) and orientation [q] (x, y, z, w). */
     data class Pose(val t: Long, val p: DoubleArray, val q: DoubleArray, val tracking: String, val features: Int)
 
@@ -79,6 +92,7 @@ internal data class ScanRecording(
         )
         .put("keyframes", JSONObject().apply { keyframeTimes.forEach { (k, v) -> put(k, v) } })
         .put("path_length_m", pathLengthM)
+        .put("device", JSONObject().put("manufacturer", device.manufacturer).put("model", device.model).put("os", device.os))
 
     fun write(file: File) {
         file.writeText(toJson().toString(), Charsets.UTF_8)
@@ -130,6 +144,7 @@ internal data class ScanRecording(
                 depth = Depth(dp.getString("mode"), dp.dbl("door"), dp.dbl("range"), dp.dbl("planarity")),
                 keyframeTimes = kf.keys().asSequence().associateWith { kf.getLong(it) },
                 pathLengthM = o.getDouble("path_length_m"),
+                device = o.getJSONObject("device").let { Device(it.getString("manufacturer"), it.getString("model"), it.getString("os")) },
             )
         }
     }

@@ -440,7 +440,7 @@ internal class AddressDoorActivity : ComponentActivity() {
                 finish()
                 return@launch
             }
-            state.resultText = DoorPhotoCapture.reviewText(outcome)
+            state.resultText = DoorScan.decodeAnswer(body)?.messageKey?.let { DoorScan.messageText(it) ?: DoorScan.GENERIC_TEXT } ?: DoorPhotoCapture.reviewText(outcome)
             state.canRetake = outcome.rescanAllowed
             state.stage = DoorScreenState.Stage.RESULT
         }
