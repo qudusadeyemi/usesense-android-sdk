@@ -98,12 +98,19 @@ internal class AddressClient(
     /**
      * The progress object (16.4). [caps] are announced in the
      * `X-UseSense-Capabilities` header (Phase 2b contract section 6, which
-     * takes it or `?caps=`), so the server can offer the door scan out of a run.
+     * takes it or `?caps=`), so the server can offer the door scan out of a run,
+     * and the phone in `X-UseSense-Device` (`<manufacturer>/<model>`), for the
+     * per-model switch (DR-7).
      */
-    fun progress(token: AddressToken, caps: List<String> = emptyList()): JSONObject {
+    fun progress(
+        token: AddressToken,
+        caps: List<String> = emptyList(),
+        device: com.usesense.sdk.flows.ClientDevice? = com.usesense.sdk.flows.ClientDevice.current(),
+    ): JSONObject {
         val window = token.windowId ?: throw FlowError(FlowError.Code.UNKNOWN, "No window to show")
         val req = builder("/v1/address/windows/${enc(window)}/progress", token.token)
             .apply { if (caps.isNotEmpty()) header(CAPABILITIES_HEADER, caps.joinToString(",")) }
+            .apply { device?.header()?.let { header(com.usesense.sdk.flows.ClientDevice.HEADER, it) } }
         return send(req.get().build())
             ?: throw FlowError(FlowError.Code.UNKNOWN, "Empty progress answer")
     }

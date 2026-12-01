@@ -99,12 +99,21 @@ class FlowsClient(
      */
     internal var capabilities: List<String> = DeviceTrustSignals.RUNNER_CAPABILITIES
 
+    /** The phone's maker and model, sent with the capabilities (the per-model door scan switch, DR-7). */
+    internal var device: ClientDevice = ClientDevice.current()
+
     // GET and advance declare the capabilities: device_signals_v1 so a Device
     // Trust step is served as a device capture rather than settled from the
     // network alone, and from the runner Activity location_v1 so a location
     // step is served at all. The
     // query is a comma-separated list, the body an array.
-    fun get(): FlowRunView = FlowRunView.decode(send(request("GET", "?caps=${capabilities.joinToString(",")}")))
+    fun get(): FlowRunView {
+        // No body on a read: the device goes in its header, next to the capabilities in the query.
+        val req = request("GET", "?caps=${capabilities.joinToString(",")}").let { r ->
+            device.header()?.let { r.newBuilder().header(ClientDevice.HEADER, it).build() } ?: r
+        }
+        return FlowRunView.decode(send(req))
+    }
 
     fun advance(inputs: JSONObject): FlowRunView = advanceWithBody(inputs).first
 
@@ -137,6 +146,7 @@ class FlowsClient(
             .put("sdk", "android")
             .put("version", DeviceSignalCollector.SDK_VERSION)
             .put("capabilities", org.json.JSONArray(capabilities))
+            .put("device", device.json())
 
     fun cancel(): FlowRunView = FlowRunView.decode(send(request("POST", "/cancel")))
 
