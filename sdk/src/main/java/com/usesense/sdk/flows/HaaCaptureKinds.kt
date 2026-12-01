@@ -24,6 +24,8 @@ import java.util.UUID
  * - `check_in_v1`: location as above, and a front camera for the selfie.
  * - `door_photo_v1`: location as above (each photo is tied to a burst,
  *   DR-15), and a rear camera.
+ * - `door_scan_v1` (Phase 2b): as `door_photo_v1`, and the optional
+ *   `ai.usesense:sdk-ar` module is present and the phone can scan (DoorScan).
  * - `residency_observation_v1` (Phase 2), with `radio_wifi_v1`,
  *   `radio_cell_v1`, `activity_v1` and `pressure_v1` when the phone has
  *   them: location as above, ACCESS_BACKGROUND_LOCATION declared by the
@@ -35,12 +37,20 @@ import java.util.UUID
 internal object RunnerCapabilities {
     @JvmStatic
     @JvmOverloads
-    fun of(locationSupported: Boolean, frontCamera: Boolean, rearCamera: Boolean, observation: List<String> = emptyList()): List<String> = buildList {
+    fun of(
+        locationSupported: Boolean,
+        frontCamera: Boolean,
+        rearCamera: Boolean,
+        observation: List<String> = emptyList(),
+        doorScan: Boolean = false,
+    ): List<String> = buildList {
         addAll(DeviceTrustSignals.RUNNER_CAPABILITIES)
         if (locationSupported) add(LocationCapture.CAPABILITY)
         add(AddressCapture.CAPABILITY)
         if (locationSupported && frontCamera) add(CheckInCapture.CAPABILITY)
         if (locationSupported && rearCamera) add(DoorPhotoCapture.CAPABILITY)
+        // Phase 2b: only with the sdk-ar module and a phone that can scan, next to (never instead of) photos.
+        if (locationSupported && rearCamera && doorScan) add(DoorScan.CAPABILITY)
         // Background observation (Phase 2): only with location, and only what the phone has (ObservationCapabilities).
         if (locationSupported) addAll(observation)
     }
@@ -53,6 +63,7 @@ internal object RunnerCapabilities {
             frontCamera = pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_FRONT),
             rearCamera = pm.hasSystemFeature(PackageManager.FEATURE_CAMERA),
             observation = com.usesense.sdk.address.ObservationCapabilities.detect(context),
+            doorScan = DoorScan.announces(context),
         )
     }
 }
@@ -565,7 +576,7 @@ internal object DoorPhotoCapture {
     /** The upload's captureMethod: the in-app camera only (DR-15). */
     const val CAPTURE_METHOD = "camera"
 
-    /** DR-5: this SDK has no AR module, so the capture is always photos. */
+    /** DR-5: a photo answer always says `photo` (a scan answer is DoorScan's). */
     const val CAPTURE_CAPABILITY = "photo"
 
     /** Why no photo could be taken, sent as `camera_error`. */

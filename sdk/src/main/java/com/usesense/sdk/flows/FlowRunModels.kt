@@ -325,9 +325,15 @@ sealed class PendingAction {
      * Door photos (`door_photo_v1`): one to three photos of the front of the
      * place from the in-app camera. Only sent to a client that announced the
      * capability. [minPhotos] and [maxPhotos] are the action's `min_photos`
-     * and `max_photos`, held to 1..3.
+     * and `max_photos`, held to 1..3. [scan] is the optional `scan` block
+     * (Phase 2b), sent only to a client that announced `door_scan_v1`.
      */
-    data class CaptureDoor(val toolId: String?, val minPhotos: Int = 1, val maxPhotos: Int = 3) : PendingAction()
+    data class CaptureDoor(
+        val toolId: String?,
+        val minPhotos: Int = 1,
+        val maxPhotos: Int = 3,
+        val scan: DoorScanBlock? = null,
+    ) : PendingAction()
 
     /**
      * Background observation (`residency_observation_v1`, Human at Address
@@ -435,6 +441,7 @@ sealed class PendingAction {
                             toolId = raw.opt("toolId") as? String,
                             minPhotos = raw.optInt("min_photos", 1).coerceIn(1, max),
                             maxPhotos = max,
+                            scan = DoorScan.decodeBlock(raw.optJSONObject("scan")),
                         )
                     }
                     "id_number" -> {
