@@ -77,6 +77,10 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
     private var depthEnabled = false
     private var sensorRotation = 90
 
+    /** The display's `Surface.ROTATION_*`, read on the UI thread; the GL thread applies it to the session when it changes. */
+    @Volatile private var displayRotation = android.view.Surface.ROTATION_0
+    @Volatile private var geometryChanged = true
+
     private val renderer = BackgroundRenderer()
     private lateinit var glView: GLSurfaceView
     private var viewportW = 0
@@ -120,6 +124,8 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         request = DoorScanRequest.fromIntent(intent)
+        // Portrait, as the manifest also says; the real rotation is still read (some screens ignore this).
+        requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             fallback(DoorScanResult.FALLBACK_UNAVAILABLE)
@@ -147,10 +153,26 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
             fallback(DoorScanResult.FALLBACK_UNAVAILABLE)
             return
         }
+        readDisplayRotation()
         glView.onResume()
         startSensors()
         if (stage == Stage.INSTALLING || stage == Stage.STARTING) stage = Stage.READY
         render()
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        readDisplayRotation()
+    }
+
+    private fun readDisplayRotation() {
+        val r = runCatching {
+            if (Build.VERSION.SDK_INT >= 30) display?.rotation else @Suppress("DEPRECATION") windowManager.defaultDisplay.rotation
+        }.getOrNull() ?: android.view.Surface.ROTATION_0
+        if (r != displayRotation) {
+            displayRotation = r
+            geometryChanged = true
+        }
     }
 
     override fun onPause() {
@@ -238,12 +260,17 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
         viewportW = width
         viewportH = height
         GLES20.glViewport(0, 0, width, height)
-        session?.setDisplayGeometry(android.view.Surface.ROTATION_0, width, height)
+        geometryChanged = true
     }
 
     override fun onDrawFrame(gl: GL10?) {
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
         val s = session ?: return
+        if (geometryChanged && viewportW > 0 && viewportH > 0) {
+            // The real display rotation: the camera image, the hit test and the poses follow it.
+            geometryChanged = false
+            s.setDisplayGeometry(displayRotation, viewportW, viewportH)
+        }
         val frame = try {
             s.setCameraTextureName(renderer.textureId)
             s.update()
@@ -509,7 +536,7 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
         } catch (_: Throwable) {
             return null
         }
-        val rotation = sensorRotation
+        val rotation = DisplayRotation.keyframeRotation(sensorRotation, displayRotation)
         return encoder.submit<File?> {
             runCatching { KeyframeEncoder.write(nv21, rotation, file) }
             file.takeIf { it.isFile && it.length() > 0 }

@@ -79,6 +79,24 @@ class ScanSessionLogicTest {
         assertEquals(1, r.gps.size)
     }
 
+    // ── Display rotation ─────────────────────────────────────────────────────
+
+    @Test
+    fun `the keyframe turns by the sensor orientation less the display rotation`() {
+        // The usual back camera (sensor at 90): upright in portrait, level in landscape.
+        assertEquals(90, DisplayRotation.keyframeRotation(90, android.view.Surface.ROTATION_0))
+        assertEquals(0, DisplayRotation.keyframeRotation(90, android.view.Surface.ROTATION_90))
+        assertEquals(270, DisplayRotation.keyframeRotation(90, android.view.Surface.ROTATION_180))
+        assertEquals(180, DisplayRotation.keyframeRotation(90, android.view.Surface.ROTATION_270))
+        // A sensor mounted the other way (270).
+        assertEquals(270, DisplayRotation.keyframeRotation(270, android.view.Surface.ROTATION_0))
+        assertEquals(180, DisplayRotation.keyframeRotation(270, android.view.Surface.ROTATION_90))
+        assertEquals(0, DisplayRotation.degrees(android.view.Surface.ROTATION_0))
+        assertEquals(270, DisplayRotation.degrees(android.view.Surface.ROTATION_270))
+        // An unknown value is read as the natural orientation.
+        assertEquals(0, DisplayRotation.degrees(7))
+    }
+
     // ── Path and guidance ────────────────────────────────────────────────────
 
     @Test
