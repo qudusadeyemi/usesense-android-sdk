@@ -88,7 +88,7 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
 
     private val lock = Any()
     @Volatile private var stage = Stage.STARTING
-    private var recorder: ScanRecorder? = null
+    @Volatile private var recorder: ScanRecorder? = null
     private var startElapsedMs = 0L
     private var startedAtWallMs = 0L
 
@@ -103,9 +103,10 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
     @Volatile private var compassStatus: Int? = null
 
     private val encoder = Executors.newSingleThreadExecutor()
-    private val keyframes = HashMap<String, Pair<Long, Future<File?>>>()
-    private val candidates = HashMap<Int, Pair<Long, Future<File?>>>()
-    private var recording: ScanRecording? = null
+
+    /** Keyframes and keyframe 2 candidates: shared by the GL and UI threads, under its own lock. */
+    private val store = KeyframeStore(encoder)
+    @Volatile private var recording: ScanRecording? = null
 
     // UI
     private lateinit var title: TextView
@@ -188,9 +189,13 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
         super.onDestroy()
         runCatching { session?.close() }
         session = null
-        encoder.shutdownNow()
-        // Anything not handed back stays on the phone no longer.
-        if (isFinishing && recording == null && ::dir.isInitialized) dir.deleteRecursively()
+        // Anything not handed back stays on the phone no longer: after the JPEGs still being written.
+        if (isFinishing && recording == null && ::dir.isInitialized) {
+            val d = dir
+            runCatching { encoder.execute { d.deleteRecursively() } }
+        }
+        // Queued deletions still run; nothing new is taken.
+        encoder.shutdown()
     }
 
     // ── Session ───────────────────────────────────────────────────────────────
@@ -288,6 +293,8 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
     private fun now(): Long = SystemClock.elapsedRealtime() - startElapsedMs
 
     private fun onFrame(s: Session, frame: Frame) {
+        // The scan this frame belongs to: read before the recorder, so a frame of a discarded scan is refused.
+        val gen = store.generation()
         val camera = frame.camera
         val tracking = when (camera.trackingState) {
             TrackingState.TRACKING -> ScanRecorder.NORMAL
@@ -303,23 +310,28 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
         }
 
         if (startRequested) {
-            startRequested = false
-            synchronized(lock) {
-                startElapsedMs = SystemClock.elapsedRealtime()
-                startedAtWallMs = System.currentTimeMillis()
-                recorder = ScanRecorder(ScanRecorder.limitsOf(request.minPathM, request.maxPathM, request.minDurationS, request.maxDurationS))
-            }
-            takeKeyframe(frame, "start", 0L)
-            runOnUiThread {
-                stage = Stage.WALKING
-                render()
+            // The scan starts with keyframe 1: started_at is the wall clock when its camera image
+            // was read. Without an image yet, Start is tried again with the next frame.
+            val start = encodeFrame(frame, File(dir, "start.jpg"))
+            if (start != null) {
+                startRequested = false
+                synchronized(lock) {
+                    startElapsedMs = SystemClock.elapsedRealtime()
+                    startedAtWallMs = System.currentTimeMillis()
+                    recorder = ScanRecorder(ScanRecorder.limitsOf(request.minPathM, request.maxPathM, request.minDurationS, request.maxDurationS))
+                }
+                store.putKeyframe(gen, "start", 0L, start)
+                runOnUiThread {
+                    stage = Stage.WALKING
+                    render()
+                }
             }
         }
         val rec = recorder ?: return
         if (stage != Stage.WALKING && stage != Stage.LOST) return
         val t = now()
-        // Keyframe 1 is taken at Start; a camera image not ready yet is asked for again on the next frames.
-        if (keyframes["start"] == null && t < START_KEYFRAME_WINDOW_MS) takeKeyframe(frame, "start", t)
+        // Keyframe 1 whose JPEG could not be written is taken again; the door waits for it.
+        if (store.start() == KeyframeStore.Start.MISSING) takeKeyframe(gen, frame, "start", t)
 
         synchronized(lock) {
             if (rec.poseDue(t)) {
@@ -335,8 +347,8 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 )
                 if (tracking == ScanRecorder.NORMAL && rec.mid.due(rec.pathM)) {
                     val (c, dropped) = rec.mid.add(rec.pathM, t)
-                    takeCandidate(frame, c.id, t)
-                    dropped.forEach { id -> candidates.remove(id)?.second?.let { f -> encoder.submit { runCatching { f.get()?.delete() } } } }
+                    takeCandidate(gen, frame, c.id, t)
+                    store.dropCandidates(gen, dropped)
                 }
             }
         }
@@ -356,7 +368,7 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
 
         if (doorRequested) {
             doorRequested = false
-            finishAtDoor(s, frame, rec, t)
+            finishAtDoor(s, frame, rec, gen, t)
             return
         }
 
@@ -371,15 +383,21 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
     private data class Quad(val path: Double, val progress: Double, val verdict: ScanRecorder.Verdict, val fast: Boolean)
 
     /** Door (spec 9.3): the hit test, the depth summary, keyframe 3 and the planes; then the review. */
-    private fun finishAtDoor(s: Session, frame: Frame, rec: ScanRecorder, t: Long) {
+    private fun finishAtDoor(s: Session, frame: Frame, rec: ScanRecorder, gen: Int, t: Long) {
         if (rec.verdict(t) != ScanRecorder.Verdict.OK) {
             runOnUiThread { fallback(DoorScanResult.FALLBACK_LIMITS) }
             return
         }
+        // The door is offered only once keyframe 1 exists; until then the tap waits for it.
+        if (store.start() != KeyframeStore.Start.READY) {
+            if (store.start() == KeyframeStore.Start.MISSING) takeKeyframe(gen, frame, "start", t)
+            doorRequested = true
+            return
+        }
         // Keyframe 3 first: without a camera image yet, the door is taken with the next frame.
-        if (keyframes["door"] == null) {
-            takeKeyframe(frame, "door", t)
-            if (keyframes["door"] == null) {
+        if (!store.has("door")) {
+            takeKeyframe(gen, frame, "door", t)
+            if (!store.has("door")) {
                 doorRequested = true
                 return
             }
@@ -441,14 +459,11 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
         val (path, mid, poses, gps, heading, pressure) = synchronized(lock) {
             Six(rec.pathM, rec.mid.pick(rec.pathM) ?: rec.mid.pick(rec.pathM, 0.0), rec.poses.toList(), rec.gps.toList(), rec.heading.toList(), rec.pressure.toList())
         }
-        val midFrame = mid?.let { candidates[it.id] }
-        if (midFrame == null) {
+        // Keyframe 2: the chosen candidate; the others are deleted.
+        if (mid == null || !store.promoteMid(gen, mid.id)) {
             runOnUiThread { fallback(DoorScanResult.FALLBACK_UNAVAILABLE) }
             return
         }
-        keyframes["mid"] = midFrame
-        candidates.filterKeys { it != mid.id }.values.forEach { (_, f) -> encoder.submit { runCatching { f.get()?.delete() } } }
-        candidates.clear()
 
         recording = ScanRecording(
             startedAtMs = startedAtWallMs,
@@ -461,7 +476,7 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
             planes = ScanRecording.Planes(horizontal, vertical, groundY),
             door = door,
             depth = depth,
-            keyframeTimes = keyframes.mapValues { it.value.first },
+            keyframeTimes = store.times(),
             pathLengthM = path,
             device = ScanRecording.Device.current(),
         )
@@ -522,12 +537,12 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
         null
     }
 
-    private fun takeKeyframe(frame: Frame, role: String, t: Long) {
-        encodeFrame(frame, File(dir, "$role.jpg"))?.let { keyframes[role] = t to it }
+    private fun takeKeyframe(gen: Int, frame: Frame, role: String, t: Long) {
+        encodeFrame(frame, File(dir, "$role.jpg"))?.let { store.putKeyframe(gen, role, t, it) }
     }
 
-    private fun takeCandidate(frame: Frame, id: Int, t: Long) {
-        encodeFrame(frame, File(dir, "mid-$id.jpg"))?.let { candidates[id] = t to it }
+    private fun takeCandidate(gen: Int, frame: Frame, id: Int, t: Long) {
+        encodeFrame(frame, File(dir, "mid-$id.jpg"))?.let { store.putCandidate(gen, id, t, it) }
     }
 
     private fun encodeFrame(frame: Frame, file: File): Future<File?>? {
@@ -537,10 +552,12 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
             return null
         }
         val rotation = DisplayRotation.keyframeRotation(sensorRotation, displayRotation)
-        return encoder.submit<File?> {
-            runCatching { KeyframeEncoder.write(nv21, rotation, file) }
-            file.takeIf { it.isFile && it.length() > 0 }
-        }
+        return runCatching {
+            encoder.submit<File?> {
+                runCatching { KeyframeEncoder.write(nv21, rotation, file) }
+                file.takeIf { it.isFile && it.length() > 0 }
+            }
+        }.getOrNull()
     }
 
     // ── Sensors and location ──────────────────────────────────────────────────
@@ -636,18 +653,23 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
     }
 
     private fun discardScan() {
+        // The recorder first, then the store's generation: a frame still being read is refused.
         synchronized(lock) { recorder = null }
         startRequested = false
         doorRequested = false
         recording = null
-        (keyframes.values + candidates.values).forEach { (_, f) -> encoder.submit { runCatching { f.get()?.delete() } } }
-        keyframes.clear()
-        candidates.clear()
+        store.discard()
+        // And whatever else the scan wrote, after the JPEGs still being written.
+        if (::dir.isInitialized) {
+            val d = dir
+            runCatching { encoder.execute { KeyframeStore.sweep(d, emptySet()) } }
+        }
     }
 
     private fun useScan() {
         val rec = recording ?: return
-        val files = Finished.ROLES.associateWith { role -> runCatching { keyframes[role]?.second?.get() }.getOrNull() }
+        val all = store.files()
+        val files = Finished.ROLES.associateWith { role -> all[role] }
         if (files.values.any { it == null }) {
             fallback(DoorScanResult.FALLBACK_UNAVAILABLE)
             return
@@ -657,6 +679,10 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
             fallback(DoorScanResult.FALLBACK_UNAVAILABLE)
             return
         }
+        // Only the recording and the three keyframes are handed back; any stale candidate goes.
+        val keep = files.values.filterNotNull().toSet() + file
+        val d = dir
+        runCatching { encoder.execute { KeyframeStore.sweep(d, keep) } }
         setResult(
             RESULT_OK,
             Intent()
@@ -667,10 +693,6 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 .putExtra(DoorScanResult.EXTRA_CAPABILITY, rec.capability),
         )
         finish()
-    }
-
-    private companion object {
-        const val START_KEYFRAME_WINDOW_MS = 2_000L
     }
 
     private object Finished {
@@ -793,8 +815,9 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
             Stage.REVIEW -> {
                 title.text = "Check your scan"
                 status.text = "These three photos go with the scan."
+                val files = store.files()
                 for (role in Finished.ROLES) {
-                    val f = runCatching { keyframes[role]?.second?.get() }.getOrNull() ?: continue
+                    val f = files[role] ?: continue
                     val bmp = runCatching { BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = 4 }) }.getOrNull() ?: continue
                     thumbs.addView(
                         ImageView(this).apply {
@@ -823,10 +846,12 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
         // The bar waits while tracking is lost: it shows only what tracked walking added.
         if (tracking == ScanRecorder.NORMAL) progress.progress = (prog * 100).toInt()
         val atDoor = verdict == ScanRecorder.Verdict.OK
+        // The door waits for keyframe 1 (taken again on the next frames when it could not be written).
+        val doorAllowed = store.doorAllowed(verdict)
         title.text = if (atDoor) "Stand facing your door" else "Walk slowly to your door"
         buttons(
             if (atDoor) "This is my door" else "Keep walking",
-            if (atDoor) ({ doorRequested = true }) else null,
+            if (doorAllowed) ({ doorRequested = true }) else null,
             "Start again",
             ::restart,
         )
