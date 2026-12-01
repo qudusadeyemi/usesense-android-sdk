@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- The scan uses the rear camera, but the app must still install on phones
+         without one: those get photos (or nothing) from the core SDK. -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.ar" android:required="false" />
+    <uses-feature android:name="android.hardware.sensor.barometer" android:required="false" />
+    <uses-feature android:name="android.hardware.sensor.compass" android:required="false" />
+
+    <application>
+        <!-- ARCore is optional (DR-6): Play lists the app for every phone, and the
+             scan is offered only where ARCore is supported. -->
+        <meta-data android:name="com.google.ar.core" android:value="optional" />
+
+        <!-- The scan screen. Portrait, foreground only (DR-10); not exported. -->
+        <activity
+            android:name=".DoorScanActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" />
+    </application>
+
+</manifest>
