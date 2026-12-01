@@ -254,6 +254,12 @@ internal class AddressDoorActivity : ComponentActivity() {
                 is DoorScan.Prepared.Failed -> if (prepared.retryable) {
                     scan.notice = "A photo from the scan could not be sent. Check your connection and try again."
                     scan.stage = DoorScanScreenState.Stage.SEND_FAILED
+                } else if (prepared.late) {
+                    // Too long after the scan for its keyframes: a fresh scan (new ids) or photos.
+                    pending?.discard()
+                    pending = null
+                    scan.notice = DoorScan.LATE_TEXT
+                    scan.stage = DoorScanScreenState.Stage.INTRO
                 } else {
                     toPhotos(DoorScan.fallbackText(DoorScanResult.FALLBACK_UNAVAILABLE))
                 }

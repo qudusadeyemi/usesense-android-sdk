@@ -2526,6 +2526,12 @@ internal class FlowsActivity : ComponentActivity() {
                 is DoorScan.Prepared.Failed -> if (prepared.retryable) {
                     scan.notice = "A photo from the scan could not be sent. Check your connection and try again."
                     scan.stage = DoorScanScreenState.Stage.SEND_FAILED
+                } else if (prepared.late) {
+                    // Too long after the scan for its keyframes: a fresh scan (new ids) or photos.
+                    doorScanPending?.discard()
+                    doorScanPending = null
+                    scan.notice = DoorScan.LATE_TEXT
+                    scan.stage = DoorScanScreenState.Stage.INTRO
                 } else {
                     scanToPhotos(state, DoorScan.fallbackText(com.usesense.sdk.door.DoorScanResult.FALLBACK_UNAVAILABLE))
                 }

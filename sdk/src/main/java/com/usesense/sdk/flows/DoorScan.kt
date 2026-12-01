@@ -40,6 +40,16 @@ internal object DoorScan {
     /** Contract section 4: the payload text is at most 512 KiB. */
     const val MAX_PAYLOAD_BYTES = 512 * 1024
 
+    /**
+     * Keyframes are uploaded during or right after the scan: the server
+     * refuses one uploaded more than 10 minutes after the scan's end. The
+     * client stops a minute inside that.
+     */
+    const val KEYFRAME_UPLOAD_LIMIT_MS = 9 * 60_000L
+
+    /** What the person reads when a scan's keyframes could not be sent in time. */
+    const val LATE_TEXT = "The scan could not be sent in time, so it was not kept. Please scan again, or take photos instead."
+
     /** DR-8: one scan plus at most 2 retries. */
     const val MAX_RETRY = 2
 
@@ -269,8 +279,8 @@ internal object DoorScan {
         val rescanAllowed: Boolean,
         val retriesLeft: Int,
     ) {
-        /** Another scan may be taken (only on `rescan`, and only while retries are left). */
-        val canScanAgain: Boolean get() = outcome == OUTCOME_RESCAN && rescanAllowed && retriesLeft > 0
+        /** Another scan may be taken: only when the server says `rescan_allowed: true` (true only on `rescan`). */
+        val canScanAgain: Boolean get() = outcome == OUTCOME_RESCAN && rescanAllowed
 
         /** Photos are the way on: `photos_only`, or a `rescan` with no retry left. */
         val photosNext: Boolean get() = outcome == OUTCOME_PHOTOS_ONLY || (outcome == OUTCOME_RESCAN && !canScanAgain)
@@ -296,7 +306,8 @@ internal object DoorScan {
             outcome = outcome,
             checks = checks,
             messageKey = door.optString("message_key", "").takeIf { it.isNotEmpty() && !door.isNull("message_key") },
-            rescanAllowed = door.optBoolean("rescan_allowed", retries > 0),
+            // Only the server's own flag offers another scan; absent is false.
+            rescanAllowed = door.optBoolean("rescan_allowed", false),
             retriesLeft = retries,
         )
     }
@@ -402,6 +413,8 @@ internal object DoorScan {
         val keyframes: Map<String, File>,
         val retry: Int,
         val scanId: String = newScanId(),
+        /** When the scan screen handed it back (wall clock): the keyframes are uploaded right after it. */
+        val finishedAtMs: Long = System.currentTimeMillis(),
     ) {
         val documentIds = java.util.concurrent.ConcurrentHashMap<String, String>()
         @Volatile var text: String? = null
@@ -445,10 +458,14 @@ internal object DoorScan {
         scan: Finished,
         provider: DoorScanProvider,
         upload: suspend (File) -> String?,
+        nowMs: () -> Long = System::currentTimeMillis,
         sign: suspend (String) -> com.usesense.sdk.address.AddressDeviceKey.Signed?,
     ): Prepared {
         for (role in Finished.ROLES) {
             if (scan.documentIds[role] != null) continue
+            // The server refuses a keyframe uploaded long after its scan ended: a scan whose
+            // keyframes were not stored in time is not sent (a fresh scan or photos instead).
+            if (nowMs() - scan.finishedAtMs > KEYFRAME_UPLOAD_LIMIT_MS) return Prepared.Failed(retryable = false, late = true)
             val file = scan.keyframes[role] ?: return Prepared.Failed(false)
             val id = upload(file) ?: return Prepared.Failed(retryable = true)
             scan.documentIds[role] = id
@@ -477,8 +494,12 @@ internal object DoorScan {
     sealed class Prepared {
         class Ready(val inputs: JSONObject) : Prepared()
 
-        /** [retryable]: a keyframe upload failed (the connection); otherwise fall back to photos. */
-        class Failed(val retryable: Boolean) : Prepared()
+        /**
+         * [retryable]: a keyframe upload failed (the connection); [late]: the
+         * keyframes could not be stored soon enough after the scan, so it must
+         * be taken again; otherwise fall back to photos.
+         */
+        class Failed(val retryable: Boolean, val late: Boolean = false) : Prepared()
     }
 }
 

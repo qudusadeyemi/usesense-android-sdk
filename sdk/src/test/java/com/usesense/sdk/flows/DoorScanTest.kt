@@ -278,6 +278,41 @@ class DoorScanTest {
     }
 
     @Test
+    fun `a fresh scan never reuses the keyframe ids of an earlier one`() = runTest {
+        val provider = FakeProvider(DoorScanAvailability.READY)
+        var n = 0
+        val first = finished()
+        val second = finished(retry = 1)
+        DoorScan.prepare(first, provider, upload = { "doc_${++n}" }) { null }
+        DoorScan.prepare(second, provider, upload = { "doc_${++n}" }) { null }
+        assertEquals(6, n)
+        assertTrue(first.documentIds.values.intersect(second.documentIds.values.toSet()).isEmpty())
+        val (_, _, ids) = provider.payloadCalls.last()
+        assertEquals(mapOf("start" to "doc_4", "mid" to "doc_5", "door" to "doc_6"), ids)
+    }
+
+    @Test
+    fun `keyframes are uploaded right after the scan, never long after it`() = runTest {
+        val provider = FakeProvider(DoorScanAvailability.READY)
+        val ended = 1_000_000L
+        val scan = DoorScan.Finished(DoorScan.SCAN, finished().recording, finished().keyframes, 0, finishedAtMs = ended)
+        var uploads = 0
+        // Within the window: uploaded.
+        val ok = DoorScan.prepare(scan, provider, upload = { if (++uploads == 2) null else "doc_$uploads" }, nowMs = { ended + 60_000L }) { null }
+        assertTrue(ok is DoorScan.Prepared.Failed && ok.retryable)
+        // Too long after the scan (the server refuses a keyframe uploaded 10 minutes after the end): not uploaded.
+        val late = DoorScan.prepare(scan, provider, upload = { ++uploads; "doc_$uploads" }, nowMs = { ended + DoorScan.KEYFRAME_UPLOAD_LIMIT_MS + 1 }) { null }
+        assertTrue(late is DoorScan.Prepared.Failed && !late.retryable && late.late)
+        assertEquals(2, uploads)
+        assertTrue(DoorScan.KEYFRAME_UPLOAD_LIMIT_MS < 10 * 60_000L)
+        // With every keyframe already stored, a late resend (a lost response) is the same answer.
+        val all = DoorScan.Finished(DoorScan.SCAN, scan.recording, scan.keyframes, 0, finishedAtMs = ended)
+        DoorScan.prepare(all, provider, upload = { "doc_x" }, nowMs = { ended }) { null }
+        val resend = DoorScan.prepare(all, provider, upload = { throw AssertionError("no upload") }, nowMs = { ended + 3_600_000L }) { null }
+        assertTrue(resend is DoorScan.Prepared.Ready)
+    }
+
+    @Test
     fun `a fresh scan gets a fresh scan_id`() {
         assertFalse(finished().scanId == finished().scanId)
     }
@@ -333,6 +368,20 @@ class DoorScanTest {
         val last = answer("""{"door":{"outcome":"rescan","checks":{},"rescan_allowed":false,"retries_left":0}}""")
         assertFalse(last.canScanAgain)
         assertTrue(last.photosNext)
+    }
+
+    @Test
+    fun `another scan is offered only when the answer says rescan_allowed true`() {
+        // retries_left alone does not offer one: the flag decides (contract section 4).
+        val noFlag = answer("""{"door":{"outcome":"rescan","checks":{},"retries_left":1}}""")
+        assertFalse(noFlag.canScanAgain)
+        assertTrue(noFlag.photosNext)
+        val allowed = answer("""{"door":{"outcome":"rescan","checks":{},"rescan_allowed":true,"retries_left":0}}""")
+        assertTrue(allowed.canScanAgain)
+        assertFalse(allowed.photosNext)
+        val refused = answer("""{"door":{"outcome":"rescan","checks":{},"rescan_allowed":false,"retries_left":2}}""")
+        assertFalse(refused.canScanAgain)
+        assertTrue(refused.photosNext)
     }
 
     @Test
