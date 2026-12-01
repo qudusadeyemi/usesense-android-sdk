@@ -89,8 +89,8 @@ Measured on this release with `:sdk:assembleRelease` and
 
 | Artifact | AAR |
 | --- | --- |
-| `ai.usesense:sdk` growth for Phase 2b: the hook (7 KB), the scan answer handling in the runner (about 75 KB) and the door capture out of a run, photos included (about 54 KB) | 134 KB (21.53 MB to 21.67 MB, +0.6%) |
-| `ai.usesense:sdk-ar` | 118 KB |
+| `ai.usesense:sdk` growth for Phase 2b: the hook (7 KB), the scan answer handling in the runner (about 75 KB) and the door capture out of a run, photos included (about 54 KB) | 135 KB (21.53 MB to 21.67 MB, +0.6%) |
+| `ai.usesense:sdk-ar` | 120 KB |
 | `com.google.ar:core:1.50.0` (pulled in by `sdk-ar`) | 366 KB |
 
 In a minified universal release APK of the demo app, adding `sdk-ar` grows the
