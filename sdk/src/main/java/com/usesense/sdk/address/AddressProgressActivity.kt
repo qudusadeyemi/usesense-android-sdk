@@ -413,6 +413,17 @@ internal class AddressProgressActivity : ComponentActivity() {
     private suspend fun submitCheckIn(token: AddressToken, burst: org.json.JSONObject, sessionId: String, attestation: org.json.JSONObject? = null) =
         submitCheckInFor(applicationContext, store, state, token, burst, sessionId, attestation)
 
+    /** The door capture out of a run (Phase 2b contract section 6); the progress is read again on return. */
+    private val doorCapture = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        lifecycleScope.launch { load() }
+    }
+
+    private fun openDoorCapture() {
+        val token = store.token() ?: return
+        if (!token.isObservation || token.windowId == null) return
+        runCatching { doorCapture.launch(AddressDoorActivity.intent(this, token.windowId)) }
+    }
+
     private fun reschedule() {
         AddressNotifications.reschedule(this, store)
     }
@@ -586,13 +597,17 @@ internal class AddressProgressActivity : ComponentActivity() {
                 } else {
                     "Your next check-in opens at ${time.format(java.util.Date(p.nextOpensAtMs))}."
                 }
-                "door_capture" -> "When you are at the address in daylight, take photos of the front from the app's verification screen."
+                "door_capture" -> "When you are at the address in daylight, capture the front of the place here."
                 else -> if (p.state == "ended") "Nothing more to do." else "Nothing to do now. Keep your phone with you."
             },
         )
         state.checkInResult?.let {
             Spacer(Modifier.height(10.dp))
             HaaStatus(it, good = state.checkInGood)
+        }
+        if (p.nextAction == "door_capture" && p.state != "ended" && "address.door_capture" !in state.withdrawn) {
+            Spacer(Modifier.height(10.dp))
+            Link("Capture the front now") { openDoorCapture() }
         }
         if (p.nextAction == "check_in" && p.nextAvailableNow && p.state != "ended" && "address.check_in" !in state.withdrawn) {
             val status = state.checkInStatus

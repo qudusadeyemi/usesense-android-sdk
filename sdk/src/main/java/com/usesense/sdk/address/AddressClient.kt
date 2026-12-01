@@ -144,6 +144,38 @@ internal class AddressClient(
         send(builder("/v1/address/windows/${enc(window)}/consents", token.token).post(body.toString().toRequestBody(json)).build())
     }
 
+    /**
+     * A door capture out of a run (Phase 2b contract section 6):
+     * `POST /v1/address/windows/:id/door-captures` with the in-run answer (a
+     * scan, or Phase 1 photos). 200 `{outcome, checks, message_key,
+     * rescan_allowed, retries_left}`; 403 consent_required, 409
+     * door_not_pending or scan_not_offered, 410 window_ended throw.
+     */
+    fun doorCapture(token: AddressToken, inputs: JSONObject): JSONObject {
+        val window = token.windowId ?: throw FlowError(FlowError.Code.UNKNOWN, "No window")
+        return send(builder("/v1/address/windows/${enc(window)}/door-captures", token.token).post(inputs.toString().toRequestBody(json)).build())
+            ?: JSONObject()
+    }
+
+    /**
+     * A frontage image out of a run (contract section 6):
+     * `POST /v1/address/windows/:id/frontage-uploads`, multipart with the
+     * JPEG as `file`, `documentType` `frontage` and the `captureMethod`
+     * (`camera` or `scan_keyframe`). Answers `{document_id}`.
+     */
+    fun frontageUpload(token: AddressToken, bytes: ByteArray, mimeType: String, captureMethod: String): String {
+        val window = token.windowId ?: throw FlowError(FlowError.Code.UNKNOWN, "No window")
+        val body = okhttp3.MultipartBody.Builder()
+            .setType(okhttp3.MultipartBody.FORM)
+            .addFormDataPart("documentType", com.usesense.sdk.flows.DoorPhotoCapture.DOCUMENT_TYPE)
+            .addFormDataPart("captureMethod", captureMethod)
+            .addFormDataPart("file", "frontage.jpg", bytes.toRequestBody(mimeType.toMediaType()))
+            .build()
+        val res = send(builder("/v1/address/windows/${enc(window)}/frontage-uploads", token.token).post(body).build())
+        return res?.optString("document_id", "")?.takeIf { it.isNotEmpty() }
+            ?: throw FlowError(FlowError.Code.UNKNOWN, "No document id")
+    }
+
     /** The customer stops the whole check (16.3): the window ends `cancelled`. */
     fun stop(token: AddressToken) {
         val window = token.windowId ?: return
