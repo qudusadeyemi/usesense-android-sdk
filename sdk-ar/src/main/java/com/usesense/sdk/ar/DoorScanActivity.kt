@@ -95,6 +95,9 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
     @Volatile private var latestYawDeg: Double? = null
     @Volatile private var lastTrueFix: Location? = null
 
+    /** The rotation vector's last accuracy status (onAccuracyChanged); null until it reports one. */
+    @Volatile private var compassStatus: Int? = null
+
     private val encoder = Executors.newSingleThreadExecutor()
     private val keyframes = HashMap<String, Pair<Long, Future<File?>>>()
     private val candidates = HashMap<Int, Pair<Long, Future<File?>>>()
@@ -532,13 +535,18 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
                         deg += GeomagneticField(fix.latitude.toFloat(), fix.longitude.toFloat(), fix.altitude.toFloat(), System.currentTimeMillis()).declination
                     }
                     deg = ((deg % 360) + 360) % 360
-                    val acc = if (event.values.size > 4 && event.values[4] >= 0) Math.toDegrees(event.values[4].toDouble()) else null
+                    // Every heading sample carries its accuracy (contract section 4): the
+                    // sensor's own estimate, else its status in degrees; none, and it is skipped.
+                    val status = compassStatus ?: event.accuracy
+                    val acc = SensorAccuracy.headingAccDeg(status, if (event.values.size > 4) event.values[4] else null) ?: return
                     synchronized(lock) { rec.addHeading(ScanRecording.Heading(t, deg, acc, latestYawDeg)) }
                 }
             }
         }
 
-        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+            if (sensor?.type == Sensor.TYPE_ROTATION_VECTOR) compassStatus = accuracy
+        }
     }
 
     private val locationCallback = object : LocationCallback() {
@@ -554,6 +562,8 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
         if (stage != Stage.WALKING && stage != Stage.LOST) return
         val t = loc.elapsedRealtimeNanos / 1_000_000L - startElapsedMs
         val acc = if (loc.hasAccuracy()) loc.accuracy.toDouble() else null
+        // A true fix without an accuracy is refused by the server: not recorded (contract section 4).
+        if (!SensorAccuracy.keepsFix(mock, acc)) return
         synchronized(lock) {
             // A mocked fix carries no position (contract section 4).
             rec.addFix(ScanRecording.Fix(t, if (mock) null else loc.latitude, if (mock) null else loc.longitude, acc, "fused", mock))

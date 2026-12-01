@@ -55,8 +55,7 @@ class DoorScanPayloadTest {
             "{\"t\":200,\"p\":[0.2,0,-0.1],\"q\":[0,0,0,1],\"tracking\":\"limited\",\"features\":40}]," +
             "\"gps\":[" +
             "{\"t\":0,\"lat\":6.640123,\"lng\":3.37121,\"acc_m\":9.5,\"provider\":\"fused\",\"mock\":false}," +
-            "{\"t\":1000,\"acc_m\":3,\"provider\":\"fused\",\"mock\":true}," +
-            "{\"t\":2000,\"lat\":6.64013,\"lng\":3.3712,\"acc_m\":null,\"provider\":\"fused\",\"mock\":false}]," +
+            "{\"t\":1000,\"acc_m\":3,\"provider\":\"fused\",\"mock\":true}]," +
             "\"heading\":[{\"t\":0,\"deg\":41,\"acc_deg\":12}]," +
             "\"pressure\":[{\"t\":0,\"hpa\":1009.81}]," +
             "\"planes\":{\"horizontal\":3,\"vertical\":2,\"ground_y\":-1.425}," +
@@ -83,6 +82,30 @@ class DoorScanPayloadTest {
         assertTrue(mock.getBoolean("mock"))
         assertFalse(mock.has("lat"))
         assertFalse(mock.has("lng"))
+    }
+
+    @Test
+    fun `a true fix without an accuracy is left out (the server refuses one)`() {
+        val gps = JSONObject(DoorScanPayload.build(recording(), "a", 0, ids)).getJSONArray("gps")
+        assertEquals(2, gps.length())
+        for (i in 0 until gps.length()) {
+            val f = gps.getJSONObject(i)
+            assertTrue("a true fix carries acc_m", f.getBoolean("mock") || !f.isNull("acc_m"))
+        }
+    }
+
+    @Test
+    fun `a heading sample without a compass accuracy is left out`() {
+        val rec = recording(
+            listOf(
+                ScanRecording.Heading(0, 41.0, null, null),
+                ScanRecording.Heading(1000, 42.0, 30.0, null),
+            ),
+        )
+        val heading = JSONObject(DoorScanPayload.build(rec, "a", 0, ids)).getJSONArray("heading")
+        assertEquals(1, heading.length())
+        assertEquals(1000, heading.getJSONObject(0).getLong("t"))
+        assertEquals(30.0, heading.getJSONObject(0).getDouble("acc_deg"), 0.0)
     }
 
     @Test

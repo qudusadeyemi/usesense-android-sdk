@@ -52,6 +52,33 @@ class ScanSessionLogicTest {
         assertEquals(DoorScanPayload.MAX_GPS, r.gps.size)
     }
 
+    @Test
+    fun `the compass status maps to degrees, and an unreliable or unknown one gives none`() {
+        assertEquals(15.0, SensorAccuracy.headingAccDeg(android.hardware.SensorManager.SENSOR_STATUS_ACCURACY_HIGH, null)!!, 0.0)
+        assertEquals(30.0, SensorAccuracy.headingAccDeg(android.hardware.SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM, null)!!, 0.0)
+        assertEquals(45.0, SensorAccuracy.headingAccDeg(android.hardware.SensorManager.SENSOR_STATUS_ACCURACY_LOW, null)!!, 0.0)
+        assertNull(SensorAccuracy.headingAccDeg(android.hardware.SensorManager.SENSOR_STATUS_UNRELIABLE, null))
+        assertNull(SensorAccuracy.headingAccDeg(android.hardware.SensorManager.SENSOR_STATUS_NO_CONTACT, null))
+        assertNull(SensorAccuracy.headingAccDeg(null, null))
+        // The rotation vector's own estimate (radians) wins when it has one, unless the status is unreliable.
+        assertEquals(10.0, SensorAccuracy.headingAccDeg(android.hardware.SensorManager.SENSOR_STATUS_ACCURACY_LOW, Math.toRadians(10.0).toFloat())!!, 1e-4)
+        assertEquals(10.0, SensorAccuracy.headingAccDeg(null, Math.toRadians(10.0).toFloat())!!, 1e-4)
+        assertEquals(15.0, SensorAccuracy.headingAccDeg(android.hardware.SensorManager.SENSOR_STATUS_ACCURACY_HIGH, -1f)!!, 0.0)
+        assertNull(SensorAccuracy.headingAccDeg(android.hardware.SensorManager.SENSOR_STATUS_UNRELIABLE, Math.toRadians(10.0).toFloat()))
+    }
+
+    @Test
+    fun `a heading without an accuracy and a true fix without one are not recorded`() {
+        val r = ScanRecorder(limits)
+        assertFalse(r.addHeading(ScanRecording.Heading(0, 10.0, null, 0.0)))
+        assertFalse(r.addFix(ScanRecording.Fix(0, 6.0, 3.0, null, "fused", false)))
+        // A mocked fix carries no position, and is kept with or without an accuracy.
+        assertTrue(r.addFix(ScanRecording.Fix(0, null, null, null, "fused", true)))
+        assertTrue(r.addHeading(ScanRecording.Heading(0, 10.0, 15.0, 0.0)))
+        assertEquals(1, r.heading.size)
+        assertEquals(1, r.gps.size)
+    }
+
     // ── Path and guidance ────────────────────────────────────────────────────
 
     @Test

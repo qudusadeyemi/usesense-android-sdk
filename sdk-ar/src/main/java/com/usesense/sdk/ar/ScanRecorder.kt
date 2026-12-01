@@ -84,8 +84,10 @@ internal class ScanRecorder(private val limits: Limits) {
 
     fun tooFast(): Boolean = speed() > SLOW_DOWN_MPS
 
-    /** 1 Hz; [fix] with t < 0 (before Start) or beyond the cap is dropped. */
+    /** 1 Hz; [fix] with t < 0 (before Start), beyond the cap, or true without an accuracy is dropped. */
     fun addFix(fix: ScanRecording.Fix): Boolean {
+        // The server refuses a true fix without an accuracy (contract section 4).
+        if (!SensorAccuracy.keepsFix(fix.mock, fix.accM)) return false
         if (fix.t < 0 || gps.size >= DoorScanPayload.MAX_GPS) return false
         if (lastGpsT != Long.MIN_VALUE && fix.t - lastGpsT < SENSOR_INTERVAL_MS - 100) return false
         lastGpsT = fix.t
@@ -94,6 +96,8 @@ internal class ScanRecorder(private val limits: Limits) {
     }
 
     fun addHeading(h: ScanRecording.Heading): Boolean {
+        // The server refuses a heading sample without an accuracy (contract section 4).
+        if (!SensorAccuracy.keepsHeading(h.accDeg)) return false
         if (h.t < 0 || heading.size >= MAX_SENSOR_SAMPLES) return false
         if (lastHeadingT != Long.MIN_VALUE && h.t - lastHeadingT < SENSOR_INTERVAL_MS) return false
         lastHeadingT = h.t

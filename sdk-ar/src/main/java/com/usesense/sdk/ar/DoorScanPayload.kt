@@ -60,7 +60,8 @@ internal object DoorScanPayload {
                 }
             }
             field("gps") {
-                arr(rec.gps.take(MAX_GPS)) { f ->
+                // A true fix without an accuracy is refused by the server: never sent.
+                arr(rec.gps.filter { SensorAccuracy.keepsFix(it.mock, it.accM) }.take(MAX_GPS)) { f ->
                     obj {
                         field("t") { raw(f.t.toString()) }
                         // A mocked fix carries no position (contract section 4).
@@ -75,11 +76,12 @@ internal object DoorScanPayload {
                 }
             }
             field("heading") {
-                arr(rec.heading) { h ->
+                // Likewise a heading sample without a compass accuracy.
+                arr(rec.heading.filter { SensorAccuracy.keepsHeading(it.accDeg) }) { h ->
                     obj {
                         field("t") { raw(h.t.toString()) }
                         field("deg") { num(h.deg, 1) }
-                        field("acc_deg") { numOrNull(h.accDeg, 1) }
+                        field("acc_deg") { num(h.accDeg!!, 1) }
                     }
                 }
             }
