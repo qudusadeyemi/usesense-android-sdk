@@ -61,7 +61,9 @@ import com.usesense.sdk.ui.compose.screens.IdTypeOption
 import com.usesense.sdk.ui.compose.screens.AddressCaptureScreen
 import com.usesense.sdk.ui.compose.screens.CheckInScreen
 import com.usesense.sdk.ui.compose.screens.CheckInScreenState
-import com.usesense.sdk.ui.compose.screens.DoorPhotoScreen
+import com.usesense.sdk.ui.compose.screens.DoorCaptureScreen
+import com.usesense.sdk.ui.compose.screens.DoorScanActions
+import com.usesense.sdk.ui.compose.screens.DoorScanScreenState
 import com.usesense.sdk.ui.compose.screens.DoorScreenActions
 import com.usesense.sdk.ui.compose.screens.DoorScreenState
 import com.usesense.sdk.ui.compose.screens.HeldPhoto
@@ -187,6 +189,14 @@ internal class FlowsActivity : ComponentActivity() {
         // host app declares the location permissions (the SDK does not). The
         // Human at Address kinds are announced on the same terms (RunnerCapabilities).
         client.capabilities = RunnerCapabilities.detect(this)
+        // ARCore may still be checking (UNKNOWN_CHECKING): ask again for up to 2 s, then announce the scan.
+        if (DoorScan.provider() != null && DoorScan.CAPABILITY !in client.capabilities) {
+            val app = applicationContext
+            lifecycleScope.launch {
+                val can = withContext(Dispatchers.IO) { runCatching { DoorScan.announceLater(app) }.getOrDefault(false) }
+                if (can) client.capabilities = RunnerCapabilities.detect(this@FlowsActivity)
+            }
+        }
 
         // What a recreated runner was in the middle of: the camera app writing
         // a photo, a photo not yet uploaded, and the form the person was on.
@@ -1934,6 +1944,7 @@ internal class FlowsActivity : ComponentActivity() {
         when (forKind) {
             CheckInCapture.CAPABILITY -> if (checkInState != null) runCheckInBurst()
             DoorPhotoCapture.CAPABILITY -> if (doorState != null) afterDoorPermissions()
+            DoorScan.CAPABILITY -> if (doorState != null) afterScanPermissions()
         }
     }
 
@@ -1996,6 +2007,9 @@ internal class FlowsActivity : ComponentActivity() {
         doorBursts.clear()
         doorDocumentIds.clear()
         doorCameraAsked = false
+        doorScanPending?.discard()
+        doorScanPending = null
+        doorScanBlock = null
     }
 
     /**
@@ -2339,9 +2353,273 @@ internal class FlowsActivity : ComponentActivity() {
             },
             continueWithout = { continueDoorWithoutCamera(state) },
         )
-        val v = ComposeView(this).apply { themedContent { DoorPhotoScreen(state, actions) } }
+        val scanActions = DoorScanActions(
+            startScan = { startScan() },
+            photos = { scanToPhotos(state, null) },
+            sendAgain = { doorScanPending?.let { sendScan(state, it) } },
+            scanAgain = { launchScan() },
+            done = {
+                removeDoorChrome()
+                render()
+            },
+        )
+        val v = ComposeView(this).apply { themedContent { DoorCaptureScreen(state, actions, scanActions) } }
         doorView = v
         addOverlay(v)
+        offerScan(state, action.scan, key)
+    }
+
+    // ── Door scan (Phase 2b): sdk-ar's AR screen, our consent, keyframes, answer ──
+
+    /** The finished scan not yet answered: sent again (same scan_id) after a lost response. */
+    private var doorScanPending: DoorScan.Finished? = null
+
+    /** The action's `scan` block while the scan is offered. */
+    private var doorScanBlock: DoorScanBlock? = null
+
+    /** The capability decided at this prompt (DR-5). */
+    private var doorScanCapability: DoorScan.Capability? = null
+
+    /** Scans of a step the server answered `rescan`, by step: the payload's `retry` (DR-8). */
+    private val doorScanRescans = HashMap<String, Int>()
+
+    private val scanDoor = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        onScanResult(result.resultCode, result.data)
+    }
+
+    /**
+     * Offers the scan when the action carries a scan block with retries left
+     * and sdk-ar says the phone can scan (contract sections 1 and 2): checked
+     * here, at prompt time, for at most 2 seconds. Otherwise the Phase 1
+     * photo screens are shown untouched.
+     */
+    private fun offerScan(state: DoorScreenState, block: DoorScanBlock?, key: String) {
+        val provider = DoorScan.provider() ?: return
+        if (block == null || block.retriesLeft <= 0) return
+        val scan = DoorScanScreenState()
+        state.scan = scan
+        doorScanBlock = block
+        val app = applicationContext
+        lifecycleScope.launch {
+            val cap = withContext(Dispatchers.IO) {
+                runCatching { DoorScan.capability(app, provider, DoorScan.installOffered(app)) }.getOrDefault(DoorScan.Capability(DoorScan.PHOTO))
+            }
+            if (doorState !== state || doorKey != key) return@launch
+            DoorScan.storeCapability(app, cap.value)
+            doorScanCapability = cap
+            if (DoorScan.offersScan(cap, block)) {
+                scan.needsDownload = cap.needsInstall
+                scan.stage = DoorScanScreenState.Stage.INTRO
+            } else {
+                state.scan = null
+            }
+        }
+    }
+
+    /** Our screen came first (PR-3): the consent, then the camera and location prompts, then the AR screen. */
+    private fun startScan() {
+        val state = doorState ?: return
+        val scan = state.scan ?: return
+        scan.notice = null
+        lifecycleScope.launch {
+            // The grant is on file before the camera prompt (contract section 3, FS2).
+            if (!recordConsentAwaited(DoorPhotoCapture.CONSENT_PURPOSE, DoorScan.COPY_VERSION, DoorPhotoCapture.CONSENT_SCREEN)) {
+                if (doorState === state) scan.notice = HaaRefusal.CONSENT_FAILED
+                return@launch
+            }
+            if (doorState !== state) return@launch
+            val missing = (listOf(android.Manifest.permission.CAMERA) + LocationFixer.requestable(this@FlowsActivity)).filterNot(::isGranted)
+            if (missing.isEmpty()) {
+                afterScanPermissions()
+            } else {
+                haaPermissionFor = DoorScan.CAPABILITY
+                requestHaaPermissions.launch(missing.toTypedArray())
+            }
+        }
+    }
+
+    private fun afterScanPermissions() {
+        val state = doorState ?: return
+        if (!isGranted(android.Manifest.permission.CAMERA)) {
+            scanToPhotos(state, "The scan needs the camera. You can take photos instead once the camera is allowed.")
+            return
+        }
+        launchScan()
+    }
+
+    private fun launchScan() {
+        val state = doorState ?: return
+        val scan = state.scan ?: return
+        val provider = DoorScan.provider() ?: return scanToPhotos(state, null)
+        val block = doorScanBlock ?: return scanToPhotos(state, null)
+        val install = doorScanCapability?.needsInstall == true
+        if (install) DoorScan.markInstallOffered(applicationContext)
+        val intent = runCatching { provider.scanIntent(this, block.request(install)) }.getOrNull()
+            ?: return scanToPhotos(state, DoorScan.fallbackText(com.usesense.sdk.door.DoorScanResult.FALLBACK_UNAVAILABLE))
+        scan.notice = null
+        scan.stage = DoorScanScreenState.Stage.SCANNING
+        runCatching { scanDoor.launch(intent) }.onFailure {
+            scanToPhotos(state, DoorScan.fallbackText(com.usesense.sdk.door.DoorScanResult.FALLBACK_UNAVAILABLE))
+        }
+    }
+
+    private fun onScanResult(resultCode: Int, data: Intent?) {
+        val state = doorState
+        val scan = state?.scan
+        if (state == null || scan == null) {
+            // The step went away while the AR screen was open: nothing is kept.
+            DoorScan.Finished.from(data, 0)?.discard()
+            return
+        }
+        if (resultCode != Activity.RESULT_OK) {
+            val reason = data?.getStringExtra(com.usesense.sdk.door.DoorScanResult.EXTRA_FALLBACK)
+            if (reason == null) {
+                // Back from the AR screen: the choice again.
+                scan.needsDownload = false
+                doorScanCapability = doorScanCapability?.copy(needsInstall = false)
+                scan.stage = DoorScanScreenState.Stage.INTRO
+            } else {
+                scanToPhotos(state, DoorScan.fallbackText(reason))
+            }
+            return
+        }
+        val finished = DoorScan.Finished.from(data, doorScanRescans[doorKey] ?: 0)
+            ?: return scanToPhotos(state, DoorScan.fallbackText(com.usesense.sdk.door.DoorScanResult.FALLBACK_UNAVAILABLE))
+        DoorScan.storeCapability(applicationContext, finished.capability)
+        doorScanPending?.discard()
+        doorScanPending = finished
+        sendScan(state, finished)
+    }
+
+    /** Photos from here on (DR-8, contract section 7): the Phase 1 screens, with [notice] when there is one. */
+    private fun scanToPhotos(state: DoorScreenState, notice: String?) {
+        doorScanPending?.discard()
+        doorScanPending = null
+        val scan = state.scan
+        if (scan != null) scan.showing = false
+        state.scan = null
+        state.stage = DoorScreenState.Stage.INTRO
+        state.notice = notice
+    }
+
+    /**
+     * Stores the three keyframes as `frontage` documents (captureMethod
+     * `scan_keyframe`), builds the payload, signs S with the run's device key
+     * (contract section 5) and advances. A lost response keeps the scan, with
+     * its scan_id, for "Send again".
+     */
+    private fun sendScan(state: DoorScreenState, finished: DoorScan.Finished) {
+        val scan = state.scan ?: return
+        val provider = DoorScan.provider() ?: return scanToPhotos(state, null)
+        scan.stage = DoorScanScreenState.Stage.SENDING
+        scan.notice = null
+        val scope = com.usesense.sdk.address.AddressDeviceKey.runScope(client.runId)
+        lifecycleScope.launch {
+            val prepared = DoorScan.prepare(
+                finished,
+                provider,
+                upload = { file -> uploadKeyframe(file) },
+                sign = { s -> com.usesense.sdk.address.AddressDeviceKey.sign(deviceKeyRegistry, scope, s) },
+            )
+            if (doorState !== state || doorScanPending !== finished) return@launch
+            when (prepared) {
+                is DoorScan.Prepared.Failed -> if (prepared.retryable) {
+                    scan.notice = "A photo from the scan could not be sent. Check your connection and try again."
+                    scan.stage = DoorScanScreenState.Stage.SEND_FAILED
+                } else {
+                    scanToPhotos(state, DoorScan.fallbackText(com.usesense.sdk.door.DoorScanResult.FALLBACK_UNAVAILABLE))
+                }
+                is DoorScan.Prepared.Ready -> advanceDoorScan(state, scan, finished, prepared.inputs)
+            }
+        }
+    }
+
+    private suspend fun uploadKeyframe(file: java.io.File): String? = try {
+        withContext(Dispatchers.IO) {
+            val upload = FrontagePhoto.prepareUpload(this@FlowsActivity, Uri.fromFile(file), DoorPhotoCapture.MAX_EDGE, DoorPhotoCapture.JPEG_QUALITY)
+                ?: return@withContext null
+            val res = client.uploadDocument(
+                data = Base64.encodeToString(upload.bytes, Base64.NO_WRAP),
+                mimeType = upload.mimeType,
+                side = "single",
+                documentType = DoorPhotoCapture.DOCUMENT_TYPE,
+                captureMethod = DoorScan.KEYFRAME_CAPTURE_METHOD,
+            )
+            res.documentId.takeIf { res.status != "failed" && it.isNotEmpty() }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        null
+    }
+
+    private suspend fun advanceDoorScan(state: DoorScreenState, scan: DoorScanScreenState, finished: DoorScan.Finished, inputs: JSONObject) {
+        val (next, body) = try {
+            withContext(Dispatchers.IO) { client.advanceWithBody(inputs) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FlowError) {
+            if (doorState !== state) return
+            when {
+                // DR-7: the scan is switched off for this phone or organisation.
+                DoorScan.isScanNotOffered(e) -> scanToPhotos(state, "Please take photos of the front instead.")
+                HaaRefusal.isRefusal(e) -> {
+                    val fresh = runCatching { withContext(Dispatchers.IO) { client.get() } }.getOrNull()
+                    if (fresh != null) view = fresh
+                    if (doorState !== state) return
+                    if (view?.pendingAction is PendingAction.CaptureDoor) {
+                        doorScanPending?.discard()
+                        doorScanPending = null
+                        scan.notice = HaaRefusal.doorText(e.serverCode)
+                        scan.stage = DoorScanScreenState.Stage.INTRO
+                    } else {
+                        removeDoorChrome()
+                        render()
+                    }
+                }
+                e.code == Code.NETWORK_UNAVAILABLE || e.code == Code.PROVIDER_UNAVAILABLE -> {
+                    scan.notice = "We could not send the scan. Check your connection and try again."
+                    scan.stage = DoorScanScreenState.Stage.SEND_FAILED
+                }
+                // A scan the server could not read: photos, as for any other scan failure.
+                e.code == Code.INVALID_INPUT -> scanToPhotos(state, "We could not use the scan. Please take photos of the front instead.")
+                else -> {
+                    removeDoorChrome()
+                    reportError(e)
+                }
+            }
+            return
+        } catch (e: Throwable) {
+            if (doorState !== state) return
+            scan.notice = "We could not send the scan. Check your connection and try again."
+            scan.stage = DoorScanScreenState.Stage.SEND_FAILED
+            return
+        }
+        view = next
+        fieldErrors = emptyMap()
+        invalidInputMessage = null
+        // Answered: the files on the phone are no longer needed (DR-9).
+        finished.discard()
+        if (doorScanPending === finished) doorScanPending = null
+        if (doorState !== state) {
+            render()
+            return
+        }
+        val answer = DoorScan.decodeAdvance(body)
+        if (answer == null) {
+            removeDoorChrome()
+            render()
+            return
+        }
+        val key = doorKey
+        if (answer.outcome == DoorScan.OUTCOME_RESCAN && key != null) doorScanRescans[key] = (doorScanRescans[key] ?: 0) + 1
+        val stillDoor = next.pendingAction is PendingAction.CaptureDoor
+        (next.pendingAction as? PendingAction.CaptureDoor)?.scan?.let { doorScanBlock = it }
+        scan.resultText = DoorScan.answerText(answer)
+        scan.resultGood = answer.outcome == DoorScan.OUTCOME_ACCEPTED
+        scan.canScanAgain = answer.canScanAgain && stillDoor
+        scan.photosNext = answer.photosNext && stillDoor
+        scan.stage = DoorScanScreenState.Stage.RESULT
     }
 
     /** After our screen (PR-3): the consent, then the camera and location prompts. */
