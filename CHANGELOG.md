@@ -6,6 +6,49 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Human at Address Phase 2b: the door scan
+
+- **New optional module `ai.usesense:sdk-ar`** (same group and version as the
+  SDK): the door scan on ARCore. Add it next to `ai.usesense:sdk` to offer the
+  scan; without it nothing changes and the door step takes photos. Its manifest
+  declares ARCore `optional` and the camera, AR, barometer and compass features
+  not required, so the Play listing keeps every phone. Size, Play listing and
+  Data safety notes: docs/door-scan.md.
+- The core SDK never links ARCore. It defines `com.usesense.sdk.door.DoorScanProvider`
+  and finds the module at runtime (`META-INF/services`, else the class name).
+  Not an API for host apps: there is no code to write.
+- Capability (DR-5): `scan_depth`, `scan` or `photo`, decided at prompt time
+  (ARCore availability, waiting at most 2 s on `UNKNOWN_CHECKING`; ARCore to
+  install is offered once behind "needs a short download"; depth from
+  `Session.isDepthModeSupported(AUTOMATIC)`) and sent with the scan answer.
+  `door_scan_v1` is announced next to `door_photo_v1` only with the module and a
+  phone that can scan.
+- The in-run door step offers the scan when the action carries a `scan` block
+  with `retries_left` above 0, records `address.door_capture` before the camera
+  prompt, stores the three keyframes as `frontage` documents with
+  `captureMethod: "scan_keyframe"`, signs the scan with the Phase 1 device key
+  (`scan_attestation`, kind `device_key`) and advances with
+  `{capability, scan, scan_attestation?}`. It reads the server's `door` answer
+  (`accepted`, `rescan` with `retries_left`, `replay_suspected`, `photos_only`);
+  409 `scan_not_offered` and every failure fall back to photos. A lost response
+  is sent again with the same `scan_id` and text.
+- Out of a run, the progress screen offers "Capture the front now" when the
+  check waits for the door capture: the scan or photos, sent to
+  `POST /v1/address/windows/:id/frontage-uploads` and
+  `POST /v1/address/windows/:id/door-captures` with the check's token.
+- `PendingAction.CaptureDoor` gains `scan: DoorScanBlock?` (defaulted, so
+  existing calls compile). Phase 1 photo behaviour is unchanged when no scan is
+  offered.
+- The payload carries `device: {platform, manufacturer, model, os}` for the
+  per-model switch, and without depth `depth.range_m` is the spread of the
+  tracked planes and feature points from the camera at the door.
+- Wording ships for every door message key (`door.scan_accepted`,
+  `door.scan_received`, `door.scan_retry.<check>`, `door.scan_retry.limits`,
+  `door.scan_photos_only`, `door.photos_received`, `door.camera_unavailable`),
+  with a generic line for a key this SDK does not know. `retries_left` is read
+  as at most 2.
+- No copy says or implies that images are blurred or anonymised.
+
 ### Human at Address Phase 2: background observation
 
 - **No permission is merged for observation**: the SDK's manifest declares
