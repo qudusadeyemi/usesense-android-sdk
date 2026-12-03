@@ -2073,7 +2073,7 @@ internal class FlowsActivity : ComponentActivity() {
         return false
     }
 
-    // ── Agent visit (Human at Address Phase 3, visit_v1) ──────────────────────
+    // ── Agent visit (Human at Address Phase 3, agent_visit_v1) ──────────────────────
 
     private var visitState: VisitScreenState? = null
     private var visitKey: String? = null
@@ -2109,10 +2109,19 @@ internal class FlowsActivity : ComponentActivity() {
         val copy = addressCopy()
         val v = ComposeView(this).apply {
             themedContent {
-                com.usesense.sdk.ui.compose.screens.VisitScreen(state, copy, onSubmit = { submitVisit(state, copy) }, onContinue = {
-                    removeVisitChrome()
-                    render()
-                })
+                com.usesense.sdk.ui.compose.screens.VisitScreen(
+                    state,
+                    copy,
+                    onSubmit = { submitVisit(state, copy) },
+                    onContinue = {
+                        val reread = state.cancelled
+                        removeVisitChrome()
+                        // A cancelled visit resolves the step: read the run again.
+                        if (reread) lifecycleScope.launch { load() } else render()
+                    },
+                    onSaveChange = { changeVisit(state, copy) },
+                    onCancelVisit = { cancelVisit(state, copy) },
+                )
             }
         }
         visitView = v
@@ -2167,9 +2176,63 @@ internal class FlowsActivity : ComponentActivity() {
             if (state.wantsVisit && next.pendingAction !is PendingAction.CaptureVisit) {
                 // 12.2 "Booked": what happens next, before the run moves on.
                 state.busy = false
+                state.visitId = next.addressVisitId
                 state.booked = true
             } else {
                 render()
+            }
+        }
+    }
+
+    /** New times for the booked visit, under the run's token (SDK gaps section 5). */
+    private fun changeVisit(state: VisitScreenState, copy: com.usesense.sdk.address.AddressCopy) {
+        val visitId = state.visitId ?: return
+        if (state.busy) return
+        val errs = VisitCapture.changeErrors(state, copy)
+        state.errors.clear()
+        state.errors.putAll(errs)
+        if (errs.isNotEmpty()) return
+        val band = state.band ?: return
+        val days = state.config.days.filter { it in state.days }
+        state.busy = true
+        lifecycleScope.launch {
+            val ok = try {
+                withContext(Dispatchers.IO) { client.changeVisit(visitId, days, band) }
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                state.changeMessage = copy.t(com.usesense.sdk.address.VisitChange.refusalKey(e))
+                false
+            }
+            state.busy = false
+            if (ok) {
+                state.changing = false
+                state.changeMessage = copy.t("address.visit.change.saved")
+            }
+        }
+    }
+
+    /** The person cancels the booked visit (12.1 `cancelled`, reason customer). */
+    private fun cancelVisit(state: VisitScreenState, copy: com.usesense.sdk.address.AddressCopy) {
+        val visitId = state.visitId ?: return
+        if (state.busy) return
+        state.busy = true
+        lifecycleScope.launch {
+            val ok = try {
+                withContext(Dispatchers.IO) { client.cancelVisit(visitId) }
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                state.changeMessage = copy.t(com.usesense.sdk.address.VisitChange.refusalKey(e))
+                false
+            }
+            state.busy = false
+            if (ok) {
+                state.cancelled = true
+                state.changing = false
+                state.changeMessage = null
             }
         }
     }

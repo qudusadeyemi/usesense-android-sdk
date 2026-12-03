@@ -31,7 +31,7 @@ import org.robolectric.shadows.ShadowChoreographer
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * The agent visit kind (visit_v1) and "This is wrong" on the result screen,
+ * The agent visit kind (agent_visit_v1) and "This is wrong" on the result screen,
  * in the real runner Activity against a mock server.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -47,6 +47,8 @@ class FlowsActivityVisitDisputeTest {
     @Volatile private var onAdvance: () -> MockResponse = { ok(view("next", """{"kind":"capture","capture":"form","fields":["x"]}""")) }
     @Volatile private var consentStatus = 204
     @Volatile private var disputeAnswer: MockResponse = MockResponse().setResponseCode(201).setBody("""{"dispute_id":"d1","status":"open","requested_evidence":[],"due_at":"2026-12-10T00:00:00Z"}""")
+
+    @Volatile private var visitAnswer: MockResponse = MockResponse().setBody("""{"visit_id":"vis_1","status":"awaiting_authorisation","availability":{"days":["2026-12-07"],"band":"morning"},"attempt":1,"booked_at":null,"closed_reason":null}""")
 
     private fun ok(body: String) = MockResponse().setResponseCode(200).setBody(body)
 
@@ -76,6 +78,7 @@ class FlowsActivityVisitDisputeTest {
                         bare.endsWith("/advance") -> onAdvance()
                         bare.endsWith("/address/consents") -> MockResponse().setResponseCode(consentStatus)
                         bare.endsWith("/address/disputes") -> disputeAnswer
+                        bare.contains("/address/visits/") -> visitAnswer
                         else -> ok(currentView)
                     }
                 }
@@ -126,10 +129,12 @@ class FlowsActivityVisitDisputeTest {
     // ── Visit ────────────────────────────────────────────────────────────────
 
     @Test
-    fun `visit_v1 is announced, and the screen records the consent before it advances with the times`() {
+    fun `agent_visit_v1 is announced and visit_v1 is not, and the screen records the consent before it advances with the times`() {
         val activity = launch().get()
         waitFor("the visit screen") { activity.read<VisitScreenState>("visitState") != null }
-        assertTrue("visit_v1 announced (SDK-5)", requests.first().second.substringAfter("caps=").split(',', '&').contains("visit_v1"))
+        val caps = requests.first().second.substringAfter("caps=").substringBefore('&').split(',')
+        assertTrue("agent_visit_v1 announced (SDK-5)", "agent_visit_v1" in caps)
+        assertFalse("visit_v1 is the Phase 2 observation capability, not these screens", "visit_v1" in caps)
         val s = activity.read<VisitScreenState>("visitState")!!
 
         activity.submitVisit(s)
@@ -272,5 +277,71 @@ class FlowsActivityVisitDisputeTest {
         val activity = launch().get()
         waitFor("the result") { recorder.events.isNotEmpty() }
         assertTrue(activity.isFinishing)
+    }
+
+    // ── Change or cancel (SDK gaps section 5) ───────────────────────────────
+
+    private fun bookedWithVisit(): Pair<FlowsActivity, VisitScreenState> {
+        onAdvance = { ok(view("wait", null, stepRuns = """[{"stepId":"visit","toolId":"residency_agent_visit","verdict":null,"signals":{"address":{"visit":{"id":"vis_1","status":"awaiting_authorisation"}}}}]""")) }
+        val activity = launch().get()
+        waitFor("the visit screen") { activity.read<VisitScreenState>("visitState") != null }
+        val s = activity.read<VisitScreenState>("visitState")!!
+        s.toggleDay("2026-12-04"); s.band = "morning"; s.agreed = true
+        activity.submitVisit(s)
+        waitFor("the booked screen") { s.booked }
+        return activity to s
+    }
+
+    private fun FlowsActivity.visitCall(name: String, s: VisitScreenState) {
+        FlowsActivity::class.java.getDeclaredMethod(name, VisitScreenState::class.java, AddressCopy::class.java)
+            .apply { isAccessible = true }.invoke(this, s, AddressCopy(null))
+    }
+
+    @Test
+    fun `the booked visit's times change under the run token`() {
+        val (activity, s) = bookedWithVisit()
+        assertEquals("vis_1", s.visitId)
+        s.changing = true
+        s.toggleDay("2026-12-04")
+        s.toggleDay("2026-12-09")
+        s.toggleDay("2026-12-07")
+        s.band = "evening"
+        activity.visitCall("changeVisit", s)
+        waitFor("saved") { s.changeMessage != null && !s.busy }
+        assertEquals("Your new times are saved.", s.changeMessage)
+        assertFalse(s.changing)
+        val r = requests.single { it.second.contains("/address/visits/") }
+        assertEquals("/v1/sdk/flow-runs/fr_1/address/visits/vis_1/availability", r.second.substringBefore('?'))
+        assertEquals("""{"availability":{"days":["2026-12-07","2026-12-09"],"band":"evening"}}""", r.third)
+    }
+
+    @Test
+    fun `a visit the provider already has cannot change, and can still be cancelled`() {
+        val (activity, s) = bookedWithVisit()
+        s.changing = true
+        visitAnswer = MockResponse().setResponseCode(409).setBody("""{"error":"booked","code":"visit_already_booked"}""")
+        activity.visitCall("changeVisit", s)
+        waitFor("refused") { s.changeMessage != null && !s.busy }
+        assertEquals(AddressCopy(null).t("address.visit.change.already_booked"), s.changeMessage)
+        assertTrue("still on change or cancel", s.changing)
+
+        visitAnswer = MockResponse().setBody("""{"visit_id":"vis_1","status":"cancelled","closed_reason":"customer"}""")
+        activity.visitCall("cancelVisit", s)
+        waitFor("cancelled") { s.cancelled }
+        assertTrue(requests.any { it.second.substringBefore('?') == "/v1/sdk/flow-runs/fr_1/address/visits/vis_1/cancel" })
+        assertFalse(s.changing)
+    }
+
+    @Test
+    fun `without a visit id there is no change or cancel`() {
+        val activity = launch().get()
+        waitFor("the visit screen") { activity.read<VisitScreenState>("visitState") != null }
+        val s = activity.read<VisitScreenState>("visitState")!!
+        s.toggleDay("2026-12-04"); s.band = "morning"; s.agreed = true
+        activity.submitVisit(s)
+        waitFor("the booked screen") { s.booked }
+        assertNull(s.visitId)
+        activity.visitCall("changeVisit", s)
+        assertTrue(requests.none { it.second.contains("/address/visits/") })
     }
 }

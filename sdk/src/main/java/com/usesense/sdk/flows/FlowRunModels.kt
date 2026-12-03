@@ -345,7 +345,7 @@ sealed class PendingAction {
     data class Observation(val stepId: String?, val windowId: String?, val config: ObservationActionConfig) : PendingAction()
 
     /**
-     * Agent visit availability (`visit_v1`, Human at Address Phase 3, AV-21):
+     * Agent visit availability (`agent_visit_v1`, Human at Address Phase 3, AV-21):
      * the days and time of day the person is usually at the address, the
      * consent to share them with the agent, and what to expect. Only sent to
      * a client that announced the capability; others get the server's form.
@@ -464,7 +464,7 @@ sealed class PendingAction {
                     }
                     // haa-phase2-contract.md section 1: the canonical shape of the observation action.
                     "observation" -> observation(raw)
-                    // Phase 3 contract: the agent visit screens (visit_v1).
+                    // Phase 3 contract: the agent visit screens (agent_visit_v1).
                     "visit" -> CaptureVisit(VisitCaptureConfig.decode(raw))
                     else -> Unsupported(kind = "capture:$capture", reason = "Unknown capture variant: $capture")
                 }
@@ -556,6 +556,9 @@ data class FlowRunView(
      */
     internal var addressDisputable: com.usesense.sdk.address.AddressStepResults.Disputable? = null
 
+    /** The run's agent visit (`signals.address.visit.id` of its step), for "Change or cancel". Not part of equals. */
+    internal var addressVisitId: String? = null
+
     companion object {
         fun decode(json: JSONObject): FlowRunView {
             val run = json.optJSONObject("flowRun")
@@ -579,7 +582,10 @@ data class FlowRunView(
                         copy = it.optJSONObject("copy")?.let(FlowCopy::decode),
                     )
                 },
-            ).apply { addressDisputable = com.usesense.sdk.address.AddressStepResults.disputable(json.optJSONArray("stepRuns")) }
+            ).apply {
+                addressDisputable = com.usesense.sdk.address.AddressStepResults.disputable(json.optJSONArray("stepRuns"))
+                addressVisitId = com.usesense.sdk.address.AddressStepResults.visitId(json.optJSONArray("stepRuns"))
+            }
         }
     }
 }

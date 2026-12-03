@@ -71,13 +71,13 @@ class AddressCaptureTest {
 
     @Test
     fun `each kind is announced only when it can work in the host`() {
-        assertEquals(listOf("device_signals_v1", "address_capture_v1", "visit_v1"), RunnerCapabilities.of(false, true, true))
+        assertEquals(listOf("device_signals_v1", "address_capture_v1", "agent_visit_v1"), RunnerCapabilities.of(false, true, true))
         assertEquals(
-            listOf("device_signals_v1", "location_v1", "address_capture_v1", "visit_v1", "check_in_v1", "door_photo_v1"),
+            listOf("device_signals_v1", "location_v1", "address_capture_v1", "agent_visit_v1", "check_in_v1", "door_photo_v1"),
             RunnerCapabilities.of(true, true, true),
         )
-        assertEquals(listOf("device_signals_v1", "location_v1", "address_capture_v1", "visit_v1", "door_photo_v1"), RunnerCapabilities.of(true, false, true))
-        assertEquals(listOf("device_signals_v1", "location_v1", "address_capture_v1", "visit_v1", "check_in_v1"), RunnerCapabilities.of(true, true, false))
+        assertEquals(listOf("device_signals_v1", "location_v1", "address_capture_v1", "agent_visit_v1", "door_photo_v1"), RunnerCapabilities.of(true, false, true))
+        assertEquals(listOf("device_signals_v1", "location_v1", "address_capture_v1", "agent_visit_v1", "check_in_v1"), RunnerCapabilities.of(true, true, false))
     }
 
     @Test

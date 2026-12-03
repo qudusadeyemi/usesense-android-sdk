@@ -284,6 +284,18 @@ class FlowsClient(
     internal fun openAddressDispute(claimId: String, explanation: String, statement: String?): JSONObject =
         send(request("POST", "/address/disputes", com.usesense.sdk.address.AddressDispute.runBody(claimId, explanation, statement)))
 
+    /**
+     * "Change or cancel" on a booked visit in the run (SDK gaps section 5):
+     * `POST /v1/sdk/flow-runs/{id}/address/visits/{visitId}/availability`
+     * with `{availability: {days, band}}`. 409 `visit_already_booked` throws.
+     */
+    internal fun changeVisit(visitId: String, days: List<String>, band: String): JSONObject =
+        send(request("POST", "/address/visits/${enc(visitId)}/availability", com.usesense.sdk.address.VisitChange.body(days, band)))
+
+    /** `POST /v1/sdk/flow-runs/{id}/address/visits/{visitId}/cancel`, the customer's cancel. */
+    internal fun cancelVisit(visitId: String): JSONObject =
+        send(request("POST", "/address/visits/${enc(visitId)}/cancel", JSONObject()))
+
     /** As [send], for a route that answers 204 with no body. */
     /** The run's id: the device key's registration scope. */
     internal val runId: String get() = flowRunId

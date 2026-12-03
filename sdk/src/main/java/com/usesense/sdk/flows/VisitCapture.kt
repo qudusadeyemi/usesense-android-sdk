@@ -11,7 +11,7 @@ import org.json.JSONObject
 /**
  * The `visit` capture kind (HaA spec 12.2, AV-21; Phase 3 contract "SDK
  * capture kind `visit`"): when the person is usually at the address, so an
- * agent can come. Announced as `visit_v1`; a client without it gets the
+ * agent can come. Announced as `agent_visit_v1`; a client without it gets the
  * server's form fallback instead, so this kind is never served to an SDK
  * that cannot draw it (SDK-5).
  *
@@ -85,6 +85,15 @@ internal class VisitScreenState(val config: VisitCaptureConfig) {
     /** Shown after the times were accepted: what happens next (12.2 "Booked"). */
     var booked by mutableStateOf(false)
 
+    /** The booked visit's id (`signals.address.visit.id`), when the server gave it: "Change or cancel" needs it. */
+    var visitId by mutableStateOf<String?>(null)
+    /** "Change or cancel" is open on the booked screen. */
+    var changing by mutableStateOf(false)
+    /** The visit was cancelled by the person. */
+    var cancelled by mutableStateOf(false)
+    /** What the last change or cancel did, in words. */
+    var changeMessage by mutableStateOf<String?>(null)
+
     val wantsVisit: Boolean get() = choice == VisitCapture.CHOICE_VISIT
 
     fun toggleDay(day: String) {
@@ -94,7 +103,12 @@ internal class VisitScreenState(val config: VisitCaptureConfig) {
 }
 
 internal object VisitCapture {
-    const val CAPABILITY = "visit_v1"
+    /**
+     * The visit screens' capability (renamed from `visit_v1`, which keeps
+     * only its Phase 2 observation meaning and is never announced for these
+     * screens).
+     */
+    const val CAPABILITY = "agent_visit_v1"
     const val CONSENT_PURPOSE = "address.agent_visit"
     const val CONSENT_TEXT_VERSION = "visit_consent_v1"
     const val CONSENT_SCREEN = "visit.availability"
@@ -145,6 +159,13 @@ internal object VisitCapture {
         if (s.config.needsPhone) out.put(PHONE, s.phone.trim())
         s.directions.trim().take(DIRECTIONS_MAX).takeIf { it.isNotEmpty() }?.let { out.put(DIRECTIONS, it) }
         return out
+    }
+
+    /** Checks for new times: a day and a band. Empty when they may be sent. */
+    @JvmStatic
+    fun changeErrors(s: VisitScreenState, copy: AddressCopy): Map<String, String> = buildMap {
+        if (s.days.none { it in s.config.days }) put(DAYS, copy.t("address.visit.error.days"))
+        if (s.band == null || s.band !in s.config.bands) put(BAND, copy.t("address.visit.error.band"))
     }
 
     /** True when the consent must be on file before the advance: only a visit shares anything. */

@@ -35,18 +35,59 @@ private fun SubHeading(text: String) {
  * times. "Another way" sends nothing to share, so it asks for no consent.
  */
 @Composable
-internal fun VisitScreen(s: VisitScreenState, copy: AddressCopy, onSubmit: () -> Unit, onContinue: () -> Unit) {
+internal fun VisitScreen(
+    s: VisitScreenState,
+    copy: AddressCopy,
+    onSubmit: () -> Unit,
+    onContinue: () -> Unit,
+    onSaveChange: () -> Unit = {},
+    onCancelVisit: () -> Unit = {},
+) {
     val cfg = s.config
+    if (s.booked && s.changing && !s.cancelled) {
+        // "Change or cancel" (SDK gaps section 5): new times, or cancel. No confirm dialog.
+        HaaScreen(
+            screenKey = "visit_change",
+            title = copy.t("address.visit.change.title"),
+            primaryText = copy.t("address.visit.change.save"),
+            onPrimary = onSaveChange,
+            busy = s.busy,
+            notice = s.changeMessage,
+            backText = copy.t("address.visit.change.back"),
+            onBack = { s.changing = false; s.changeMessage = null },
+            secondaryText = copy.t("address.visit.change.cancel"),
+            onSecondary = onCancelVisit,
+        ) {
+            HaaGroupLabel(copy.t("address.visit.days"), copy.t("address.visit.days_hint"))
+            cfg.days.forEach { day -> HaaCheck(VisitCapture.dayLabel(day), day in s.days, { s.toggleDay(day) }) }
+            HaaError(s.errors[VisitCapture.DAYS])
+            Spacer(Modifier.height(14.dp))
+            HaaGroupLabel(copy.t("address.visit.band"))
+            cfg.bands.forEach { band ->
+                HaaChoice(copy.t("address.visit.band.$band"), s.band == band, { s.band = band; s.errors.remove(VisitCapture.BAND) })
+            }
+            HaaError(s.errors[VisitCapture.BAND])
+        }
+        return
+    }
     if (s.booked) {
         HaaScreen(
-            screenKey = "visit_booked",
-            title = copy.t("address.visit.booked_title"),
+            screenKey = "visit_booked_${s.cancelled}",
+            title = if (s.cancelled) copy.t("address.visit.change.cancelled") else copy.t("address.visit.booked_title"),
             primaryText = copy.t("address.visit.continue"),
             onPrimary = onContinue,
+            secondaryText = if (s.visitId != null && !s.cancelled) copy.t("address.visit.change.action") else null,
+            onSecondary = if (s.visitId != null && !s.cancelled) ({ s.changing = true; s.changeMessage = null }) else null,
         ) {
-            HaaBody(copy.t("address.visit.booked_body", "days" to cfg.workingDays.toString()))
-            Spacer(Modifier.height(10.dp))
-            HaaBody(copy.t("address.visit.booked_safety"))
+            s.changeMessage?.let {
+                HaaStatus(it, good = true)
+                Spacer(Modifier.height(10.dp))
+            }
+            if (!s.cancelled) {
+                HaaBody(copy.t("address.visit.booked_body", "days" to cfg.workingDays.toString()))
+                Spacer(Modifier.height(10.dp))
+                HaaBody(copy.t("address.visit.booked_safety"))
+            }
         }
         return
     }
