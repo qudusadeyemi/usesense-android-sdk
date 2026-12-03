@@ -26,6 +26,9 @@ import java.util.UUID
  *   DR-15), and a rear camera.
  * - `door_scan_v1` (Phase 2b): as `door_photo_v1`, and the optional
  *   `ai.usesense:sdk-ar` module is present and the phone can scan (DoorScan).
+ * - `agent_visit_v1` (Phase 3, AV-21; `visit_v1` is the Phase 2 observation
+ *   capability, never announced for these screens): always. The availability screen needs no
+ *   permission or hardware.
  * - `residency_observation_v1` (Phase 2), with `radio_wifi_v1`,
  *   `radio_cell_v1`, `activity_v1` and `pressure_v1` when the phone has
  *   them: location as above, ACCESS_BACKGROUND_LOCATION declared by the
@@ -47,6 +50,7 @@ internal object RunnerCapabilities {
         addAll(DeviceTrustSignals.RUNNER_CAPABILITIES)
         if (locationSupported) add(LocationCapture.CAPABILITY)
         add(AddressCapture.CAPABILITY)
+        add(VisitCapture.CAPABILITY)
         if (locationSupported && frontCamera) add(CheckInCapture.CAPABILITY)
         if (locationSupported && rearCamera) add(DoorPhotoCapture.CAPABILITY)
         // Phase 2b: only with the sdk-ar module and a phone that can scan, next to (never instead of) photos.

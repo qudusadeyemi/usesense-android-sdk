@@ -87,7 +87,7 @@ internal object AddressDefaults {
 }
 
 /**
- * `<deep_link_scheme>://prompt?n=&a=&w=&c=&code=` (contract, "Reminder links
+ * `<deep_link_scheme>://prompt?n=&a=&w=&c=&code=&k=&r=&v=` (contract, "Reminder links
  * and the token exchange", decided D2): each organisation has its own scheme,
  * which the host app registers and gives the SDK. Ids and a one-time exchange
  * code only; never a token. [scheme] is the scheme the link arrived on; the
@@ -100,6 +100,12 @@ internal data class AddressDeepLink(
     val claimId: String?,
     val exchangeCode: String?,
     val scheme: String? = null,
+    /** `k=`: what an evidence request or a dispute asks for (`check_in`, `re_enter_address`, `document`, `agent_visit`, `which_is_right`). */
+    val requestedKind: String? = null,
+    /** `r=`: that request's id. */
+    val requestId: String? = null,
+    /** `v=`: the agent visit the message is about. */
+    val visitId: String? = null,
 ) {
     companion object {
         const val HOST = "prompt"
@@ -122,6 +128,9 @@ internal data class AddressDeepLink(
                 claimId = q("c", ID),
                 exchangeCode = q("code", CODE),
                 scheme = scheme,
+                requestedKind = q("k", ID)?.takeIf { it in ClaimPrompt.REQUESTED_KINDS },
+                requestId = q("r", ID),
+                visitId = q("v", ID),
             )
         }
     }

@@ -404,6 +404,14 @@ internal class FlowsActivity : ComponentActivity() {
             return
         }
         if (FlowRunSettlement.isSettled(v)) {
+            val disputable = v.addressDisputable
+            if (v.state == FlowRunState.COMPLETED && disputable != null) {
+                // An address step resolved review or reject: the person may say it is wrong
+                // (Phase 4). Report now (once) and keep the result screen up until they close it.
+                reportSuccess(FlowRunSettlement.resultFor(v), finishActivity = false)
+                showAddressResultScreen(v, disputable)
+                return
+            }
             reportSuccess(FlowRunSettlement.resultFor(v))
             return
         }
@@ -430,6 +438,7 @@ internal class FlowsActivity : ComponentActivity() {
             is PendingAction.CaptureCheckIn -> installCheckInSurface(action)
             is PendingAction.CaptureDoor -> installDoorSurface(action)
             is PendingAction.Observation -> launchObservationSetup(action)
+            is PendingAction.CaptureVisit -> installVisitSurface(action)
             is PendingAction.Info -> installInfoSurface(action.info)
             is PendingAction.RedirectToConsent -> launchConsent(action.consentUrl)
             // Unreachable (isAwaitingReview above), kept for an exhaustive when.
@@ -495,6 +504,8 @@ internal class FlowsActivity : ComponentActivity() {
     private fun showReviewScreen() {
         val c = mergedCopy()
         val (title, body) = FlowRunSettlement.reviewScreenCopy(c)
+        val disputable = view?.addressDisputable
+        val copy = addressCopy()
         showStatusView {
             FlowResultScreen(
                 kind = FlowResultKind.Review,
@@ -504,6 +515,39 @@ internal class FlowsActivity : ComponentActivity() {
                 logoUrl = brandLogo(),
                 reviewTitle = title,
                 reviewBody = body,
+                secondaryText = disputable?.let { copy.t("address.dispute.action") },
+                onSecondary = disputable?.let { d -> { openDispute(d) } },
+            )
+        }
+    }
+
+    /**
+     * A completed run whose address step resolved review or reject: the
+     * result, and "This is wrong" as the secondary action (Phase 4 contract).
+     */
+    private fun showAddressResultScreen(v: FlowRunView, disputable: com.usesense.sdk.address.AddressStepResults.Disputable) {
+        val c = mergedCopy()
+        val copy = addressCopy()
+        val kind = when (v.outcome) {
+            FlowOutcome.APPROVE -> FlowResultKind.Success
+            FlowOutcome.MANUAL_REVIEW -> FlowResultKind.Review
+            else -> FlowResultKind.NotVerified
+        }
+        showStatusView {
+            FlowResultScreen(
+                kind = kind,
+                continueText = text(c?.buttons?.continueLabel, "Done"),
+                onContinue = { finish() },
+                displayName = brandName(),
+                logoUrl = brandLogo(),
+                successTitle = text(c?.result?.successTitle, "Verification complete"),
+                successBody = text(c?.result?.successBody, "Thank you. You can close this page."),
+                reviewTitle = text(c?.result?.reviewTitle, "Under review"),
+                reviewBody = text(c?.result?.reviewBody, "Your details are being reviewed."),
+                notVerifiedTitle = text(c?.result?.notVerifiedTitle, "Not verified"),
+                notVerifiedBody = text(c?.result?.notVerifiedBody, "We could not complete your verification."),
+                secondaryText = copy.t("address.dispute.action"),
+                onSecondary = { openDispute(disputable) },
             )
         }
     }
@@ -1957,6 +2001,7 @@ internal class FlowsActivity : ComponentActivity() {
         if (keep !is PendingAction.CaptureAddress) removeAddressChrome()
         if (keep !is PendingAction.CaptureCheckIn) removeCheckInChrome()
         if (keep !is PendingAction.CaptureDoor) removeDoorChrome()
+        if (keep !is PendingAction.CaptureVisit) removeVisitChrome()
     }
 
     /**
@@ -2026,6 +2071,221 @@ internal class FlowsActivity : ComponentActivity() {
             if (ok) return true
         }
         return false
+    }
+
+    // ── Agent visit (Human at Address Phase 3, agent_visit_v1) ──────────────────────
+
+    private var visitState: VisitScreenState? = null
+    private var visitKey: String? = null
+    private var visitView: ComposeView? = null
+
+    /** The run's copy for the address screens: `copy.capture.address` (NT-5). */
+    private fun addressCopy(): com.usesense.sdk.address.AddressCopy = com.usesense.sdk.address.AddressCopy(mergedCopy()?.capture)
+
+    private fun removeVisitChrome() {
+        visitView?.let { root.removeView(it) }
+        visitView = null
+        visitState = null
+        visitKey = null
+    }
+
+    /**
+     * The visit screen (AV-21). The same step served again (the server
+     * still needs something) keeps what the person chose unless the step's
+     * settings changed.
+     */
+    private fun installVisitSurface(action: PendingAction.CaptureVisit) {
+        val key = FormSurface.key("visit", view?.cursorStepId)
+        val existing = visitState
+        if (existing != null && visitKey == key && existing.config == action.config && !existing.booked) {
+            existing.busy = false
+            return
+        }
+        removeVisitChrome()
+        removeFormChrome()
+        val state = VisitScreenState(action.config)
+        visitState = state
+        visitKey = key
+        val copy = addressCopy()
+        val v = ComposeView(this).apply {
+            themedContent {
+                com.usesense.sdk.ui.compose.screens.VisitScreen(
+                    state,
+                    copy,
+                    onSubmit = { submitVisit(state, copy) },
+                    onContinue = {
+                        val reread = state.cancelled
+                        removeVisitChrome()
+                        // A cancelled visit resolves the step: read the run again.
+                        if (reread) lifecycleScope.launch { load() } else render()
+                    },
+                    onSaveChange = { changeVisit(state, copy) },
+                    onCancelVisit = { cancelVisit(state, copy) },
+                )
+            }
+        }
+        visitView = v
+        addOverlay(v)
+    }
+
+    /**
+     * Checks the screen, records the `address.agent_visit` consent and waits
+     * for it (the contract: native clients record it first, through the
+     * run's consent route), then advances with the times. The phone number
+     * goes only in the advance body and is never logged. "Another way"
+     * shares nothing, so no consent is recorded for it.
+     */
+    private fun submitVisit(state: VisitScreenState, copy: com.usesense.sdk.address.AddressCopy) {
+        if (state.busy) return
+        val errs = VisitCapture.errors(state, copy)
+        state.errors.clear()
+        state.errors.putAll(errs)
+        state.notice = null
+        if (errs.isNotEmpty()) return
+        state.busy = true
+        lifecycleScope.launch {
+            if (VisitCapture.needsConsent(state)) {
+                val cfg = state.config
+                if (!recordConsentAwaited(cfg.consentPurpose, cfg.consentTextVersion, cfg.consentScreenId)) {
+                    state.busy = false
+                    state.notice = copy.t("address.visit.error.consent_failed")
+                    return@launch
+                }
+            }
+            val next = try {
+                withContext(Dispatchers.IO) { client.advance(VisitCapture.encodeInputs(state)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: FlowError) {
+                state.busy = false
+                if (e.code == Code.INVALID_INPUT) {
+                    state.errors.putAll(e.details)
+                    state.notice = e.message
+                } else {
+                    reportError(e)
+                }
+                return@launch
+            } catch (e: Throwable) {
+                reportError(FlowError(Code.UNKNOWN, e.message ?: "Unknown error"))
+                return@launch
+            }
+            view = next
+            fieldErrors = emptyMap()
+            invalidInputMessage = null
+            if (visitState !== state) return@launch
+            if (state.wantsVisit && next.pendingAction !is PendingAction.CaptureVisit) {
+                // 12.2 "Booked": what happens next, before the run moves on.
+                state.busy = false
+                state.visitId = next.addressVisitId
+                state.booked = true
+            } else {
+                render()
+            }
+        }
+    }
+
+    /** New times for the booked visit, under the run's token (SDK gaps section 5). */
+    private fun changeVisit(state: VisitScreenState, copy: com.usesense.sdk.address.AddressCopy) {
+        val visitId = state.visitId ?: return
+        if (state.busy) return
+        val errs = VisitCapture.changeErrors(state, copy)
+        state.errors.clear()
+        state.errors.putAll(errs)
+        if (errs.isNotEmpty()) return
+        val band = state.band ?: return
+        val days = state.config.days.filter { it in state.days }
+        state.busy = true
+        lifecycleScope.launch {
+            val ok = try {
+                withContext(Dispatchers.IO) { client.changeVisit(visitId, days, band) }
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                state.changeMessage = copy.t(com.usesense.sdk.address.VisitChange.refusalKey(e))
+                false
+            }
+            state.busy = false
+            if (ok) {
+                state.changing = false
+                state.changeMessage = copy.t("address.visit.change.saved")
+            }
+        }
+    }
+
+    /** The person cancels the booked visit (12.1 `cancelled`, reason customer). */
+    private fun cancelVisit(state: VisitScreenState, copy: com.usesense.sdk.address.AddressCopy) {
+        val visitId = state.visitId ?: return
+        // Only after the inline confirmation on the same screen.
+        if (state.busy || !state.confirmingCancel) return
+        state.busy = true
+        lifecycleScope.launch {
+            val ok = try {
+                withContext(Dispatchers.IO) { client.cancelVisit(visitId) }
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                state.changeMessage = copy.t(com.usesense.sdk.address.VisitChange.refusalKey(e))
+                false
+            }
+            state.busy = false
+            state.confirmingCancel = false
+            if (ok) {
+                state.cancelled = true
+                state.changing = false
+                state.changeMessage = null
+            }
+        }
+    }
+
+    // ── "This is wrong" on the result screen (Phase 4) ───────────────────────
+
+    /** The open picker over the result screen, while it is up. */
+    private var disputeView: ComposeView? = null
+
+    private fun openDispute(target: com.usesense.sdk.address.AddressStepResults.Disputable) {
+        if (disputeView != null) return
+        val state = com.usesense.sdk.address.DisputeState()
+        val copy = addressCopy()
+        val v = ComposeView(this).apply {
+            themedContent {
+                com.usesense.sdk.ui.compose.screens.DisputeScreen(state, copy, onSend = { sendDispute(state, copy, target) }, onClose = { closeDispute() })
+            }
+        }
+        disputeView = v
+        addOverlay(v)
+    }
+
+    private fun closeDispute() {
+        disputeView?.let { root.removeView(it) }
+        disputeView = null
+    }
+
+    private fun sendDispute(
+        state: com.usesense.sdk.address.DisputeState,
+        copy: com.usesense.sdk.address.AddressCopy,
+        target: com.usesense.sdk.address.AddressStepResults.Disputable,
+    ) {
+        if (state.busy) return
+        state.problem(copy)?.let { state.error = it; return }
+        val explanation = state.explanation ?: return
+        state.busy = true
+        state.error = null
+        val runClient = client
+        lifecycleScope.launch {
+            val outcome = try {
+                val body = withContext(Dispatchers.IO) { runClient.openAddressDispute(target.claimId, explanation, state.statement) }
+                com.usesense.sdk.address.AddressDispute.Outcome.Sent(com.usesense.sdk.address.AddressDispute.decode(body).requestedEvidence.isNotEmpty())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                com.usesense.sdk.address.AddressDispute.outcomeOf(e)
+            }
+            state.busy = false
+            val text = com.usesense.sdk.address.AddressDispute.text(outcome, copy, brandName())
+            if (outcome == com.usesense.sdk.address.AddressDispute.Outcome.Failed) state.error = text else state.done = text
+        }
     }
 
     private fun installAddressSurface(config: AddressCaptureConfig) {

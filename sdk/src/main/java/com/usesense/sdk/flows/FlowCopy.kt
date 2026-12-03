@@ -92,7 +92,7 @@ data class CaptureCopy(
 
     companion object {
         /** The groups of BRAND-v1 section 5. */
-        val GROUPS = listOf("primer", "guidance", "extraCheck", "upload", "result", "errors", "leave")
+        val GROUPS = listOf("primer", "guidance", "extraCheck", "upload", "result", "errors", "leave", "address")
 
         fun decode(raw: JSONObject): CaptureCopy {
             val strings = LinkedHashMap<String, String>()
@@ -100,19 +100,31 @@ data class CaptureCopy(
             for (groupKey in raw.keys()) {
                 val group = raw.optJSONObject(groupKey) ?: continue
                 val g = camel(groupKey)
-                for (key in group.keys()) {
-                    if (group.isNull(key)) continue
-                    val k = "$g.${camel(key)}"
-                    val arr = group.optJSONArray(key)
-                    if (arr != null) {
-                        lists[k] = (0 until arr.length()).mapNotNull { i -> arr.optString(i, "").takeIf { it.isNotEmpty() } }
-                    } else {
+                read(group, g, strings, lists)
+            }
+            return CaptureCopy(strings, lists)
+        }
+
+        /**
+         * One group's keys. A nested object is flattened with dots, so the
+         * `address` group's `{"dispute": {"action": "..."}}` reads as
+         * `address.dispute.action`, the same as the flat `"dispute.action"`.
+         */
+        private fun read(group: JSONObject, prefix: String, strings: MutableMap<String, String>, lists: MutableMap<String, List<String>>, depth: Int = 0) {
+            for (key in group.keys()) {
+                if (group.isNull(key)) continue
+                val k = "$prefix.${camel(key)}"
+                val arr = group.optJSONArray(key)
+                val obj = group.optJSONObject(key)
+                when {
+                    arr != null -> lists[k] = (0 until arr.length()).mapNotNull { i -> arr.optString(i, "").takeIf { it.isNotEmpty() } }
+                    obj != null -> if (depth < 4) read(obj, k, strings, lists, depth + 1)
+                    else -> {
                         val v = group.opt(key) as? String ?: continue
                         if (v.isNotEmpty()) strings[k] = v
                     }
                 }
             }
-            return CaptureCopy(strings, lists)
         }
 
         /** `selfie_title` -> `selfieTitle`; camelCase passes through. */

@@ -46,6 +46,9 @@ fun FlowResultScreen(
     reviewBody: String = "Your details are being reviewed.",
     notVerifiedTitle: String = "Not verified",
     notVerifiedBody: String = "We could not complete your verification.",
+    /** A second, quieter action under the first (the address "This is wrong", Phase 4). */
+    secondaryText: String? = null,
+    onSecondary: (() -> Unit)? = null,
 ) {
     UseSenseTheme {
         val colors = UseSenseTheme.colors
@@ -73,9 +76,17 @@ fun FlowResultScreen(
         }
         USScreenScaffold(
             modifier = modifier,
-            footer = if (continueText != null && onContinue != null) {
+            footer = if ((continueText != null && onContinue != null) || (secondaryText != null && onSecondary != null)) {
                 {
-                    USButton(continueText, onClick = onContinue, variant = USButtonVariant.Primary, size = USButtonSize.Large)
+                    Column {
+                        if (continueText != null && onContinue != null) {
+                            USButton(continueText, onClick = onContinue, variant = USButtonVariant.Primary, size = USButtonSize.Large)
+                        }
+                        if (secondaryText != null && onSecondary != null) {
+                            Spacer(Modifier.height(8.dp))
+                            USButton(secondaryText, onClick = onSecondary, variant = USButtonVariant.Ghost)
+                        }
+                    }
                 }
             } else {
                 null

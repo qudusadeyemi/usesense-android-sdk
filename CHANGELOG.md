@@ -6,6 +6,58 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Human at Address Phases 3 to 5: visits, disputes, refresh and re-entry
+
+- **Agent visit screen** (`visit` capture kind, capability `agent_visit_v1`,
+  announced always; `visit_v1` keeps its Phase 2 observation meaning and is
+  not announced for these screens): the days and time of day the person is usually at the
+  address, the phone number when the step asks, directions, what to expect
+  and the consent, then "We have your times". The `address.agent_visit`
+  consent (`visit_consent_v1`, screen `visit.availability`) is recorded
+  through the run's consent route and awaited before the advance; "Another
+  way" shares nothing and records no consent. The rebooking screen
+  (`rebooking: true`) has its own words. The phone number goes only in the
+  advance body and is never logged. "Change or cancel" on the booked screen
+  posts new times or the cancel to `/v1/sdk/flow-runs/{id}/address/visits/{visitId}/availability|cancel`
+  (the visit id from the step's `signals.address.visit.id`); `visit_already_booked`
+  says the times can no longer change. Cancelling asks once, inline on the
+  same screen (no modal).
+- **"This is wrong"**: a run whose address step resolved `review` or `reject`
+  keeps its result screen (the result is reported first, once) with a
+  secondary "This is wrong": the five explanations and an optional sentence
+  of up to 500 characters, sent to `POST /v1/sdk/flow-runs/{id}/address/disputes`
+  with the step's claim. `dispute_open` and `dispute_limit_reached` have
+  their own words. A completed run with no such step closes as before.
+- **Claim messages** (address-token deep links): NT-REFRESH opens the refresh
+  window (`POST /v1/address/claims/{id}/windows`) and the progress screen
+  offers the check-in; NT-MOVE-CHECK asks "Still at ...?" on screen and posts
+  the answer ("Yes, still here" opens the refresh, "I've moved" opens
+  re-entry); an evidence request or a dispute update offers only what was asked (`requested` in the exchange
+  answer, else `k=` and `r=` in the link): a check-in
+  (`POST /v1/address/claims/{id}/check-ins`), re-entry, a document
+  (`POST /v1/address/claims/{id}/documents`, multipart with the
+  `address.document` consent parts, the run's scanner and confirm screen), or
+  "Which is right?" (`/answers`, `bill_home`). An agent visit request opens the
+  visit screens: the times (the next 4 working days) and the consent, sent to
+  `POST /v1/address/claims/{id}/visits` with one `Idempotency-Key` per answer,
+  or, when a visit exists (`requested.visit_id` or `v=`), Booked from
+  `GET .../visits/current` with "Change or cancel" on the claim routes (new
+  times only while `can_change`); `visit_not_requested` needs nothing more. A request no longer open says
+  nothing more is needed; an older server's prompt still offers a check-in or
+  re-entry. A dispute update also offers "This is wrong" with the address
+  token. Other claim links behave as before.
+- **Re-entry** (`POST /v1/address/claims/{id}/recapture`) reuses the address
+  capture screens (typed entry), sends the first screen's `address.claim`
+  consent (`address_capture.v1`, screen `address.recapture`), reads its region
+  lists at `GET /v1/address/claims/{id}/profiles/{country}` and `.../regions`,
+  and then runs the window it is given, or says nothing more is needed.
+- **Copy**: every new string is a key of the `address` copy group
+  (`copy.capture.address`, nested or flat), so the host and the dashboard can
+  override it. `CaptureCopy` now flattens nested groups with dots.
+- `FlowResultScreen` takes an optional secondary action.
+- Size: `ai.usesense:sdk` release AAR 21,681,008 to 21,883,730 bytes
+  (+203 KB, +0.9%).
+
 ### Human at Address Phase 2b: the door scan
 
 - **New optional module `ai.usesense:sdk-ar`** (same group and version as the
