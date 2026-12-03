@@ -6,6 +6,43 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Human at Address Phases 3 to 5: visits, disputes, refresh and re-entry
+
+- **Agent visit screen** (`visit` capture kind, capability `visit_v1`,
+  announced always): the days and time of day the person is usually at the
+  address, the phone number when the step asks, directions, what to expect
+  and the consent, then "We have your times". The `address.agent_visit`
+  consent (`visit_consent_v1`, screen `visit.availability`) is recorded
+  through the run's consent route and awaited before the advance; "Another
+  way" shares nothing and records no consent. The rebooking screen
+  (`rebooking: true`) has its own words. The phone number goes only in the
+  advance body and is never logged.
+- **"This is wrong"**: a run whose address step resolved `review` or `reject`
+  keeps its result screen (the result is reported first, once) with a
+  secondary "This is wrong": the five explanations and an optional sentence
+  of up to 500 characters, sent to `POST /v1/sdk/flow-runs/{id}/address/disputes`
+  with the step's claim. `dispute_open` and `dispute_limit_reached` have
+  their own words. A completed run with no such step closes as before.
+- **Claim messages** (address-token deep links): NT-REFRESH opens the refresh
+  window (`POST /v1/address/claims/{id}/windows`) and the progress screen
+  offers the check-in; NT-MOVE-CHECK asks "Still at ...?" on screen and posts
+  the answer ("Yes, still here" opens the refresh, "I've moved" opens
+  re-entry); an evidence request offers a check-in
+  (`POST /v1/address/claims/{id}/check-ins`) or re-entry; a dispute update
+  offers "This is wrong" with the address token. Other claim links behave as
+  before.
+- **Re-entry** (`POST /v1/address/claims/{id}/recapture`) reuses the address
+  capture screens (typed entry) and then runs the window it is given, or says
+  nothing more is needed. Its region lists are read at
+  `GET /v1/address/claims/{id}/profiles/{country}` and `.../regions`, which
+  the server does not serve yet.
+- **Copy**: every new string is a key of the `address` copy group
+  (`copy.capture.address`, nested or flat), so the host and the dashboard can
+  override it. `CaptureCopy` now flattens nested groups with dots.
+- `FlowResultScreen` takes an optional secondary action.
+- Size: `ai.usesense:sdk` release AAR 21,681,008 to 21,804,114 bytes
+  (+123 KB, +0.6%).
+
 ### Human at Address Phase 2b: the door scan
 
 - **New optional module `ai.usesense:sdk-ar`** (same group and version as the
