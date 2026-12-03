@@ -344,6 +344,14 @@ sealed class PendingAction {
      */
     data class Observation(val stepId: String?, val windowId: String?, val config: ObservationActionConfig) : PendingAction()
 
+    /**
+     * Agent visit availability (`visit_v1`, Human at Address Phase 3, AV-21):
+     * the days and time of day the person is usually at the address, the
+     * consent to share them with the agent, and what to expect. Only sent to
+     * a client that announced the capability; others get the server's form.
+     */
+    data class CaptureVisit(val config: VisitCaptureConfig) : PendingAction()
+
     /** Device Trust with no camera: post the device's signals with [nonce]. */
     data class CaptureDevice(val toolId: String?, val nonce: String?) : PendingAction()
     data class Info(val info: InfoAction) : PendingAction()
@@ -456,6 +464,8 @@ sealed class PendingAction {
                     }
                     // haa-phase2-contract.md section 1: the canonical shape of the observation action.
                     "observation" -> observation(raw)
+                    // Phase 3 contract: the agent visit screens (visit_v1).
+                    "visit" -> CaptureVisit(VisitCaptureConfig.decode(raw))
                     else -> Unsupported(kind = "capture:$capture", reason = "Unknown capture variant: $capture")
                 }
                 "info" -> Info(InfoAction.decode(raw))
@@ -538,6 +548,14 @@ data class FlowRunView(
         )
     }
 
+    /**
+     * The newest address step of the run that resolved `review` or `reject`
+     * and names its claim (from the view's `stepRuns`): what "This is wrong"
+     * disputes (Phase 4 contract). Null when there is none or the server
+     * sent no step runs. Not part of equals.
+     */
+    internal var addressDisputable: com.usesense.sdk.address.AddressStepResults.Disputable? = null
+
     companion object {
         fun decode(json: JSONObject): FlowRunView {
             val run = json.optJSONObject("flowRun")
@@ -561,7 +579,7 @@ data class FlowRunView(
                         copy = it.optJSONObject("copy")?.let(FlowCopy::decode),
                     )
                 },
-            )
+            ).apply { addressDisputable = com.usesense.sdk.address.AddressStepResults.disputable(json.optJSONArray("stepRuns")) }
         }
     }
 }

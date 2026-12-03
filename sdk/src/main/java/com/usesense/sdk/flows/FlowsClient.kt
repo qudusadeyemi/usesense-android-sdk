@@ -274,6 +274,16 @@ class FlowsClient(
         sendNoContent(request("POST", "/address/consents", body))
     }
 
+    /**
+     * "This is wrong" on the run's result screen (Phase 4 contract):
+     * `POST /v1/sdk/flow-runs/{id}/address/disputes` with
+     * `{claim_id, explanation, statement?}`. 201 `{dispute_id, status,
+     * requested_evidence, due_at}`; 409 `dispute_open` or
+     * `dispute_limit_reached` throw a [FlowError] with that code.
+     */
+    internal fun openAddressDispute(claimId: String, explanation: String, statement: String?): JSONObject =
+        send(request("POST", "/address/disputes", com.usesense.sdk.address.AddressDispute.runBody(claimId, explanation, statement)))
+
     /** As [send], for a route that answers 204 with no body. */
     /** The run's id: the device key's registration scope. */
     internal val runId: String get() = flowRunId

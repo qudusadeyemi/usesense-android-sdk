@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -235,6 +236,60 @@ internal fun HaaChoice(text: String, selected: Boolean, onSelect: () -> Unit, hi
             Text(hint, style = USType.body.copy(fontSize = 12.sp), color = colors.mutedForeground, modifier = Modifier.padding(start = 26.dp, top = 2.dp))
         }
     }
+}
+
+/**
+ * One choice of a multiple-choice group, or a box to tick: the whole row is
+ * the control (checkbox role), with its state announced. [error] is shown
+ * under it and announced.
+ */
+@Composable
+internal fun HaaCheck(text: String, checked: Boolean, onToggle: () -> Unit, error: String? = null) {
+    val colors = UseSenseTheme.colors
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .sizeIn(minHeight = HaaMinTouchTarget)
+                .clip(RoundedCornerShape(12.dp))
+                .border(
+                    if (checked || error != null) 2.dp else 1.dp,
+                    when {
+                        error != null -> colors.destructive
+                        checked -> colors.primary
+                        else -> colors.border
+                    },
+                    RoundedCornerShape(12.dp),
+                )
+                .toggleable(value = checked, role = Role.Checkbox, onValueChange = { onToggle() })
+                .semantics { stateDescription = if (checked) "Ticked" else "Not ticked" }
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(if (checked) "☑" else "☐", color = if (checked) colors.primary else colors.mutedForeground)
+            Spacer(Modifier.width(10.dp))
+            Text(text, style = USType.body.copy(fontSize = 15.sp), color = colors.foreground)
+        }
+        if (error != null) {
+            Text(error, style = USType.body.copy(fontSize = 12.sp), color = colors.criticalText, modifier = Modifier.padding(top = 6.dp).semantics { liveRegion = LiveRegionMode.Assertive })
+        }
+    }
+}
+
+/** A small label above a group of choices, read as a heading. */
+@Composable
+internal fun HaaGroupLabel(text: String, hint: String? = null) {
+    val colors = UseSenseTheme.colors
+    Text(text, style = USType.body.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium), color = colors.foreground, modifier = Modifier.semantics { heading() })
+    if (hint != null) Text(hint, style = USType.body.copy(fontSize = 12.sp), color = colors.mutedForeground, modifier = Modifier.padding(top = 2.dp))
+    Spacer(Modifier.height(4.dp))
+}
+
+/** An error under a group of choices, announced. */
+@Composable
+internal fun HaaError(text: String?) {
+    if (text == null) return
+    Text(text, style = USType.body.copy(fontSize = 12.sp), color = UseSenseTheme.colors.criticalText, modifier = Modifier.padding(top = 2.dp).semantics { liveRegion = LiveRegionMode.Assertive })
 }
 
 /** A labelled row that opens something, showing its current value. */
