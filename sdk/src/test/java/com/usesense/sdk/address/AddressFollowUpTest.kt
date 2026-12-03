@@ -189,4 +189,75 @@ class AddressFollowUpTest {
         assertTrue(AddressClient.fieldErrors("conflict", JSONObject("{}")).isEmpty())
         assertNotNull(AddressClient.fieldErrors("invalid_input", null))
     }
+
+    // ── Gaps closed by the server (SDK gaps sections 2 to 6) ───────────────
+
+    @Test
+    fun `what was asked comes from the exchange answer first, else the link, and a null answer means nothing was asked`() {
+        val answer = JSONObject("""{"purpose":"evidence_request","requested":{"kind":"document","request_id":"r1","state":"open","due_at":null,"dispute_id":null}}""")
+        val link = AddressDeepLink(null, "requested_step", null, "c1", null, "acmebank", requestedKind = "check_in", requestId = "r9")
+        val p = ClaimPrompt.of("requested_step", answer, link)!!
+        assertEquals(ClaimPrompt.Requested("document", "r1", "open"), p.requested)
+        assertTrue(p.requestedKnown)
+        assertFalse(p.requested!!.closed)
+
+        val fromLink = ClaimPrompt.of("requested_step", JSONObject("{}"), link)!!
+        assertEquals(ClaimPrompt.Requested("check_in", "r9", null), fromLink.requested)
+        assertFalse("a link's k= alone counts as open", fromLink.requested!!.closed)
+
+        val none = ClaimPrompt.of("open_result", JSONObject("""{"requested":null}"""))!!
+        assertNull(none.requested)
+        assertTrue("the server said nothing was asked", none.requestedKnown)
+        assertFalse("an older server said nothing at all", ClaimPrompt.of("open_result", JSONObject("{}"))!!.requestedKnown)
+
+        listOf("fulfilled", "lapsed", "cancelled").forEach { st ->
+            assertTrue(st, ClaimPrompt.of("requested_step", JSONObject("""{"requested":{"kind":"check_in","state":"$st"}}"""))!!.requested!!.closed)
+        }
+        assertNull("an unknown kind is not acted on", ClaimPrompt.of("requested_step", JSONObject("""{"requested":{"kind":"selfie","state":"open"}}"""))!!.requested)
+    }
+
+    @Test
+    fun `re-entry sends the address claim consent of its first screen`() {
+        val c = RecaptureAnswer.consent("en-GB-u-nu-latn")
+        assertEquals("address.claim", c.getString("purpose"))
+        assertEquals("address_capture.v1", c.getString("text_version"))
+        assertEquals("en-GB", c.getString("locale"))
+        assertEquals("address.recapture", c.getString("screen_id"))
+        val b = RecaptureAnswer.body(JSONObject("""{"country":"NG"}"""), JSONObject(), c)
+        assertEquals("address.claim", b.getJSONObject("consent").getString("purpose"))
+        assertFalse(RecaptureAnswer.body(JSONObject("""{"country":"NG"}"""), JSONObject()).has("consent"))
+    }
+
+    @Test
+    fun `a document's type, size and answers`() {
+        assertEquals("image/jpeg", ClaimDocument.acceptedType("image/jpg"))
+        assertEquals("application/pdf", ClaimDocument.acceptedType("application/pdf"))
+        assertNull(ClaimDocument.acceptedType("image/heic"))
+        assertEquals("image/png", ClaimDocument.typeFromName("bill.PNG"))
+        assertNull(ClaimDocument.typeFromName("bill.docx"))
+        assertEquals(12 * 1024 * 1024, ClaimDocument.MAX_BYTES)
+        assertEquals(ClaimDocument.Outcome.Received, ClaimDocument.outcomeOf(JSONObject("""{"document_id":"d","status":"received"}""")))
+        assertEquals(ClaimDocument.Outcome.Retake("unreadable"), ClaimDocument.outcomeOf(JSONObject("""{"status":"failed","reason":"unreadable","charged":false}""")))
+        fun of(code: String) = ClaimDocument.outcomeOf(FlowError(FlowError.Code.UNKNOWN, "x", code))
+        assertEquals(ClaimDocument.Outcome.Refused("address.claim.not_requested"), of("document_not_requested"))
+        assertEquals(ClaimDocument.Outcome.Refused("address.document.too_many"), of("too_many_uploads"))
+        assertEquals(ClaimDocument.Outcome.Failed("address.document.too_large"), of("payload_too_large"))
+        assertEquals(ClaimDocument.Outcome.Failed("address.document.wrong_type"), of("unsupported_media_type"))
+        assertEquals(ClaimDocument.Outcome.Failed("address.claim.failed"), ClaimDocument.outcomeOf(FlowError(FlowError.Code.NETWORK_UNAVAILABLE, "x")))
+    }
+
+    @Test
+    fun `a visit change carries the days in order and the band, and each refusal has its words`() {
+        assertEquals("""{"availability":{"days":["2026-12-04","2026-12-08"],"band":"morning"}}""", VisitChange.body(listOf("2026-12-08", "2026-12-04", "2026-12-08"), "morning").toString())
+        assertEquals("address.visit.change.already_booked", VisitChange.refusalKey(FlowError(FlowError.Code.UNKNOWN, "x", "visit_already_booked")))
+        assertEquals("address.visit.change.finished", VisitChange.refusalKey(FlowError(FlowError.Code.UNKNOWN, "x", "conflict")))
+        assertEquals("address.claim.failed", VisitChange.refusalKey(FlowError(FlowError.Code.NETWORK_UNAVAILABLE, "x")))
+    }
+
+    @Test
+    fun `the run's visit id is the newest step's signals address visit id`() {
+        val steps = JSONArray("""[{"stepId":"a","signals":{"address":{"claim_id":"c1"}}},{"stepId":"v","toolId":"residency_agent_visit","verdict":null,"signals":{"address":{"visit":{"id":"vis_1","status":"awaiting_authorisation"}}}}]""")
+        assertEquals("vis_1", AddressStepResults.visitId(steps))
+        assertNull(AddressStepResults.visitId(JSONArray("[]")))
+    }
 }

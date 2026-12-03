@@ -103,6 +103,16 @@ internal class AddressCopy(private val overrides: CaptureCopy?) {
             "address.visit.error.choice" to "Choose how you would like to confirm your address.",
             "address.visit.error.consent_failed" to "We could not save your agreement. Check your connection and try again.",
 
+            "address.visit.change.action" to "Change or cancel",
+            "address.visit.change.title" to "Change or cancel your visit",
+            "address.visit.change.save" to "Save the new times",
+            "address.visit.change.cancel" to "Cancel the visit",
+            "address.visit.change.back" to "Back",
+            "address.visit.change.saved" to "Your new times are saved.",
+            "address.visit.change.cancelled" to "Your visit is cancelled.",
+            "address.visit.change.already_booked" to "The agent already has this visit, so the times cannot change now. You can still cancel it.",
+            "address.visit.change.finished" to "This visit has already finished.",
+
             // ── Claim prompts opened from a message (13.2, 13.3, 15.4, 15.5) ──
             "address.refresh.title" to "Confirm you still live here",
             "address.refresh.body" to "It's been a while. Check in once at {address} to confirm you still live there.",
@@ -124,6 +134,30 @@ internal class AddressCopy(private val overrides: CaptureCopy?) {
             "address.claim.expired" to "This link has expired. Open your latest message, or ask for a new link.",
             "address.claim.failed" to "We could not do that. Check your connection and try again.",
             "address.claim.nothing" to "You do not have an address check running right now.",
+
+            "address.claim.nothing_needed" to "Nothing more is needed from you now.",
+            "address.evidence.document" to "Upload a document",
+            "address.evidence.which_is_right" to "Which is right?",
+            "address.evidence.which_body" to "Your bill and where we saw you do not match. Tell us which is right.",
+            "address.evidence.bill_for_another_place" to "The bill is for another place",
+            "address.evidence.live_at_bill_address" to "I live at the address on the bill",
+            "address.evidence.both_mine" to "Both are mine",
+            "address.evidence.answered" to "Thanks. We have your answer.",
+            "address.evidence.agent_visit" to "An agent visit is needed to confirm your address. Choosing times for it cannot be done in the app yet. Contact {operator} to arrange it.",
+
+            // ── A document outside a run (RV-5 document, "That bill is mine") ──
+            "address.document.title" to "Upload a document",
+            "address.document.body" to "Send a bill or letter that shows your name and this address. A photo or a PDF is fine.",
+            "address.document.consent" to "I agree that {operator} stores this document and checks it against my address.",
+            "address.document.error.consent" to "Tick the box so we can store and check the document.",
+            "address.document.camera" to "Take a photo",
+            "address.document.upload" to "Upload a file",
+            "address.document.sending" to "Sending your document",
+            "address.document.received" to "We have your document. Nothing more is needed from you now.",
+            "address.document.retake" to "We could not read that document. Please try again with a clearer photo or file.",
+            "address.document.too_many" to "You have sent the most documents allowed for this request. Contact {operator} for help.",
+            "address.document.too_large" to "That file is too large. Use one under 12 MB.",
+            "address.document.wrong_type" to "Send a photo (JPEG or PNG) or a PDF.",
 
             // ── Re-entering the address (API-11) ──
             "address.recapture.saved" to "We have your new address.",

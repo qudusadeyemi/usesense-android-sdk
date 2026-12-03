@@ -225,6 +225,48 @@ internal class AddressClient(
     }
 
     /**
+     * "Which is right?" (TL-16, an evidence request of kind `which_is_right`):
+     * `POST /v1/address/claims/{id}/answers` with `{question: "bill_home", answer}`, 204.
+     */
+    fun answerBillHome(token: AddressToken, answer: String) {
+        require(answer in ClaimPrompt.BILL_HOME_ANSWERS) { "unknown answer" }
+        postClaim(token, "/answers", JSONObject().put("question", "bill_home").put("answer", answer))
+    }
+
+    /**
+     * A proof of address outside a run (SDK gaps section 3):
+     * `POST /v1/address/claims/{id}/documents`, multipart `file`,
+     * `captureMethod` and the `address.document` consent parts. 201
+     * `{document_id, status: "received"}`, or 200 `{status: "failed", reason}`
+     * for a retake. The length is known, so Content-Length is sent.
+     */
+    fun uploadClaimDocument(token: AddressToken, bytes: ByteArray, mimeType: String, captureMethod: String, consent: ClaimDocument.Consent): JSONObject {
+        if (bytes.isEmpty() || bytes.size > ClaimDocument.MAX_BYTES) throw FlowError(FlowError.Code.INVALID_INPUT, "File too large", "payload_too_large")
+        val body = okhttp3.MultipartBody.Builder()
+            .setType(okhttp3.MultipartBody.FORM)
+            .addFormDataPart("captureMethod", captureMethod)
+            .addFormDataPart("consent_purpose", ClaimDocument.CONSENT_PURPOSE)
+            .addFormDataPart("consent_text_version", consent.textVersion)
+            .addFormDataPart("consent_locale", consent.locale)
+            .addFormDataPart("consent_screen_id", consent.screenId)
+            .addFormDataPart("file", ClaimDocument.fileName(mimeType), bytes.toRequestBody(mimeType.toMediaType()))
+            .build()
+        return send(builder(claimPath(token, "/documents"), token.token).post(body).build()) ?: JSONObject()
+    }
+
+    /**
+     * "Change or cancel" on a booked visit, from a link (SDK gaps section 5):
+     * `POST /v1/address/claims/{id}/visits/{visitId}/availability` with
+     * `{availability: {days, band}}`. 409 `visit_already_booked` once the provider has it.
+     */
+    fun changeVisit(token: AddressToken, visitId: String, days: List<String>, band: String): JSONObject? =
+        postClaim(token, "/visits/${enc(visitId)}/availability", VisitChange.body(days, band))
+
+    /** `POST /v1/address/claims/{id}/visits/{visitId}/cancel`. */
+    fun cancelVisit(token: AddressToken, visitId: String): JSONObject? =
+        postClaim(token, "/visits/${enc(visitId)}/cancel", JSONObject())
+
+    /**
      * The refresh window a customer starts from NT-REFRESH (MN-5, MN-6):
      * `POST /v1/address/claims/{id}/windows` with the observation setup's
      * body. Answers as the setup does, with `observation_token`.

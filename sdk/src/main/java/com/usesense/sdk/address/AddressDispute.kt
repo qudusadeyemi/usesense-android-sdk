@@ -96,6 +96,16 @@ internal class DisputeState {
 internal object AddressStepResults {
     data class Disputable(val stepId: String?, val toolId: String?, val verdict: String, val claimId: String)
 
+    /** The newest step's agent visit id (`signals.address.visit.id`), or null. */
+    fun visitId(stepRuns: JSONArray?): String? {
+        if (stepRuns == null) return null
+        var found: String? = null
+        for (i in 0 until stepRuns.length()) {
+            stepRuns.optJSONObject(i)?.optJSONObject("signals")?.optJSONObject("address")?.optJSONObject("visit")?.optStringOrNull("id")?.let { found = it }
+        }
+        return found
+    }
+
     fun disputable(stepRuns: JSONArray?): Disputable? {
         if (stepRuns == null) return null
         var found: Disputable? = null

@@ -43,7 +43,7 @@ class AddressClaimPromptsTest {
     private val requests = CopyOnWriteArrayList<RecordedRequest>()
     private val bodies = java.util.concurrent.ConcurrentHashMap<RecordedRequest, String>()
 
-    private val exchange = """{"token":"adt_claim","token_type":"address","claim_id":"c1","expires_at":"2099-01-01T00:00:00Z",
+    @Volatile private var exchange = """{"token":"adt_claim","token_type":"address","claim_id":"c1","expires_at":"2099-01-01T00:00:00Z",
         "attestation_tier":"none","subject_address":{"area":"Ikeja","region":"Lagos"},"operator_name":"Acme Bank"}"""
     private val setupAnswer = """{"window_id":"w_r","purpose":"monitoring_refresh","observation_token":"obs_r","token_expires_at":"2099-01-01T00:00:00Z",
         "route":"check_in","state":"observing","units_needed":1,"notifications":[]}"""
@@ -57,6 +57,8 @@ class AddressClaimPromptsTest {
             "capture":{"result":"saved","reasons":[]},"address_token":{"token":"adt_new","expires_at":"2099-01-01T00:00:00Z"},
             "next":{"kind":"check_in","reason":null,"setup":$setupAnswer}}""",
     )
+    @Volatile private var documentAnswer: MockResponse = MockResponse().setResponseCode(201).setBody("""{"document_id":"doc_1","status":"received","request_id":"r1","dispute_id":null,"charged":true}""")
+    @Volatile private var visitAnswer: MockResponse = MockResponse().setBody("""{"visit_id":"v1","status":"awaiting_authorisation","availability":{"days":["2026-12-04"],"band":"morning"},"attempt":1,"booked_at":null,"closed_reason":null}""")
     @Volatile private var disputeAnswer: MockResponse = MockResponse().setResponseCode(201).setBody("""{"dispute_id":"d1","status":"awaiting_customer","requested_evidence":["check_in"],"due_at":"2099-01-01T00:00:00Z"}""")
 
     @Before
@@ -84,6 +86,8 @@ class AddressClaimPromptsTest {
                         }
                         path == "/v1/address/claims/c1/disputes" -> disputeAnswer
                         path == "/v1/address/claims/c1/recapture" -> recaptureAnswer
+                        path == "/v1/address/claims/c1/documents" -> documentAnswer
+                        path.startsWith("/v1/address/claims/c1/visits/") -> visitAnswer
                         path == "/v1/address/claims/c1/profiles/NG" -> MockResponse().setBody(
                             """{"country":"NG","profile":{"country":"NG","levels":[{"level":1,"label":"State","input":"picked"}],"fields":["street","area","directions"],"postcode":null,"sanity_rules":{},"attributions":[]}}""",
                         )
@@ -106,10 +110,10 @@ class AddressClaimPromptsTest {
         server.shutdown()
     }
 
-    private fun launch(action: String): AddressProgressActivity {
+    private fun launch(action: String, extra: String = ""): AddressProgressActivity {
         val intent = Intent(app, AddressProgressActivity::class.java)
             .putExtra(AddressProgressActivity.EXTRA_API, server.url("/").toString().trimEnd('/'))
-            .putExtra(AddressProgressActivity.EXTRA_LINK, "acmebank://prompt?n=n1&a=$action&c=c1&code=abcDEF123456")
+            .putExtra(AddressProgressActivity.EXTRA_LINK, "acmebank://prompt?n=n1&a=$action&c=c1&code=abcDEF123456$extra")
         return Robolectric.buildActivity(AddressProgressActivity::class.java, intent).setup().get()
     }
 
@@ -229,6 +233,10 @@ class AddressClaimPromptsTest {
         assertFalse("the old claim's place type is kept by the server", b.has("place_type"))
         assertFalse("no here-now burst out of a run", b.has("here_now"))
         assertTrue(b.has("setup"))
+        val consent = b.getJSONObject("consent")
+        assertEquals("address.claim", consent.getString("purpose"))
+        assertEquals("address_capture.v1", consent.getString("text_version"))
+        assertEquals("address.recapture", consent.getString("screen_id"))
         assertEquals("obs_r", AddressStore(app).token()!!.token)
         assertEquals("We have your new address.", a.state().notice)
         assertNull(a.state().recapture)
@@ -297,5 +305,127 @@ class AddressClaimPromptsTest {
         assertNull(a.state().claimPrompt)
         assertEquals("You do not have an address check running right now.", a.state().error)
         assertNotNull(AddressStore(app).claimToken())
+    }
+
+    // ── What was asked (SDK gaps sections 2 to 5) ──────────────────────────
+
+    private fun answerWith(requested: String) {
+        exchange = exchange.replace("\"operator_name\":\"Acme Bank\"}", "\"operator_name\":\"Acme Bank\",\"purpose\":\"evidence_request\",\"requested\":$requested}")
+    }
+
+    @Test
+    fun `the exchange's requested kind is what is offered, and a closed request needs nothing more`() {
+        answerWith("""{"kind":"check_in","request_id":"r1","state":"open","due_at":null,"dispute_id":null}""")
+        val a = launch("requested_step")
+        waitFor("the evidence screen") { a.state().claimPrompt != null && !a.state().loading }
+        assertEquals("check_in", a.state().claimPrompt!!.requested!!.kind)
+        assertFalse(a.state().claimDone)
+
+        exchange = exchange.replace("\"state\":\"open\"", "\"state\":\"fulfilled\"")
+        val b = launch("requested_step")
+        waitFor("nothing more") { b.state().claimDone }
+        assertEquals("Nothing more is needed from you now.", b.state().claimMessage)
+        assertTrue(requests.none { it.path!!.contains("/documents") || it.path!!.contains("/check-ins") })
+    }
+
+    @Test
+    fun `k and r in the link name what was asked when the answer does not`() {
+        val a = launch("requested_step", "&k=re_enter_address&r=req_1")
+        waitFor("the evidence screen") { a.state().claimPrompt != null && !a.state().loading }
+        assertEquals(ClaimPrompt.Requested("re_enter_address", "req_1", null), a.state().claimPrompt!!.requested)
+    }
+
+    @Test
+    fun `which is right posts the bill and home answer`() {
+        answerWith("""{"kind":"which_is_right","request_id":"r1","state":"open","due_at":null,"dispute_id":null}""")
+        val a = launch("requested_step")
+        waitFor("the evidence screen") { a.state().claimPrompt != null && !a.state().loading }
+        a.call("answerBillHome", "live_at_bill_address")
+        waitFor("the answer") { a.state().claimDone }
+        val b = body("/v1/address/claims/c1/answers")
+        assertEquals("bill_home", b.getString("question"))
+        assertEquals("live_at_bill_address", b.getString("answer"))
+        assertEquals("Thanks. We have your answer.", a.state().claimMessage)
+    }
+
+    @Test
+    fun `a requested document is uploaded with its consent parts under the address token`() {
+        answerWith("""{"kind":"document","request_id":"r1","state":"open","due_at":null,"dispute_id":null}""")
+        val a = launch("requested_step")
+        waitFor("the evidence screen") { a.state().claimPrompt != null && !a.state().loading }
+        val file = java.io.File(app.cacheDir, "bill.pdf").apply { writeBytes("%PDF-1.4 test".toByteArray()) }
+        val d = DocumentUploadState()
+        a.state().document = d
+        a.call("documentStart", true)
+        assertEquals("the consent is asked first", AddressCopy(null).t("address.document.error.consent", "operator" to "Acme Bank"), d.error)
+        d.agreed = true
+        a.call("uploadClaimDocument", android.net.Uri.fromFile(file), "upload")
+        waitFor("the answer") { a.state().claimDone }
+        val r = requests.single { it.path == "/v1/address/claims/c1/documents" }
+        assertEquals("Bearer adt_claim", r.getHeader("Authorization"))
+        assertTrue(r.getHeader("Content-Type")!!.startsWith("multipart/form-data"))
+        assertNotNull("Content-Length is sent", r.getHeader("Content-Length"))
+        val raw = bodies[r]!!
+        fun part(name: String) = Regex("name=\"$name\"\r\n(?:Content-Length: \\d+\r\n)?\r\n([^\r]*)").find(raw)?.groupValues?.get(1)
+        assertEquals("upload", part("captureMethod"))
+        assertEquals("address.document", part("consent_purpose"))
+        assertEquals("address_document_v1", part("consent_text_version"))
+        assertEquals("address.document_upload", part("consent_screen_id"))
+        assertTrue(raw.contains("Content-Type: application/pdf"))
+        assertTrue(raw.contains("%PDF-1.4 test"))
+        assertNull(a.state().document)
+        assertEquals(AddressCopy(null).t("address.document.received"), a.state().claimMessage)
+    }
+
+    @Test
+    fun `an unreadable document asks for a retake, and one not asked for ends the screen`() {
+        documentAnswer = MockResponse().setResponseCode(200).setBody("""{"document_id":"doc_1","status":"failed","reason":"unreadable","charged":false}""")
+        val a = launch("requested_step", "&k=document&r=r1")
+        waitFor("the evidence screen") { a.state().claimPrompt != null && !a.state().loading }
+        val file = java.io.File(app.cacheDir, "bill.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val d = DocumentUploadState().apply { agreed = true }
+        a.state().document = d
+        a.call("uploadClaimDocument", android.net.Uri.fromFile(file), "camera")
+        waitFor("the retake") { d.error != null }
+        assertEquals(AddressCopy(null).t("address.document.retake"), d.error)
+        assertFalse(a.state().claimDone)
+
+        documentAnswer = MockResponse().setResponseCode(409).setBody("""{"error":"no","code":"document_not_requested"}""")
+        a.call("uploadClaimDocument", android.net.Uri.fromFile(file), "camera")
+        waitFor("the refusal") { a.state().claimDone }
+        assertEquals(AddressCopy(null).t("address.claim.not_requested"), a.state().claimMessage)
+    }
+
+    @Test
+    fun `a re-entry refused for consent goes back to its first screen`() {
+        recaptureAnswer = MockResponse().setResponseCode(403).setBody("""{"error":"no","code":"consent_required"}""")
+        val a = launch("requested_step", "&k=re_enter_address")
+        waitFor("the evidence screen") { a.state().claimPrompt != null && !a.state().loading }
+        val m = AddressProgressActivity::class.java.declaredMethods.first { it.name == "startRecapture" && it.parameterCount == 2 }
+        m.isAccessible = true
+        m.invoke(a, "home", null)
+        val c = a.state().recapture!!
+        c.next()
+        assertTrue("Start on the first screen is the grant", a.state().recaptureConsented)
+        c.state.stage = com.usesense.sdk.flows.AddressCaptureState.Stage.CONFIRM
+        a.call("submitRecapture", c, JSONObject("""{"country":"NG","region_ids":["NG-LA"],"entry_mode":"typed","directions":"Blue gate after the pharmacy"}"""))
+        waitFor("back to the first screen") { c.state.stage == com.usesense.sdk.flows.AddressCaptureState.Stage.INTRO }
+        assertFalse(a.state().recaptureConsented)
+        assertEquals("address.claim", body("/v1/address/claims/c1/recapture").getJSONObject("consent").getString("purpose"))
+    }
+
+    @Test
+    fun `change or cancel from a link posts to the claim's visit routes`() {
+        val token = AddressToken("adt_claim", null, "c1", 0L, server.url("/").toString().trimEnd('/'), AddressToken.ADDRESS)
+        val client = AddressClient(token.apiBaseUrl)
+        client.changeVisit(token, "v1", listOf("2026-12-07", "2026-12-04"), "evening")
+        val ch = requests.single { it.path == "/v1/address/claims/c1/visits/v1/availability" }
+        assertEquals("Bearer adt_claim", ch.getHeader("Authorization"))
+        assertEquals("""{"availability":{"days":["2026-12-04","2026-12-07"],"band":"evening"}}""", bodies[ch])
+        client.cancelVisit(token, "v1")
+        assertNotNull(requests.single { it.path == "/v1/address/claims/c1/visits/v1/cancel" })
+        visitAnswer = MockResponse().setResponseCode(409).setBody("""{"error":"booked","code":"visit_already_booked"}""")
+        val e = runCatching { client.changeVisit(token, "v1", listOf("2026-12-04"), "evening") }.exceptionOrNull() as com.usesense.sdk.flows.FlowError
+        assertEquals("visit_already_booked", e.serverCode)
     }
 }

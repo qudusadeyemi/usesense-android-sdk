@@ -73,6 +73,20 @@ internal class ProgressScreenState {
     var dispute by mutableStateOf<DisputeState?>(null)
     /** The address re-entry (API-11), while its screens are up. */
     var recapture by mutableStateOf<com.usesense.sdk.flows.AddressCaptureController?>(null)
+    /** The person passed the re-entry's first screen: the `address.claim` grant it asks for (SDK gaps section 4). */
+    var recaptureConsented by mutableStateOf(false)
+    /** A document upload outside a run, while its screen is up. */
+    var document by mutableStateOf<DocumentUploadState?>(null)
+}
+
+/** The document upload screen's state (SDK gaps section 3). */
+internal class DocumentUploadState {
+    var agreed by mutableStateOf(false)
+    var busy by mutableStateOf(false)
+    var error by mutableStateOf<String?>(null)
+    /** A photo waiting for "Use this photo" or "Retake". */
+    var preview by mutableStateOf<Pair<android.graphics.Bitmap, Uri>?>(null)
+    var previewMethod: String = "camera"
 }
 
 /** The other check a link opened, in short: whose address and who asked (R12). Null parts were not sent. */
@@ -221,11 +235,17 @@ internal class AddressProgressActivity : ComponentActivity() {
             if (!token.isObservation || token.windowId == null) {
                 // An address token is for a claim prompt; it never replaces a window's token.
                 store.saveClaimToken(token)
-                val prompt = ClaimPrompt.of(link.action, body)
+                val prompt = ClaimPrompt.of(link.action, body, link)
                 if (prompt != null) {
                     state.claimPrompt = prompt
                     state.loading = false
                     state.error = null
+                    if (prompt.requested?.closed == true && prompt.kind == ClaimPrompt.Kind.EVIDENCE) {
+                        // The request was fulfilled, lapsed or cancelled: nothing more is needed.
+                        state.claimMessage = copy.t("address.claim.nothing_needed")
+                        state.claimMessageGood = true
+                        state.claimDone = true
+                    }
                     // NT-REFRESH: the check-in window is opened at once (MN-5); the person checks in from progress.
                     if (prompt.kind == ClaimPrompt.Kind.REFRESH) openClaimWindow(viaCheckIns = false)
                     return
@@ -334,6 +354,9 @@ internal class AddressProgressActivity : ComponentActivity() {
                 r != null && !r.state.isBusy -> if (r.state.stage == com.usesense.sdk.flows.AddressCaptureState.Stage.INTRO) state.recapture = null else r.back()
                 r != null -> Unit
                 state.dispute != null -> if (state.dispute?.busy != true) state.dispute = null
+                state.document != null -> if (state.document?.busy != true) {
+                    if (state.document?.preview != null) state.document?.preview = null else state.document = null
+                }
                 else -> {
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
@@ -460,6 +483,157 @@ internal class AddressProgressActivity : ComponentActivity() {
         }
     }
 
+    /** "Which is right?" (TL-16): the answer, posted once the person picks it. */
+    private fun answerBillHome(answer: String) {
+        val token = store.claimToken() ?: return claimRefused(FlowError(FlowError.Code.TOKEN_EXPIRED, "No token", "token_expired"))
+        if (state.busy) return
+        state.busy = true
+        state.claimMessage = null
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) { AddressClient(token.apiBaseUrl).answerBillHome(token, answer) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                return@launch claimRefused(e)
+            }
+            state.busy = false
+            state.claimMessage = copy.t("address.evidence.answered")
+            state.claimMessageGood = true
+            state.claimDone = true
+        }
+    }
+
+    // ── A document outside a run (SDK gaps section 3) ──
+
+    /** The ML Kit document scanner, as the run's document step uses; its first page is the photo. */
+    private val scanClaimDocument = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        val uri = if (result.resultCode == RESULT_OK) {
+            com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult.fromActivityResultIntent(result.data)?.pages?.firstOrNull()?.imageUri
+        } else null
+        if (uri != null) documentChosen(uri, "camera")
+    }
+
+    /** A file: a photo or a PDF. */
+    private val pickClaimDocument = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val uri = result.data?.data
+        if (result.resultCode == RESULT_OK && uri != null) documentChosen(uri, "upload")
+    }
+
+    /** Our screen first (the consent), then the camera or the picker. */
+    private fun documentStart(camera: Boolean) {
+        val d = state.document ?: return
+        if (!d.agreed) {
+            d.error = copy.t("address.document.error.consent", "operator" to state.claimPrompt?.operator)
+            return
+        }
+        d.error = null
+        if (!camera) return launchClaimDocumentPicker()
+        val options = com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.Builder()
+            .setScannerMode(com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+            .setPageLimit(1)
+            .setGalleryImportAllowed(false)
+            .setResultFormats(com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
+            .build()
+        runCatching {
+            com.google.mlkit.vision.documentscanner.GmsDocumentScanning.getClient(options).getStartScanIntent(this)
+                .addOnSuccessListener { scanClaimDocument.launch(androidx.activity.result.IntentSenderRequest.Builder(it).build()) }
+                // No scanner (no Play services): the file picker instead.
+                .addOnFailureListener { launchClaimDocumentPicker() }
+        }.onFailure { launchClaimDocumentPicker() }
+    }
+
+    private fun launchClaimDocumentPicker() {
+        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, ClaimDocument.MIME_TYPES)
+            addCategory(Intent.CATEGORY_OPENABLE)
+        }
+        runCatching { pickClaimDocument.launch(Intent.createChooser(intent, copy.t("address.document.upload"))) }
+    }
+
+    /** A photo is shown first (the run's confirm screen); a PDF, or a photo that cannot be shown, is sent. */
+    private fun documentChosen(uri: Uri, method: String) {
+        val d = state.document ?: return
+        val bitmap = runCatching { contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it) } }.getOrNull()
+        if (bitmap == null) return uploadClaimDocument(uri, method)
+        d.previewMethod = method
+        d.preview = bitmap to uri
+    }
+
+    private fun uploadClaimDocument(uri: Uri, method: String) {
+        val d = state.document ?: return
+        val token = store.claimToken() ?: return claimRefused(FlowError(FlowError.Code.TOKEN_EXPIRED, "No token", "token_expired"))
+        d.preview = null
+        d.busy = true
+        d.error = null
+        lifecycleScope.launch {
+            val outcome = try {
+                val mime = ClaimDocument.acceptedType(contentResolver.getType(uri)) ?: ClaimDocument.typeFromName(uri.lastPathSegment)
+                    ?: throw FlowError(FlowError.Code.INVALID_INPUT, "type", "unsupported_media_type")
+                val bytes = withContext(Dispatchers.IO) { contentResolver.openInputStream(uri)?.use { it.readBytes() } }
+                    ?: throw FlowError(FlowError.Code.UNKNOWN, "unreadable")
+                val consent = ClaimDocument.Consent(locale = com.usesense.sdk.flows.ConsentLocale.tag())
+                ClaimDocument.outcomeOf(withContext(Dispatchers.IO) { AddressClient(token.apiBaseUrl).uploadClaimDocument(token, bytes, mime, method, consent) })
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                ClaimDocument.outcomeOf(e)
+            }
+            d.busy = false
+            when (outcome) {
+                ClaimDocument.Outcome.Received -> {
+                    state.document = null
+                    state.claimMessage = copy.t("address.document.received")
+                    state.claimMessageGood = true
+                    state.claimDone = true
+                }
+                is ClaimDocument.Outcome.Retake -> d.error = copy.t("address.document.retake")
+                is ClaimDocument.Outcome.Refused -> {
+                    state.document = null
+                    state.claimMessage = copy.t(outcome.key, "operator" to state.claimPrompt?.operator)
+                    state.claimMessageGood = false
+                    state.claimDone = true
+                }
+                is ClaimDocument.Outcome.Failed -> d.error = copy.t(outcome.key)
+            }
+        }
+    }
+
+    @Composable
+    private fun DocumentScreen(d: DocumentUploadState) {
+        val p = d.preview
+        if (p != null) {
+            com.usesense.sdk.ui.compose.screens.DocumentConfirmScreen(
+                bitmap = p.first,
+                onUse = { uploadClaimDocument(p.second, d.previewMethod) },
+                onRetake = { d.preview = null; documentStart(camera = d.previewMethod == "camera") },
+                onUploadInstead = { d.preview = null; launchClaimDocumentPicker() },
+            )
+            return
+        }
+        com.usesense.sdk.ui.compose.screens.HaaScreen(
+            screenKey = "claim_document",
+            title = copy.t("address.document.title"),
+            primaryText = copy.t("address.document.camera"),
+            onPrimary = { documentStart(camera = true) },
+            busy = d.busy,
+            notice = d.error ?: if (d.busy) copy.t("address.document.sending") else null,
+            backText = copy.t("address.dispute.cancel"),
+            onBack = { state.document = null },
+            secondaryText = copy.t("address.document.upload"),
+            onSecondary = { documentStart(camera = false) },
+        ) {
+            HaaBody(copy.t("address.document.body"))
+            Spacer(Modifier.height(12.dp))
+            com.usesense.sdk.ui.compose.screens.HaaCheck(
+                copy.t("address.document.consent", "operator" to state.claimPrompt?.operator),
+                d.agreed,
+                { d.agreed = !d.agreed; d.error = null },
+            )
+        }
+    }
+
     /**
      * The address again (API-11): the address capture's own screens, typed
      * entry, with the region lists read under the claim's token. The place
@@ -486,13 +660,14 @@ internal class AddressProgressActivity : ComponentActivity() {
             scope = lifecycleScope,
             readProfile = { client.claimProfile(token, it) },
             readRegions = { c, parent, q -> client.claimRegions(token, c, parent, q) },
-            // No consent route takes a claim token, and the contract names none for re-entry.
-            recordConsent = {},
+            // The first screen is the address.claim consent; it is sent with the recapture (SDK gaps section 4).
+            recordConsent = { state.recaptureConsented = true },
             submit = { inputs -> submitRecapture(controller, inputs) },
             io = { block -> withContext(Dispatchers.IO) { block() } },
             sdkVersion = com.usesense.sdk.signals.DeviceSignalCollector.SDK_VERSION,
         )
         state.claimMessage = null
+        if (from == null) state.recaptureConsented = false
         state.recapture = controller
     }
 
@@ -502,7 +677,10 @@ internal class AddressProgressActivity : ComponentActivity() {
         lifecycleScope.launch {
             val raw = try {
                 withContext(Dispatchers.IO) {
-                    AddressClient(token.apiBaseUrl).recapture(token, RecaptureAnswer.body(inputs, ClaimWindows.setupBody(applicationContext)))
+                    AddressClient(token.apiBaseUrl).recapture(
+                        token,
+                        RecaptureAnswer.body(inputs, ClaimWindows.setupBody(applicationContext), RecaptureAnswer.consent(com.usesense.sdk.flows.ConsentLocale.tag()).takeIf { state.recaptureConsented }),
+                    )
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -514,6 +692,12 @@ internal class AddressProgressActivity : ComponentActivity() {
                         startRecapture("shop", st)
                     }
                     fe?.code == FlowError.Code.INVALID_INPUT -> st.applyServerErrors(fe.details, fe.message)
+                    fe?.serverCode == "consent_required" -> {
+                        // The grant is asked again on the first screen.
+                        state.recaptureConsented = false
+                        st.isBusy = false
+                        st.stage = com.usesense.sdk.flows.AddressCaptureState.Stage.INTRO
+                    }
                     fe?.serverCode == "recapture_limit_reached" -> {
                         state.recapture = null
                         state.claimMessage = copy.t("address.recapture.limit", "operator" to state.claimPrompt?.operator)
@@ -743,6 +927,10 @@ internal class AddressProgressActivity : ComponentActivity() {
             com.usesense.sdk.ui.compose.screens.AddressCaptureScreen(r, state.claimPrompt?.operator)
             return
         }
+        state.document?.let { d ->
+            DocumentScreen(d)
+            return
+        }
         state.dispute?.let { d ->
             com.usesense.sdk.ui.compose.screens.DisputeScreen(d, copy, onSend = { sendLinkDispute(d) }, onClose = {
                 if (d.done != null) state.claimDone = true
@@ -831,15 +1019,40 @@ internal class AddressProgressActivity : ComponentActivity() {
         when (c.kind) {
             ClaimPrompt.Kind.REFRESH -> if (state.claimMessage != null) Link(copy.t("address.evidence.check_in")) { openClaimWindow(viaCheckIns = false) }
             ClaimPrompt.Kind.MOVE_CHECK -> ClaimPrompt.MOVE_ANSWERS.forEach { a -> Link(copy.t("address.move.$a")) { answerMove(a) } }
-            ClaimPrompt.Kind.EVIDENCE -> {
-                Link(copy.t("address.evidence.check_in")) { openClaimWindow(viaCheckIns = true) }
-                Link(copy.t("address.evidence.recapture")) { startRecapture() }
-            }
+            ClaimPrompt.Kind.EVIDENCE -> Requested(c)
             ClaimPrompt.Kind.RESULT -> {
                 Link(copy.t("address.dispute.action")) { state.dispute = DisputeState() }
+                Requested(c)
+            }
+        }
+    }
+
+    /**
+     * The step an evidence request or a dispute asks for (SDK gaps section 2):
+     * only that one when the server said which; both a check-in and re-entry
+     * for an older server that did not say; nothing for a request no longer open.
+     */
+    @Composable
+    private fun Requested(c: ClaimPrompt) {
+        val r = c.requested
+        if (r?.closed == true) return
+        if (r == null) {
+            if (!c.requestedKnown) {
                 Link(copy.t("address.evidence.check_in")) { openClaimWindow(viaCheckIns = true) }
                 Link(copy.t("address.evidence.recapture")) { startRecapture() }
             }
+            return
+        }
+        when (r.kind) {
+            "check_in" -> Link(copy.t("address.evidence.check_in")) { openClaimWindow(viaCheckIns = true) }
+            "re_enter_address" -> Link(copy.t("address.evidence.recapture")) { startRecapture() }
+            "document" -> Link(copy.t("address.evidence.document")) { state.document = DocumentUploadState() }
+            "which_is_right" -> {
+                SectionTitle(copy.t("address.evidence.which_is_right"))
+                HaaBody(copy.t("address.evidence.which_body"))
+                ClaimPrompt.BILL_HOME_ANSWERS.forEach { a -> Link(copy.t("address.evidence.$a")) { answerBillHome(a) } }
+            }
+            "agent_visit" -> HaaBody(copy.t("address.evidence.agent_visit", "operator" to c.operator))
         }
     }
 

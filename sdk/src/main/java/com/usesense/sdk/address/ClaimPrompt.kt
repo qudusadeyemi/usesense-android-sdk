@@ -21,11 +21,32 @@ import org.json.JSONObject
  *
  * Any other action keeps the earlier behaviour: nothing to do here.
  */
-internal data class ClaimPrompt(val kind: Kind, val place: String?, val operator: String?) {
+internal data class ClaimPrompt(
+    val kind: Kind,
+    val place: String?,
+    val operator: String?,
+    /** What the evidence request or dispute asks for; null when nothing, or not known. */
+    val requested: Requested? = null,
+    /**
+     * True when the server said what was asked (the exchange answer carries
+     * `requested`, even null, or the link carries `k=`): only that step is
+     * offered. False for an older server: both a check-in and re-entry are offered.
+     */
+    val requestedKnown: Boolean = false,
+) {
     enum class Kind { REFRESH, MOVE_CHECK, EVIDENCE, RESULT }
+
+    /** `requested: {kind, request_id, state, due_at, dispute_id}` (SDK gaps section 2). */
+    data class Requested(val kind: String, val requestId: String?, val state: String?) {
+        /** A request no longer open: nothing more is needed. An unknown state (a link's `k=` alone) counts as open. */
+        val closed: Boolean get() = state != null && state != "open"
+    }
 
     companion object {
         val MOVE_ANSWERS = listOf("still_here", "moved", "only_away")
+        val REQUESTED_KINDS = setOf("check_in", "re_enter_address", "document", "agent_visit", "which_is_right")
+        /** TL-16's answers to "Your bill shows ... Which is right?" (`question: "bill_home"`). */
+        val BILL_HOME_ANSWERS = listOf("bill_for_another_place", "live_at_bill_address", "both_mine")
 
         fun kindOf(action: String?): Kind? = when (action) {
             "check_in" -> Kind.REFRESH
@@ -35,12 +56,22 @@ internal data class ClaimPrompt(val kind: Kind, val place: String?, val operator
             else -> null
         }
 
-        /** The prompt for [action], with whose address and who asked from the exchange answer (R12). Null for any other action. */
-        fun of(action: String?, exchange: JSONObject?): ClaimPrompt? {
+        /**
+         * The prompt for [action], with whose address and who asked from the
+         * exchange answer (R12), and what was asked: the answer's `requested`
+         * first, else the link's `k=` and `r=`. Null for any other action.
+         */
+        fun of(action: String?, exchange: JSONObject?, link: AddressDeepLink? = null): ClaimPrompt? {
             val kind = kindOf(action) ?: return null
             val whose = exchange?.optJSONObject("subject_address")
             val place = listOfNotNull(whose?.optStringOrNull("area"), whose?.optStringOrNull("region")).joinToString(", ").ifBlank { null }
-            return ClaimPrompt(kind, place, exchange?.optStringOrNull("operator_name"))
+            val fromAnswer = exchange?.optJSONObject("requested")?.let { r ->
+                r.optStringOrNull("kind")?.takeIf { it in REQUESTED_KINDS }?.let { Requested(it, r.optStringOrNull("request_id"), r.optStringOrNull("state")) }
+            }
+            val fromLink = link?.requestedKind?.let { Requested(it, link.requestId, null) }
+            val requested = fromAnswer ?: fromLink
+            val known = requested != null || exchange?.has("requested") == true
+            return ClaimPrompt(kind, place, exchange?.optStringOrNull("operator_name"), requested, known)
         }
     }
 }
@@ -128,12 +159,27 @@ internal data class RecaptureAnswer(
          * left out: the server keeps the old claim's) and `setup` for the
          * window it may open.
          */
-        fun body(inputs: JSONObject, setup: JSONObject): JSONObject {
+        fun body(inputs: JSONObject, setup: JSONObject, consent: JSONObject? = null): JSONObject {
             val out = JSONObject(inputs.toString())
             out.remove("place_type")
             out.put("setup", setup)
+            consent?.let { out.put("consent", it) }
             return out
         }
+
+        /** The re-entry's screen of the `address.claim` copy. */
+        const val CONSENT_SCREEN = "address.recapture"
+
+        /**
+         * `consent: {purpose: "address.claim", text_version, locale, screen_id}`
+         * (SDK gaps section 4): the first screen of the capture, the same copy
+         * as in a run (`address_capture.v1`), shown here outside one.
+         */
+        fun consent(locale: String): JSONObject = JSONObject()
+            .put("purpose", "address.claim")
+            .put("text_version", com.usesense.sdk.flows.AddressCapture.COPY_VERSION)
+            .put("locale", com.usesense.sdk.flows.ConsentLocale.normalize(locale))
+            .put("screen_id", CONSENT_SCREEN)
     }
 }
 
