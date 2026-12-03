@@ -17,6 +17,10 @@ import com.usesense.sdk.flows.DoorScan
 import com.usesense.sdk.flows.DoorScanBlock
 import com.usesense.sdk.flows.FlowError
 import com.usesense.sdk.flows.FrontagePhoto
+import com.usesense.sdk.flows.FrontageUpload
+import com.usesense.sdk.flows.KeyframeRefused
+import com.usesense.sdk.flows.VisionCheck
+import com.usesense.sdk.flows.DoorVision
 import com.usesense.sdk.flows.HaaBurst
 import com.usesense.sdk.flows.HaaRefusal
 import com.usesense.sdk.flows.LocationFixer
@@ -52,6 +56,9 @@ internal class AddressDoorActivity : ComponentActivity() {
 
     private val bursts = ConcurrentHashMap<String, JSONObject>()
     private val documentIds = ConcurrentHashMap<String, String>()
+    /** The vision check's answer for each stored photo, by file path, and for the scan's keyframes in order (DR-16). */
+    private val visions = ConcurrentHashMap<String, DoorVision>()
+    private val keyframeVisions = java.util.Collections.synchronizedList(ArrayList<DoorVision>())
     private var previewFixer: LocationFixer? = null
     private var permissionFor: String? = null
 
@@ -85,7 +92,7 @@ internal class AddressDoorActivity : ComponentActivity() {
             review = { state.stage = DoorScreenState.Stage.REVIEW },
             another = { state.stage = DoorScreenState.Stage.CAMERA; startPreviewBurst() },
             retakeAll = {
-                state.photos.forEach { bursts.remove(it.file.path); documentIds.remove(it.file.path); FrontagePhoto.delete(it.file) }
+                state.photos.forEach { bursts.remove(it.file.path); documentIds.remove(it.file.path); visions.remove(it.file.path); FrontagePhoto.delete(it.file) }
                 state.photos.clear()
                 state.notice = null
                 state.stage = DoorScreenState.Stage.CAMERA
@@ -246,7 +253,13 @@ internal class AddressDoorActivity : ComponentActivity() {
             val prepared = DoorScan.prepare(
                 finished,
                 provider,
-                upload = { file -> upload(t, file, DoorScan.KEYFRAME_CAPTURE_METHOD) },
+                upload = { file ->
+                    when (val up = upload(t, file, DoorScan.KEYFRAME_CAPTURE_METHOD)) {
+                        is FrontageUpload.Stored -> up.documentId.also { up.vision?.let(keyframeVisions::add) }
+                        is FrontageUpload.Refused -> throw KeyframeRefused(up.refusal)
+                        FrontageUpload.Failed -> null
+                    }
+                },
                 sign = { s -> AddressDeviceKey.sign(store, scope, s) },
             )
             if (pending !== finished) return@launch
@@ -262,6 +275,18 @@ internal class AddressDoorActivity : ComponentActivity() {
                     scan.stage = DoorScanScreenState.Stage.INTRO
                 } else {
                     toPhotos(DoorScan.fallbackText(DoorScanResult.FALLBACK_UNAVAILABLE))
+                }
+                is DoorScan.Prepared.Refused -> {
+                    // Vision contract section 4: a new scan or photos, or (an outage) send again later.
+                    scan.notice = VisionCheck.text(prepared.refusal)
+                    if (prepared.refusal.retake) {
+                        pending?.discard()
+                        pending = null
+                        keyframeVisions.clear()
+                        scan.stage = DoorScanScreenState.Stage.INTRO
+                    } else {
+                        scan.stage = DoorScanScreenState.Stage.SEND_FAILED
+                    }
                 }
                 is DoorScan.Prepared.Ready -> submitScan(t, scan, finished, prepared.inputs)
             }
@@ -306,6 +331,8 @@ internal class AddressDoorActivity : ComponentActivity() {
         block = block?.copy(retriesLeft = answer.retriesLeft)
         scan.resultText = DoorScan.answerText(answer)
         scan.resultGood = answer.outcome == DoorScan.OUTCOME_ACCEPTED
+        scan.seen = VisionCheck.seenLines(keyframeVisions.toList())
+        keyframeVisions.clear()
         scan.canScanAgain = answer.canScanAgain
         scan.photosNext = answer.photosNext
         scan.stage = DoorScanScreenState.Stage.RESULT
@@ -428,14 +455,32 @@ internal class AddressDoorActivity : ComponentActivity() {
             while (held.any { !bursts.containsKey(it.file.path) } && android.os.SystemClock.elapsedRealtime() < deadline) kotlinx.coroutines.delay(200)
             val photos = ArrayList<DoorPhotoCapture.Photo>()
             for (p in held) {
-                val id = documentIds[p.file.path] ?: upload(t, p.file, DoorPhotoCapture.CAPTURE_METHOD)?.also {
-                    documentIds[p.file.path] = it
-                    FrontagePhoto.delete(p.file)
-                }
+                var id = documentIds[p.file.path]
                 if (id == null) {
-                    state.notice = "A photo could not be sent. Check your connection and try again, or take it again."
-                    state.stage = DoorScreenState.Stage.REVIEW
-                    return@launch
+                    when (val up = upload(t, p.file, DoorPhotoCapture.CAPTURE_METHOD)) {
+                        is FrontageUpload.Stored -> {
+                            id = up.documentId
+                            documentIds[p.file.path] = id
+                            up.vision?.let { visions[p.file.path] = it }
+                            FrontagePhoto.delete(p.file)
+                        }
+                        is FrontageUpload.Refused -> {
+                            // Retake an image refused for itself; keep every photo through an outage. Never a failure.
+                            state.notice = VisionCheck.text(up.refusal)
+                            if (up.refusal.retake) {
+                                state.photos.remove(p)
+                                bursts.remove(p.file.path)
+                                FrontagePhoto.delete(p.file)
+                            }
+                            state.stage = if (state.photos.isEmpty()) DoorScreenState.Stage.INTRO else DoorScreenState.Stage.REVIEW
+                            return@launch
+                        }
+                        FrontageUpload.Failed -> {
+                            state.notice = "A photo could not be sent. Check your connection and try again, or take it again."
+                            state.stage = DoorScreenState.Stage.REVIEW
+                            return@launch
+                        }
+                    }
                 }
                 photos.add(DoorPhotoCapture.Photo(id, p.takenAtMs, bursts[p.file.path] ?: HaaBurst.encode(HaaBurst.newId(), emptyList())))
             }
@@ -449,15 +494,22 @@ internal class AddressDoorActivity : ComponentActivity() {
                 if (e is FlowError && (HaaRefusal.forgetsToken(e) || e.serverCode == "door_not_pending")) ended(outOfRunText(e))
                 return@launch
             }
-            state.photos.forEach { bursts.remove(it.file.path); documentIds.remove(it.file.path) }
+            val seenVisions = state.photos.mapNotNull { visions[it.file.path] }
+            state.photos.forEach { bursts.remove(it.file.path); documentIds.remove(it.file.path); visions.remove(it.file.path) }
             state.photos.clear()
             val outcome = DoorPhotoCapture.decodeOutcome(JSONObject().put("door", body))
             if (outcome == null) {
                 finish()
                 return@launch
             }
-            state.resultText = DoorScan.decodeAnswer(body)?.messageKey?.let { DoorScan.messageText(it) ?: DoorScan.GENERIC_TEXT } ?: DoorPhotoCapture.reviewText(outcome)
-            state.canRetake = outcome.rescanAllowed
+            state.resultText = if (outcome.outcome == DoorPhotoCapture.OUTCOME_RETAKE) {
+                DoorPhotoCapture.reviewText(outcome)
+            } else {
+                DoorScan.decodeAnswer(body)?.messageKey?.let { DoorScan.messageText(it) ?: DoorScan.GENERIC_TEXT } ?: DoorPhotoCapture.reviewText(outcome)
+            }
+            state.seen = VisionCheck.seenLines(seenVisions)
+            // DR-19: `retake` keeps the window asking for a shop front.
+            state.canRetake = outcome.retake
             state.stage = DoorScreenState.Stage.RESULT
         }
     }
@@ -473,16 +525,13 @@ internal class AddressDoorActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun upload(t: AddressToken, file: java.io.File, captureMethod: String): String? = try {
+    /** One image stored through the window's route, with the vision check's answer; or why not. */
+    private suspend fun upload(t: AddressToken, file: java.io.File, captureMethod: String): FrontageUpload = FrontageUpload.of {
         withContext(Dispatchers.IO) {
             val up = FrontagePhoto.prepareUpload(this@AddressDoorActivity, Uri.fromFile(file), DoorPhotoCapture.MAX_EDGE, DoorPhotoCapture.JPEG_QUALITY)
                 ?: return@withContext null
-            client(t).frontageUpload(t, up.bytes, up.mimeType, captureMethod)
+            client(t).frontageUploadWithVision(t, up.bytes, up.mimeType, captureMethod)
         }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Throwable) {
-        null
     }
 
     companion object {

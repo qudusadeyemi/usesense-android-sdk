@@ -22,7 +22,8 @@ class AddressFollowUpTest {
         AddressCopy.DEFAULTS.forEach { (k, v) ->
             assertFalse(k, v.contains('\u2014'))
             assertFalse(k, v.lowercase().contains("wallet"))
-            assertFalse(k, v.lowercase().contains("blur"))
+            // The one exception: said only for images the server answered blurred: true (VisionCheck.seenLines).
+            if (k != "door.vision.blurred") assertFalse(k, v.lowercase().contains("blur"))
             assertFalse(k, v.lowercase().contains("vision"))
         }
     }

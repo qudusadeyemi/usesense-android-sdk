@@ -178,7 +178,15 @@ internal class AddressClient(
      * JPEG in part `file` and the field `captureMethod` (`camera` or
      * `scan_keyframe`), at most [MAX_FRONTAGE_BYTES]. Answers `{document_id}`.
      */
-    fun frontageUpload(token: AddressToken, bytes: ByteArray, mimeType: String, captureMethod: String): String {
+    fun frontageUpload(token: AddressToken, bytes: ByteArray, mimeType: String, captureMethod: String): String =
+        frontageUploadWithVision(token, bytes, mimeType, captureMethod).documentId
+
+    /**
+     * [frontageUpload] with the vision check's answer (`{document_id, vision?}`,
+     * vision contract section 4). 422 `not_checked:frontage_blur` or
+     * `interior_image` and 503 `vision_unavailable` throw with that code.
+     */
+    fun frontageUploadWithVision(token: AddressToken, bytes: ByteArray, mimeType: String, captureMethod: String): com.usesense.sdk.flows.FrontageUpload.Stored {
         val window = token.windowId ?: throw FlowError(FlowError.Code.UNKNOWN, "No window")
         if (bytes.isEmpty() || bytes.size > MAX_FRONTAGE_BYTES) throw FlowError(FlowError.Code.INVALID_INPUT, "Image too large", "invalid_request")
         val body = okhttp3.MultipartBody.Builder()
@@ -187,8 +195,9 @@ internal class AddressClient(
             .addFormDataPart("file", "frontage.jpg", bytes.toRequestBody(mimeType.toMediaType()))
             .build()
         val res = send(builder("/v1/address/windows/${enc(window)}/frontage-uploads", token.token).post(body).build())
-        return res?.optString("document_id", "")?.takeIf { it.isNotEmpty() }
+        val id = res?.optString("document_id", "")?.takeIf { it.isNotEmpty() }
             ?: throw FlowError(FlowError.Code.UNKNOWN, "No document id")
+        return com.usesense.sdk.flows.FrontageUpload.Stored(id, com.usesense.sdk.flows.DoorVision.decode(res.optJSONObject("vision")))
     }
 
     /** The customer stops the whole check (16.3): the window ends `cancelled`. */

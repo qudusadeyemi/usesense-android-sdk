@@ -127,4 +127,40 @@ class AddressDoorRouteTest {
         assertEquals("consent_required", refused(403, "consent_required").serverCode)
         assertEquals("invalid_request", refused(400, "invalid_request").serverCode)
     }
+
+    // ── The address vision check on the window route (vision contract section 4) ──
+
+    @Test
+    fun `a window upload returns its vision, and the vision refusals keep their codes`() {
+        val stored = client(body = """{"document_id":"doc_9","vision":{"class":"gate","confidence":0.7,"blurred":true,"faces":0,"plates":2,"signboard":"Plot 14"}}""")
+            .frontageUploadWithVision(token, byteArrayOf(1, 2, 3), "image/jpeg", DoorPhotoCapture.CAPTURE_METHOD)
+        assertEquals("doc_9", stored.documentId)
+        assertEquals("gate", stored.vision!!.cls)
+        assertTrue(stored.vision!!.blurred)
+        assertEquals("Plot 14", stored.vision!!.signboard)
+        assertEquals(null, client(body = """{"document_id":"doc_8"}""").frontageUploadWithVision(token, byteArrayOf(1), "image/jpeg", "camera").vision)
+
+        listOf(
+            422 to "not_checked:frontage_blur" to com.usesense.sdk.flows.VisionCheck.Refusal.BLUR_FAILED,
+            422 to "interior_image" to com.usesense.sdk.flows.VisionCheck.Refusal.INTERIOR,
+            503 to "vision_unavailable" to com.usesense.sdk.flows.VisionCheck.Refusal.UNAVAILABLE,
+        ).forEach { (sc, refusal) ->
+            val (status, code) = sc
+            val up = kotlinx.coroutines.runBlocking {
+                com.usesense.sdk.flows.FrontageUpload.of {
+                    client(status, """{"error":"x","code":"$code","message_key":"k"}""").frontageUploadWithVision(token, byteArrayOf(1), "image/jpeg", "camera")
+                }
+            }
+            assertEquals(code, com.usesense.sdk.flows.FrontageUpload.Refused(refusal), up)
+        }
+    }
+
+    @Test
+    fun `the window's door answer retake reads as the shop front again`() {
+        val body = client(body = """{"outcome":"retake","checks":{"at_place":"not_checked","frontage_vision":"fail"},"message_key":"door.retake.shop_front","rescan_allowed":false,"retries_left":0}""")
+            .doorCapture(token, DoorPhotoCapture.buildInputs(emptyList()))
+        val outcome = DoorPhotoCapture.decodeOutcome(JSONObject().put("door", body))!!
+        assertTrue(outcome.retake)
+        assertEquals(AddressCopy(null).t("door.retake.shop_front"), DoorPhotoCapture.reviewText(outcome))
+    }
 }

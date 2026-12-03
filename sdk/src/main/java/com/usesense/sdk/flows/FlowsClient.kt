@@ -193,6 +193,8 @@ class FlowsClient(
         val status: String,
         val reason: String?,
         val message: String?,
+        /** The address vision check's answer for a frontage image (vision contract section 4); null when it did not run. */
+        val vision: JSONObject? = null,
     )
 
     /**
@@ -223,6 +225,7 @@ class FlowsClient(
             status = res.getString("status"),
             reason = res.optString("reason", null),
             message = res.optString("message", null),
+            vision = res.optJSONObject("vision"),
         )
     }
 

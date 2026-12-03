@@ -615,7 +615,14 @@ internal object DoorPhotoCapture {
     }
 
     /** What the server said about the photos, when it says anything (DR-16). */
-    data class Outcome(val outcome: String?, val messageKey: String?, val rescanAllowed: Boolean, val checks: Map<String, String>)
+    data class Outcome(val outcome: String?, val messageKey: String?, val rescanAllowed: Boolean, val checks: Map<String, String>) {
+        /** Photos may be taken again: the server allows it, or asks for them (`retake`). */
+        val retake: Boolean get() = rescanAllowed || outcome == OUTCOME_RETAKE
+    }
+
+    /** The door outcome when a shop's photos show no shop front (DR-19). */
+    const val OUTCOME_RETAKE = "retake"
+    const val SHOP_FRONT_KEY = "door.retake.shop_front"
 
     /**
      * The vision checks in the advance response, read from its `door` object
@@ -629,7 +636,7 @@ internal object DoorPhotoCapture {
         val body = response?.optJSONObject("door") ?: return null
         val checks = LinkedHashMap<String, String>()
         body.optJSONObject("checks")?.let { c -> c.keys().forEach { k -> checks[k] = c.optString(k, "") } }
-        if (checks.isEmpty()) return null
+        if (checks.isEmpty() && body.optString("outcome") != OUTCOME_RETAKE) return null
         return Outcome(
             outcome = body.optString("outcome", "").takeIf { it.isNotEmpty() },
             messageKey = body.optString("message_key", "").takeIf { it.isNotEmpty() },
@@ -642,6 +649,9 @@ internal object DoorPhotoCapture {
     @JvmStatic
     fun reviewText(outcome: Outcome): String {
         val vision = outcome.checks["frontage_vision"]
+        // DR-19: a shop's photos without the shop front; the step keeps asking.
+        if (outcome.outcome == OUTCOME_RETAKE) return VisionCheck.messageText(outcome.messageKey ?: SHOP_FRONT_KEY) ?: VisionCheck.messageText(SHOP_FRONT_KEY)!!
+        outcome.messageKey?.let { VisionCheck.messageText(it) }?.let { return it }
         return when {
             outcome.outcome == "accepted" || vision == "pass" -> "Thanks. Your photos show the front of the place."
             vision == "fail" -> "These photos do not clearly show the outside of the place. Please take them again from outside."

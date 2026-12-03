@@ -121,6 +121,24 @@ internal class AddressCopy(private val overrides: CaptureCopy?) {
             "address.visit.change.already_booked" to "The agent already has this visit, so the times cannot change now. You can still cancel it.",
             "address.visit.change.finished" to "This visit has already finished.",
 
+            // ── The address vision check on door and frontage photos (vision contract section 4) ──
+            "door.retake.blur_failed" to "This photo could not be made private, so it was not kept. Please take it again.",
+            "door.retake.interior" to "This photo shows the inside of a building. Please take a photo of the outside, from the street.",
+            "door.vision_unavailable" to "We could not check your photo just now. Nothing is wrong with it. Please try again in a few minutes.",
+            "door.retake.shop_front" to "We need a photo that shows the shop front. Please take one from the street, with the shop and any sign in view.",
+            "door.vision.saw" to "The check saw {what}.",
+            "door.vision.class.dwelling_front" to "the front of a home",
+            "door.vision.class.shop_front" to "a shop front",
+            "door.vision.class.gate" to "a gate",
+            "door.vision.class.street" to "a street",
+            "door.vision.class.interior" to "the inside of a building",
+            "door.vision.class.screen" to "a screen or a printed picture",
+            "door.vision.class.other" to "something it could not place",
+            "door.vision.door_number" to "Door number read: {text}",
+            "door.vision.signboard" to "Sign read: {text}",
+            // Shown only for images the server says were blurred (vision.blurred true).
+            "door.vision.blurred" to "Faces and number plates were blurred.",
+
             // ── Claim prompts opened from a message (13.2, 13.3, 15.4, 15.5) ──
             "address.refresh.title" to "Confirm you still live here",
             "address.refresh.body" to "It's been a while. Check in once at {address} to confirm you still live there.",

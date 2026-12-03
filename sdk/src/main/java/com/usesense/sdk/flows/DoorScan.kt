@@ -343,6 +343,7 @@ internal object DoorScan {
         "door.scan_photos_only" -> PHOTOS_ONLY_TEXT
         "door.photos_received" -> "Thanks. We have your photos of the front."
         "door.camera_unavailable" -> "Thanks. We noted that the camera could not be used."
+        in VisionCheck.KEYS -> VisionCheck.messageText(key)
         "door.scan_retry.limits" -> "The scan was too short or too long. Please scan again from the street or gate, or take photos instead."
         else -> if (key.startsWith(RETRY_PREFIX)) retryText(key.removePrefix(RETRY_PREFIX)) else null
     }
@@ -467,7 +468,12 @@ internal object DoorScan {
             // keyframes were not stored in time is not sent (a fresh scan or photos instead).
             if (nowMs() - scan.finishedAtMs > KEYFRAME_UPLOAD_LIMIT_MS) return Prepared.Failed(retryable = false, late = true)
             val file = scan.keyframes[role] ?: return Prepared.Failed(false)
-            val id = upload(file) ?: return Prepared.Failed(retryable = true)
+            val id = try {
+                upload(file)
+            } catch (e: KeyframeRefused) {
+                // The vision check refused it: retake (422) or try later (503); never a failed step.
+                return Prepared.Refused(e.refusal)
+            } ?: return Prepared.Failed(retryable = true)
             scan.documentIds[role] = id
         }
         val text = scan.text ?: try {
@@ -500,6 +506,13 @@ internal object DoorScan {
          * be taken again; otherwise fall back to photos.
          */
         class Failed(val retryable: Boolean, val late: Boolean = false) : Prepared()
+
+        /**
+         * A keyframe refused by the vision check (vision contract section 4):
+         * an image refusal asks for a new scan (or photos); an outage keeps
+         * the scan for "Send again" later.
+         */
+        class Refused(val refusal: VisionCheck.Refusal) : Prepared()
     }
 }
 

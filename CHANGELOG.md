@@ -6,6 +6,28 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Human at Address: the address vision check on door and frontage photos
+
+- Upload answers (the run's `/documents`, the window's `frontage-uploads`)
+  are read for `vision: {class, confidence, blurred, faces, plates, signboard?}`.
+- 422 `not_checked:frontage_blur` and `interior_image`: that photo is dropped
+  and taken again, with `door.retake.blur_failed` or `door.retake.interior`.
+  503 `vision_unavailable`: every photo is kept and `door.vision_unavailable`
+  asks to try again in a few minutes; never a failure of the step. The
+  location step's optional building photo says the same and the step goes on.
+- A door outcome `retake` (a shop without its shop front, DR-19) shows
+  `door.retake.shop_front` and offers the photos again.
+- A scan keyframe refused for itself asks for a new scan, with photos offered
+  instead; an outage keeps the scan for "Send again".
+- DR-16: the photo and scan result screens say what the check saw: the class
+  in plain words, a door number or signboard read, and "Faces and number
+  plates were blurred." only when every image's answer says `blurred: true`.
+  With the check off nothing is said about it.
+- The new strings are keys of the address copy group (`door.retake.*`,
+  `door.vision_unavailable`, `door.vision.*`).
+- Size: `ai.usesense:sdk` release AAR 21,915,056 bytes (+31 KB on the
+  Phases 3 to 5 build).
+
 ### Human at Address Phases 3 to 5: visits, disputes, refresh and re-entry
 
 - **Agent visit screen** (`visit` capture kind, capability `agent_visit_v1`,

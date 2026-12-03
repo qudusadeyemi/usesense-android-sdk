@@ -137,6 +137,8 @@ internal class DoorScreenState(
     var notice by mutableStateOf<String?>(null)
     var resultText by mutableStateOf<String?>(null)
     var canRetake by mutableStateOf(false)
+    /** DR-16: what the vision check saw, in plain words; empty when it did not run. */
+    var seen by mutableStateOf<List<String>>(emptyList())
     /** Why the camera cannot be used (`camera_error`), once it is known. */
     var cameraError by mutableStateOf<String?>(null)
 
@@ -159,6 +161,8 @@ internal class DoorScanScreenState {
     var resultText by mutableStateOf<String?>(null)
     var resultGood by mutableStateOf(false)
     var canScanAgain by mutableStateOf(false)
+    /** DR-16: what the vision check saw in the keyframes; empty when it did not run. */
+    var seen by mutableStateOf<List<String>>(emptyList())
     var photosNext by mutableStateOf(false)
 }
 
@@ -231,7 +235,10 @@ internal fun DoorScanScreen(state: DoorScanScreenState, actions: DoorScanActions
                     HaaBody("The scan needs a short download (Google Play Services for AR). You can take photos instead.")
                 }
             }
-            DoorScanScreenState.Stage.RESULT -> state.resultText?.let { HaaStatus(it, good = state.resultGood) }
+            DoorScanScreenState.Stage.RESULT -> {
+                state.resultText?.let { HaaStatus(it, good = state.resultGood) }
+                Seen(state.seen)
+            }
             DoorScanScreenState.Stage.CHECKING -> HaaBody("Checking what this phone can do.")
             else -> Unit
         }
@@ -320,10 +327,21 @@ internal fun DoorPhotoScreen(state: DoorScreenState, actions: DoorScreenActions)
                     Spacer(Modifier.height(10.dp))
                     HaaBody("${state.photos.size} of up to ${state.maxPhotos} photos.")
                 }
-                else -> state.resultText?.let { HaaStatus(it, good = !state.canRetake) }
+                else -> {
+                    state.resultText?.let { HaaStatus(it, good = !state.canRetake) }
+                    Seen(state.seen)
+                }
             }
         }
     }
+}
+
+/** DR-16: what the check saw, each line as the server's answer allows (blurring only when it said so). */
+@Composable
+private fun Seen(lines: List<String>) {
+    if (lines.isEmpty()) return
+    Spacer(Modifier.height(10.dp))
+    lines.forEach { HaaBody(it) }
 }
 
 @Composable
