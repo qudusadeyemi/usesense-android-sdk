@@ -139,6 +139,103 @@ internal class DoorScreenState(
     var canRetake by mutableStateOf(false)
     /** Why the camera cannot be used (`camera_error`), once it is known. */
     var cameraError by mutableStateOf<String?>(null)
+
+    /** The door scan (Phase 2b), when it is offered; null keeps the Phase 1 photo screens as they are. */
+    var scan by mutableStateOf<DoorScanScreenState?>(null)
+}
+
+/** Where a door scan is, for its screens (spec 9.3; the AR screens themselves are in sdk-ar). */
+internal class DoorScanScreenState {
+    enum class Stage { CHECKING, INTRO, SCANNING, SENDING, SEND_FAILED, RESULT }
+
+    var stage by mutableStateOf(Stage.CHECKING)
+
+    /** False once the person goes to photos: the photo screens take over. */
+    var showing by mutableStateOf(true)
+
+    /** ARCore must be installed first: the scan is offered once behind "needs a short download". */
+    var needsDownload by mutableStateOf(false)
+    var notice by mutableStateOf<String?>(null)
+    var resultText by mutableStateOf<String?>(null)
+    var resultGood by mutableStateOf(false)
+    var canScanAgain by mutableStateOf(false)
+    var photosNext by mutableStateOf(false)
+}
+
+/** What the scan screens can ask the runner to do. */
+internal class DoorScanActions(
+    val startScan: () -> Unit,
+    val photos: () -> Unit,
+    val sendAgain: () -> Unit,
+    val scanAgain: () -> Unit,
+    val done: () -> Unit,
+)
+
+/** The scan when it is offered and chosen, else the Phase 1 photo screens unchanged. */
+@Composable
+internal fun DoorCaptureScreen(state: DoorScreenState, actions: DoorScreenActions, scanActions: DoorScanActions) {
+    val scan = state.scan
+    if (scan != null && scan.showing) DoorScanScreen(scan, scanActions) else DoorPhotoScreen(state, actions)
+}
+
+@Composable
+internal fun DoorScanScreen(state: DoorScanScreenState, actions: DoorScanActions) {
+    HaaScreen(
+        screenKey = state.stage,
+        title = when (state.stage) {
+            DoorScanScreenState.Stage.CHECKING -> "Front of the place"
+            DoorScanScreenState.Stage.INTRO -> "Scan the way to your door"
+            DoorScanScreenState.Stage.SCANNING -> "Scanning"
+            DoorScanScreenState.Stage.SENDING -> "Sending your scan"
+            DoorScanScreenState.Stage.SEND_FAILED -> "Your scan is not sent yet"
+            DoorScanScreenState.Stage.RESULT -> "Your scan"
+        },
+        primaryText = when (state.stage) {
+            DoorScanScreenState.Stage.INTRO -> if (state.needsDownload) "Download and start" else "Start the scan"
+            DoorScanScreenState.Stage.SEND_FAILED -> "Send again"
+            DoorScanScreenState.Stage.RESULT -> when {
+                state.canScanAgain -> "Scan again"
+                state.photosNext -> "Take photos"
+                else -> "Continue"
+            }
+            else -> null
+        },
+        onPrimary = when (state.stage) {
+            DoorScanScreenState.Stage.INTRO -> actions.startScan
+            DoorScanScreenState.Stage.SEND_FAILED -> actions.sendAgain
+            DoorScanScreenState.Stage.RESULT -> when {
+                state.canScanAgain -> actions.scanAgain
+                state.photosNext -> actions.photos
+                else -> actions.done
+            }
+            else -> ({})
+        },
+        busy = state.stage == DoorScanScreenState.Stage.CHECKING || state.stage == DoorScanScreenState.Stage.SENDING ||
+            state.stage == DoorScanScreenState.Stage.SCANNING,
+        notice = state.notice,
+        secondaryText = when {
+            state.stage == DoorScanScreenState.Stage.INTRO || state.stage == DoorScanScreenState.Stage.SEND_FAILED -> "Take photos instead"
+            state.stage == DoorScanScreenState.Stage.RESULT && state.canScanAgain -> "Take photos instead"
+            else -> null
+        },
+        onSecondary = actions.photos,
+    ) {
+        when (state.stage) {
+            DoorScanScreenState.Stage.INTRO -> {
+                com.usesense.sdk.flows.DoorScan.INTRO_TEXT.forEachIndexed { i, line ->
+                    if (i > 0) Spacer(Modifier.height(10.dp))
+                    HaaBody(line)
+                }
+                if (state.needsDownload) {
+                    Spacer(Modifier.height(10.dp))
+                    HaaBody("The scan needs a short download (Google Play Services for AR). You can take photos instead.")
+                }
+            }
+            DoorScanScreenState.Stage.RESULT -> state.resultText?.let { HaaStatus(it, good = state.resultGood) }
+            DoorScanScreenState.Stage.CHECKING -> HaaBody("Checking what this phone can do.")
+            else -> Unit
+        }
+    }
 }
 
 /** What the door screens can ask the runner to do. */

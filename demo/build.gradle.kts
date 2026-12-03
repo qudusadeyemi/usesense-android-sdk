@@ -44,6 +44,12 @@ android {
 dependencies {
     implementation(project(":sdk"))
 
+    // The door scan (Human at Address Phase 2b) is an optional module. Build the demo
+    // with it by passing -PdemoDoorScan=true; without it the door step takes photos.
+    if (providers.gradleProperty("demoDoorScan").orNull == "true") {
+        implementation(project(":sdk-ar"))
+    }
+
     // Explicit stdlib: gradle.properties sets kotlin.stdlib.default.dependency=false
     // project-wide, so every module must declare kotlin-stdlib itself.
     implementation("org.jetbrains.kotlin:kotlin-stdlib:2.0.21")

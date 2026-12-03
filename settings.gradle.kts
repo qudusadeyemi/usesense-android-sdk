@@ -15,4 +15,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "usesense-android"
 include(":sdk")
+include(":sdk-ar")
 include(":demo")

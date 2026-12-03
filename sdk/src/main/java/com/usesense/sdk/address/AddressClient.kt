@@ -95,10 +95,23 @@ internal class AddressClient(
         return send(builder("/v1/address/windows/${enc(window)}/attestation/android-device-key", token.token).post(body.toString().toRequestBody(json)).build())
     }
 
-    /** The progress object (16.4). */
-    fun progress(token: AddressToken): JSONObject {
+    /**
+     * The progress object (16.4). [caps] are announced in the
+     * `X-UseSense-Capabilities` header (Phase 2b contract section 6, which
+     * takes it or `?caps=`), so the server can offer the door scan out of a run,
+     * and the phone in `X-UseSense-Device` (`<manufacturer>/<model>`), for the
+     * per-model switch (DR-7).
+     */
+    fun progress(
+        token: AddressToken,
+        caps: List<String> = emptyList(),
+        device: com.usesense.sdk.flows.ClientDevice? = com.usesense.sdk.flows.ClientDevice.current(),
+    ): JSONObject {
         val window = token.windowId ?: throw FlowError(FlowError.Code.UNKNOWN, "No window to show")
-        return send(builder("/v1/address/windows/${enc(window)}/progress", token.token).get().build())
+        val req = builder("/v1/address/windows/${enc(window)}/progress", token.token)
+            .apply { if (caps.isNotEmpty()) header(CAPABILITIES_HEADER, caps.joinToString(",")) }
+            .apply { device?.header()?.let { header(com.usesense.sdk.flows.ClientDevice.HEADER, it) } }
+        return send(req.get().build())
             ?: throw FlowError(FlowError.Code.UNKNOWN, "Empty progress answer")
     }
 
@@ -144,10 +157,50 @@ internal class AddressClient(
         send(builder("/v1/address/windows/${enc(window)}/consents", token.token).post(body.toString().toRequestBody(json)).build())
     }
 
+    /**
+     * A door capture out of a run (Phase 2b contract section 6):
+     * `POST /v1/address/windows/:id/door-captures` with the in-run answer (a
+     * scan, or Phase 1 photos). 200 `{outcome, checks, message_key,
+     * rescan_allowed, retries_left}`; 403 consent_required, 409
+     * door_not_pending or scan_not_offered, 410 window_ended throw.
+     */
+    fun doorCapture(token: AddressToken, inputs: JSONObject): JSONObject {
+        val window = token.windowId ?: throw FlowError(FlowError.Code.UNKNOWN, "No window")
+        return send(builder("/v1/address/windows/${enc(window)}/door-captures", token.token).post(inputs.toString().toRequestBody(json)).build())
+            ?: JSONObject()
+    }
+
+    /**
+     * A frontage image out of a run (contract section 6):
+     * `POST /v1/address/windows/:id/frontage-uploads`, multipart with the
+     * JPEG in part `file` and the field `captureMethod` (`camera` or
+     * `scan_keyframe`), at most [MAX_FRONTAGE_BYTES]. Answers `{document_id}`.
+     */
+    fun frontageUpload(token: AddressToken, bytes: ByteArray, mimeType: String, captureMethod: String): String {
+        val window = token.windowId ?: throw FlowError(FlowError.Code.UNKNOWN, "No window")
+        if (bytes.isEmpty() || bytes.size > MAX_FRONTAGE_BYTES) throw FlowError(FlowError.Code.INVALID_INPUT, "Image too large", "invalid_request")
+        val body = okhttp3.MultipartBody.Builder()
+            .setType(okhttp3.MultipartBody.FORM)
+            .addFormDataPart("captureMethod", captureMethod)
+            .addFormDataPart("file", "frontage.jpg", bytes.toRequestBody(mimeType.toMediaType()))
+            .build()
+        val res = send(builder("/v1/address/windows/${enc(window)}/frontage-uploads", token.token).post(body).build())
+        return res?.optString("document_id", "")?.takeIf { it.isNotEmpty() }
+            ?: throw FlowError(FlowError.Code.UNKNOWN, "No document id")
+    }
+
     /** The customer stops the whole check (16.3): the window ends `cancelled`. */
     fun stop(token: AddressToken) {
         val window = token.windowId ?: return
         send(builder("/v1/address/windows/${enc(window)}/stop", token.token).post(JSONObject().put("reason", "customer").toString().toRequestBody(json)).build())
+    }
+
+    companion object {
+        /** Contract section 6: a frontage upload is at most 4 MiB. */
+        const val MAX_FRONTAGE_BYTES = 4 * 1024 * 1024
+
+        /** Contract section 6: the capabilities on the progress read. */
+        const val CAPABILITIES_HEADER = "X-UseSense-Capabilities"
     }
 
     private fun enc(v: String) = java.net.URLEncoder.encode(v, "UTF-8").replace("+", "%20")

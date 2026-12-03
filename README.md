@@ -798,6 +798,9 @@ The runner renders three more Flow steps. Each is announced to the server only w
 | Address | `address_capture_v1` | Always (typing an address needs no permission) | Types the address: country and kind of place when the step asks, the regions picked from lists, street, area, landmark and "How would someone find you?", opening hours for a shop, and "Are you there now?" (only when location steps are possible). Map search is not offered yet. |
 | Check-in | `check_in_v1` | Location permissions declared (see above) and a front camera | A location burst, then a selfie on the usual face screens, sent together. |
 | Door photos | `door_photo_v1` | Location permissions declared and a rear camera | One to three photos of the front of the place with the in-app camera (no gallery), each tied to a location reading taken at the shutter. |
+| Door scan | `door_scan_v1` | As door photos, plus the optional `ai.usesense:sdk-ar` module and a phone that supports ARCore | A guided walk from the street or gate to the door, with three photos taken on the way. Offered next to photos (never instead of them) when the server allows it; any failure goes back to photos. See [docs/door-scan.md](docs/door-scan.md). |
+
+The door scan lives in a separate module so the SDK itself never links ARCore: add `implementation("ai.usesense:sdk-ar:<version>")` next to the SDK to offer it. The module's manifest marks ARCore optional, so your Play listing keeps every phone it had (size and listing notes in [docs/door-scan.md](docs/door-scan.md)).
 
 Each step starts with our own screen saying what is collected; the system prompt (location, camera) comes only after the person taps on, and a refusal never fails the step. Photos are scaled to 960 px, re-encoded (no EXIF) and deleted from the phone once sent. Nothing new is declared in the SDK manifest for these steps: the camera permission was already there, and location is yours to declare as above.
 

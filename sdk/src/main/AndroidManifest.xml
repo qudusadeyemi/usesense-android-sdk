@@ -80,6 +80,14 @@
             android:screenOrientation="portrait"
             android:theme="@style/Theme.UseSense" />
 
+        <!-- Door capture out of a run (Phase 2b), opened from the progress
+             screen: photos, or the scan when ai.usesense:sdk-ar is present. -->
+        <activity
+            android:name=".address.AddressDoorActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.UseSense" />
+
         <receiver
             android:name=".address.AddressNotificationReceiver"
             android:exported="false" />
