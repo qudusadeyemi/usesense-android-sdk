@@ -42,7 +42,7 @@ internal class AddressClient(
             throw when {
                 // 410: an exchange code used or lapsed (API-20), or a window that has ended (16.8).
                 it.code == 410 -> FlowError(FlowError.Code.TOKEN_EXPIRED, message, code ?: "gone")
-                else -> FlowsClient.translate(it.code, code, message)
+                else -> FlowsClient.translate(it.code, code, message, fieldErrors(code, body))
             }
         }
     }
@@ -195,7 +195,97 @@ internal class AddressClient(
         send(builder("/v1/address/windows/${enc(window)}/stop", token.token).post(JSONObject().put("reason", "customer").toString().toRequestBody(json)).build())
     }
 
+    // ── The claim routes (16.9, API-11): an address token for one claim ─────
+
+    private fun claimPath(token: AddressToken, suffix: String): String {
+        val claim = token.claimId ?: throw FlowError(FlowError.Code.UNKNOWN, "No claim")
+        return "/v1/address/claims/${enc(claim)}$suffix"
+    }
+
+    private fun postClaim(token: AddressToken, suffix: String, body: JSONObject): JSONObject? =
+        send(builder(claimPath(token, suffix), token.token).post(body.toString().toRequestBody(json)).build())
+
+    /**
+     * "This is wrong" from a message's deep link (Phase 4 contract):
+     * `POST /v1/address/claims/{id}/disputes` with `{explanation,
+     * statement?}`. Only a token issued for a dispute is accepted (401
+     * otherwise); 409 `dispute_open` or `dispute_limit_reached` throw.
+     */
+    fun openDispute(token: AddressToken, explanation: String, statement: String?): JSONObject? =
+        postClaim(token, "/disputes", AddressDispute.linkBody(explanation, statement))
+
+    /**
+     * NT-MOVE-CHECK's answer (MN-9): `POST /v1/address/claims/{id}/answers`
+     * with `{question: "move_check", answer}`, 204. 422
+     * `question_not_open` when nothing is waiting.
+     */
+    fun answerMoveCheck(token: AddressToken, answer: String) {
+        require(answer in ClaimPrompt.MOVE_ANSWERS) { "unknown answer" }
+        postClaim(token, "/answers", JSONObject().put("question", "move_check").put("answer", answer))
+    }
+
+    /**
+     * The refresh window a customer starts from NT-REFRESH (MN-5, MN-6):
+     * `POST /v1/address/claims/{id}/windows` with the observation setup's
+     * body. Answers as the setup does, with `observation_token`.
+     */
+    fun refreshWindow(token: AddressToken, setup: JSONObject): JSONObject =
+        postClaim(token, "/windows", setup) ?: throw FlowError(FlowError.Code.UNKNOWN, "Empty window answer")
+
+    /**
+     * A claim-level check-in window for an evidence request or a dispute
+     * (16.9): `POST /v1/address/claims/{id}/check-ins` with the setup's
+     * body. Answers as the setup does; the check-in itself then goes to the
+     * window's own check-ins route.
+     */
+    fun claimCheckIns(token: AddressToken, setup: JSONObject): JSONObject =
+        postClaim(token, "/check-ins", setup) ?: throw FlowError(FlowError.Code.UNKNOWN, "Empty window answer")
+
+    /**
+     * Re-entering the address (API-11): `POST /v1/address/claims/{id}/recapture`
+     * with the address capture's own inputs, plus `setup` when a window may
+     * be opened. 201 a new claim, 200 a replay.
+     */
+    fun recapture(token: AddressToken, body: JSONObject): JSONObject =
+        postClaim(token, "/recapture", body) ?: throw FlowError(FlowError.Code.UNKNOWN, "Empty recapture answer")
+
+    /**
+     * The country profile for the re-entry screens, under the claim's
+     * address token: `GET /v1/address/claims/{id}/profiles/{country}`, the
+     * body of the run's own reference read. Not in the server contract yet:
+     * today the reference routes take an API key or a run token only, so the
+     * server must add this pair under the address token for re-entry to
+     * reach its region lists.
+     */
+    fun claimProfile(token: AddressToken, country: String): JSONObject {
+        require(country.matches(Regex("^[A-Za-z]{2}$"))) { "country must be an ISO 3166-1 alpha-2 code" }
+        return send(builder(claimPath(token, "/profiles/${country.uppercase()}"), token.token).get().build()) ?: JSONObject()
+    }
+
+    /** The region lists for the re-entry screens: `GET /v1/address/claims/{id}/regions?country=&parent=&q=`, as [claimProfile]. */
+    fun claimRegions(token: AddressToken, country: String, parent: String?, query: String?): JSONObject {
+        val q = StringBuilder("/regions?country=").append(enc(country.uppercase()))
+        if (!parent.isNullOrBlank()) q.append("&parent=").append(enc(parent))
+        if (!query.isNullOrBlank()) q.append("&q=").append(enc(query.take(100)))
+        return send(builder(claimPath(token, q.toString()), token.token).get().build()) ?: JSONObject()
+    }
+
     companion object {
+        /** 422 `invalid_input`: `details.errors[{field_key, message}]` by field, as the run's advance reads them. */
+        internal fun fieldErrors(code: String?, body: JSONObject?): Map<String, String> {
+            if (code != "invalid_input") return emptyMap()
+            val out = LinkedHashMap<String, String>()
+            val errs = body?.optJSONObject("details")?.optJSONArray("errors")
+            if (errs != null) for (i in 0 until errs.length()) {
+                val e = errs.optJSONObject(i) ?: continue
+                val k = e.optStringOrNull("field_key") ?: continue
+                out[k] = e.optStringOrNull("message") ?: continue
+            }
+            // A single `field` (400 invalid_input on the dispute and answer routes).
+            if (out.isEmpty()) body?.optStringOrNull("field")?.let { f -> out[f] = body.optStringOrNull("error") ?: "" }
+            return out
+        }
+
         /** Contract section 6: a frontage upload is at most 4 MiB. */
         const val MAX_FRONTAGE_BYTES = 4 * 1024 * 1024
 

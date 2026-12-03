@@ -60,6 +60,19 @@ internal class ProgressScreenState {
     var switchOffer by mutableStateOf<SwitchOffer?>(null)
     /** Opened from an unannounced check-in's prompt (SDK-35): when its 20-minute countdown ends. */
     var unannouncedDeadlineMs by mutableStateOf<Long?>(null)
+
+    // ── A claim message with no window open (NT-11; Phases 4 and 5) ──
+    /** What the link's message asks, while no window is on show. */
+    var claimPrompt by mutableStateOf<ClaimPrompt?>(null)
+    /** The outcome of the last claim action, in words. */
+    var claimMessage by mutableStateOf<String?>(null)
+    var claimMessageGood by mutableStateOf(false)
+    /** Nothing more is asked of the person on this claim screen. */
+    var claimDone by mutableStateOf(false)
+    /** "This is wrong" from the link, while its picker is up. */
+    var dispute by mutableStateOf<DisputeState?>(null)
+    /** The address re-entry (API-11), while its screens are up. */
+    var recapture by mutableStateOf<com.usesense.sdk.flows.AddressCaptureController?>(null)
 }
 
 /** The other check a link opened, in short: whose address and who asked (R12). Null parts were not sent. */
@@ -115,6 +128,7 @@ internal class AddressProgressActivity : ComponentActivity() {
             store.savePendingToken(null)
         }
         setContent { UseSenseTheme { ProgressScreen() } }
+        onBackPressedDispatcher.addCallback(this, claimBack)
         // The code is used once, here, and not kept in the saved state.
         val link = AddressDeepLink.parse(intent.getStringExtra(EXTRA_LINK)?.let(Uri::parse), UseSenseAddress.deepLinkScheme)
             ?: notificationTap(intent)
@@ -207,6 +221,15 @@ internal class AddressProgressActivity : ComponentActivity() {
             if (!token.isObservation || token.windowId == null) {
                 // An address token is for a claim prompt; it never replaces a window's token.
                 store.saveClaimToken(token)
+                val prompt = ClaimPrompt.of(link.action, body)
+                if (prompt != null) {
+                    state.claimPrompt = prompt
+                    state.loading = false
+                    state.error = null
+                    // NT-REFRESH: the check-in window is opened at once (MN-5); the person checks in from progress.
+                    if (prompt.kind == ClaimPrompt.Kind.REFRESH) openClaimWindow(viaCheckIns = false)
+                    return
+                }
             } else {
                 val held = store.token()
                 if (held != null && held.windowId != token.windowId) {
@@ -295,6 +318,238 @@ internal class AddressProgressActivity : ComponentActivity() {
     }
 
     private suspend fun load() = loadInto(applicationContext, store, state)
+
+    // ── A claim message with no window open (Phases 4 and 5) ─────────────────
+
+    private val copy: AddressCopy get() = AddressCopy.current()
+
+    /**
+     * System back closes the re-entry (one screen at a time) or the
+     * dispute picker first; otherwise it leaves as it always has.
+     */
+    private val claimBack = object : androidx.activity.OnBackPressedCallback(true) {
+        override fun handleOnBackPressed() {
+            val r = state.recapture
+            when {
+                r != null && !r.state.isBusy -> if (r.state.stage == com.usesense.sdk.flows.AddressCaptureState.Stage.INTRO) state.recapture = null else r.back()
+                r != null -> Unit
+                state.dispute != null -> if (state.dispute?.busy != true) state.dispute = null
+                else -> {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                    isEnabled = true
+                }
+            }
+        }
+    }
+
+    private fun claimRefused(e: Throwable) {
+        state.busy = false
+        state.claimMessage = copy.t(ClaimWindows.refusalKey(e) ?: "address.claim.failed", "operator" to state.claimPrompt?.operator)
+        state.claimMessageGood = false
+        if (ClaimWindows.refusalKey(e) != null) state.claimDone = true
+    }
+
+    /**
+     * Opens the claim's window and runs it as any check-in window:
+     * `POST /v1/address/claims/{id}/windows` for a monitoring refresh
+     * (NT-REFRESH, "Yes, still here"), `.../check-ins` for an evidence request
+     * or a dispute. The observation token it returns becomes the window's
+     * token here; the progress screen then offers the check-in. [quiet]: a
+     * refusal keeps what is on screen (after "Yes, still here" on a question
+     * no monitoring task asked, there is no refresh to open).
+     */
+    private fun openClaimWindow(viaCheckIns: Boolean, quiet: Boolean = false) {
+        val token = store.claimToken() ?: return claimRefused(FlowError(FlowError.Code.TOKEN_EXPIRED, "No token", "token_expired"))
+        if (state.busy) return
+        state.busy = true
+        if (!quiet) state.claimMessage = if (viaCheckIns) null else copy.t("address.refresh.starting")
+        state.claimMessageGood = false
+        lifecycleScope.launch {
+            val answer = try {
+                withContext(Dispatchers.IO) {
+                    val body = ClaimWindows.setupBody(applicationContext)
+                    val client = AddressClient(token.apiBaseUrl)
+                    if (viaCheckIns) client.claimCheckIns(token, body) else client.refreshWindow(token, body)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (quiet) {
+                    state.busy = false
+                    state.claimDone = true
+                } else {
+                    claimRefused(e)
+                }
+                return@launch
+            }
+            val window = ClaimWindows.tokenFrom(answer, token.apiBaseUrl, token.claimId)
+            if (window == null) {
+                state.busy = false
+                state.claimMessage = copy.t("address.claim.failed")
+                return@launch
+            }
+            adoptWindow(window, answer, notice = null)
+        }
+    }
+
+    /** The window a claim opened becomes the one on show; its progress is read and the check-in offered. */
+    private suspend fun adoptWindow(window: AddressToken, answer: org.json.JSONObject?, notice: String?) {
+        withContext(Dispatchers.IO) { store.saveToken(window) }
+        AddressNotifications.schedule(applicationContext, store, setupPrompts(answer, window.windowId, System.currentTimeMillis()))
+        state.busy = false
+        state.claimPrompt = null
+        state.claimMessage = null
+        state.notice = notice
+        state.loading = true
+        load()
+    }
+
+    /** NT-MOVE-CHECK's answer (MN-9, MN-10, MN-11), posted once the person picks it on screen. */
+    private fun answerMove(answer: String) {
+        val token = store.claimToken() ?: return claimRefused(FlowError(FlowError.Code.TOKEN_EXPIRED, "No token", "token_expired"))
+        if (state.busy) return
+        state.busy = true
+        state.claimMessage = null
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) { AddressClient(token.apiBaseUrl).answerMoveCheck(token, answer) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                return@launch claimRefused(e)
+            }
+            state.busy = false
+            when (answer) {
+                "only_away" -> {
+                    state.claimMessage = copy.t("address.move.thanks_away")
+                    state.claimMessageGood = true
+                    state.claimDone = true
+                }
+                "still_here" -> {
+                    // MN-11: one check-in is asked for; the refresh window opens now when monitoring asked.
+                    state.claimMessage = copy.t("address.move.thanks_here")
+                    state.claimMessageGood = true
+                    openClaimWindow(viaCheckIns = false, quiet = true)
+                }
+                else -> startRecapture()
+            }
+        }
+    }
+
+    /** "This is wrong" from the link: the picker, sent with the claim's address token. */
+    private fun sendLinkDispute(d: DisputeState) {
+        val token = store.claimToken() ?: return claimRefused(FlowError(FlowError.Code.TOKEN_EXPIRED, "No token", "token_expired"))
+        if (d.busy) return
+        d.problem(copy)?.let { d.error = it; return }
+        val explanation = d.explanation ?: return
+        d.busy = true
+        d.error = null
+        lifecycleScope.launch {
+            val outcome = try {
+                val body = withContext(Dispatchers.IO) { AddressClient(token.apiBaseUrl).openDispute(token, explanation, d.statement) }
+                AddressDispute.Outcome.Sent(AddressDispute.decode(body).requestedEvidence.isNotEmpty())
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AddressDispute.outcomeOf(e)
+            }
+            d.busy = false
+            val text = AddressDispute.text(outcome, copy, state.claimPrompt?.operator)
+            if (outcome == AddressDispute.Outcome.Failed) d.error = text else d.done = text
+        }
+    }
+
+    /**
+     * The address again (API-11): the address capture's own screens, typed
+     * entry, with the region lists read under the claim's token. The place
+     * type is the old claim's, so it is not asked and not sent; a shop's
+     * opening hours are asked when the server says they are needed.
+     */
+    private fun startRecapture(placeType: String = "home", from: com.usesense.sdk.flows.AddressCaptureState? = null) {
+        val token = store.claimToken() ?: return claimRefused(FlowError(FlowError.Code.TOKEN_EXPIRED, "No token", "token_expired"))
+        val config = com.usesense.sdk.flows.AddressCaptureConfig(placeType = placeType, entryModes = listOf("typed"), hereNow = "off")
+        val st = com.usesense.sdk.flows.AddressCaptureState(config, asksHereNow = false, deviceCountry = java.util.Locale.getDefault().country)
+        if (from != null) {
+            // Everything typed and picked so far carries over; the hours come next.
+            st.country = from.country
+            st.profile = from.profile
+            st.picks.addAll(from.picks)
+            st.options.putAll(from.options)
+            st.typed.putAll(from.typed)
+            st.stage = com.usesense.sdk.flows.AddressCaptureState.Stage.HOURS
+        }
+        val client = AddressClient(token.apiBaseUrl)
+        lateinit var controller: com.usesense.sdk.flows.AddressCaptureController
+        controller = com.usesense.sdk.flows.AddressCaptureController(
+            state = st,
+            scope = lifecycleScope,
+            readProfile = { client.claimProfile(token, it) },
+            readRegions = { c, parent, q -> client.claimRegions(token, c, parent, q) },
+            // No consent route takes a claim token, and the contract names none for re-entry.
+            recordConsent = {},
+            submit = { inputs -> submitRecapture(controller, inputs) },
+            io = { block -> withContext(Dispatchers.IO) { block() } },
+            sdkVersion = com.usesense.sdk.signals.DeviceSignalCollector.SDK_VERSION,
+        )
+        state.claimMessage = null
+        state.recapture = controller
+    }
+
+    private fun submitRecapture(controller: com.usesense.sdk.flows.AddressCaptureController, inputs: org.json.JSONObject) {
+        val st = controller.state
+        val token = store.claimToken() ?: return claimRefused(FlowError(FlowError.Code.TOKEN_EXPIRED, "No token", "token_expired")).also { state.recapture = null }
+        lifecycleScope.launch {
+            val raw = try {
+                withContext(Dispatchers.IO) {
+                    AddressClient(token.apiBaseUrl).recapture(token, RecaptureAnswer.body(inputs, ClaimWindows.setupBody(applicationContext)))
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                val fe = e as? FlowError
+                when {
+                    fe?.code == FlowError.Code.INVALID_INPUT && "opening_hours" in fe.details && st.config.placeType != "shop" -> {
+                        // The old claim is a shop: its hours are part of the address.
+                        startRecapture("shop", st)
+                    }
+                    fe?.code == FlowError.Code.INVALID_INPUT -> st.applyServerErrors(fe.details, fe.message)
+                    fe?.serverCode == "recapture_limit_reached" -> {
+                        state.recapture = null
+                        state.claimMessage = copy.t("address.recapture.limit", "operator" to state.claimPrompt?.operator)
+                        state.claimMessageGood = false
+                        state.claimDone = true
+                    }
+                    ClaimWindows.refusalKey(e) != null -> {
+                        state.recapture = null
+                        claimRefused(e)
+                    }
+                    else -> {
+                        st.isBusy = false
+                        st.notice = copy.t("address.claim.failed")
+                    }
+                }
+                return@launch
+            }
+            val answer = RecaptureAnswer.decode(raw, token.apiBaseUrl)
+            state.recapture = null
+            answer.newToken?.let { t -> withContext(Dispatchers.IO) { store.saveClaimToken(t) } }
+            // The capture tests' outcome only; nothing is verified by this route.
+            val head = if (answer.captureResult == "review" || answer.captureResult == "blocked") {
+                copy.t("address.recapture.review", "operator" to state.claimPrompt?.operator)
+            } else {
+                copy.t("address.recapture.saved")
+            }
+            val window = answer.windowToken
+            if (window != null) {
+                adoptWindow(window, raw.optJSONObject("next")?.optJSONObject("setup"), notice = head)
+            } else {
+                state.claimMessage = "$head ${copy.t("address.recapture.done")}"
+                state.claimMessageGood = true
+                state.claimDone = true
+            }
+        }
+    }
 
     // ── Check-in out of a run ────────────────────────────────────────────────
 
@@ -484,12 +739,25 @@ internal class AddressProgressActivity : ComponentActivity() {
 
     @Composable
     private fun ProgressScreen() {
+        state.recapture?.let { r ->
+            com.usesense.sdk.ui.compose.screens.AddressCaptureScreen(r, state.claimPrompt?.operator)
+            return
+        }
+        state.dispute?.let { d ->
+            com.usesense.sdk.ui.compose.screens.DisputeScreen(d, copy, onSend = { sendLinkDispute(d) }, onClose = {
+                if (d.done != null) state.claimDone = true
+                state.dispute = null
+            })
+            return
+        }
         val p = state.progress
+        val claim = state.claimPrompt?.takeIf { p == null && !state.loading && state.error == null }
         val title = when {
             state.showCollected -> "What's collected and how to stop"
             state.loading -> "Your address check"
             state.error != null -> "Your address check"
             p != null -> p.headline()
+            claim != null -> claimTitle(claim)
             else -> "Your address check"
         }
         HaaScreen(
@@ -515,6 +783,7 @@ internal class AddressProgressActivity : ComponentActivity() {
                 state.error != null -> HaaBody(state.error!!)
                 state.showCollected -> Collected()
                 p != null -> Progress(p)
+                claim != null -> Claim(claim)
             }
         }
         if (state.confirmStop) {
@@ -534,6 +803,43 @@ internal class AddressProgressActivity : ComponentActivity() {
                 confirmButton = { TextButton(onClick = { acceptSwitch() }) { Text("Open the new check") } },
                 dismissButton = { TextButton(onClick = { declineSwitch() }) { Text("Keep the current one") } },
             )
+        }
+    }
+
+    private fun claimTitle(c: ClaimPrompt): String = when (c.kind) {
+        ClaimPrompt.Kind.REFRESH -> copy.t("address.refresh.title")
+        ClaimPrompt.Kind.MOVE_CHECK -> copy.t("address.move.title", "address" to c.place)
+        ClaimPrompt.Kind.EVIDENCE -> if (c.operator != null) copy.t("address.evidence.title", "operator" to c.operator) else copy.t("address.evidence.title_plain")
+        ClaimPrompt.Kind.RESULT -> copy.t("address.dispute.result_title")
+    }
+
+    /** A claim message's screen: what it asks, and the actions the token allows. */
+    @Composable
+    private fun Claim(c: ClaimPrompt) {
+        when (c.kind) {
+            ClaimPrompt.Kind.REFRESH -> HaaBody(copy.t("address.refresh.body", "address" to c.place))
+            ClaimPrompt.Kind.MOVE_CHECK -> Unit
+            ClaimPrompt.Kind.EVIDENCE -> HaaBody(copy.t("address.evidence.body"))
+            ClaimPrompt.Kind.RESULT -> HaaBody(copy.t("address.dispute.result_body"))
+        }
+        state.claimMessage?.let {
+            Spacer(Modifier.height(10.dp))
+            HaaStatus(it, good = state.claimMessageGood)
+        }
+        if (state.claimDone || state.busy) return
+        Spacer(Modifier.height(10.dp))
+        when (c.kind) {
+            ClaimPrompt.Kind.REFRESH -> if (state.claimMessage != null) Link(copy.t("address.evidence.check_in")) { openClaimWindow(viaCheckIns = false) }
+            ClaimPrompt.Kind.MOVE_CHECK -> ClaimPrompt.MOVE_ANSWERS.forEach { a -> Link(copy.t("address.move.$a")) { answerMove(a) } }
+            ClaimPrompt.Kind.EVIDENCE -> {
+                Link(copy.t("address.evidence.check_in")) { openClaimWindow(viaCheckIns = true) }
+                Link(copy.t("address.evidence.recapture")) { startRecapture() }
+            }
+            ClaimPrompt.Kind.RESULT -> {
+                Link(copy.t("address.dispute.action")) { state.dispute = DisputeState() }
+                Link(copy.t("address.evidence.check_in")) { openClaimWindow(viaCheckIns = true) }
+                Link(copy.t("address.evidence.recapture")) { startRecapture() }
+            }
         }
     }
 
@@ -800,6 +1106,10 @@ internal class AddressProgressActivity : ComponentActivity() {
                 // An address token for a claim with no window: nothing to count yet.
                 state.loading = false
                 state.progress = null
+                if (state.claimPrompt != null) {
+                    state.error = null
+                    return
+                }
                 state.error = "You do not have an address check running right now."
                 state.canRetry = false
                 return
