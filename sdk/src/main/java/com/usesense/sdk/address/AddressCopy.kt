@@ -110,6 +110,14 @@ internal class AddressCopy(private val overrides: CaptureCopy?) {
             "address.visit.change.back" to "Back",
             "address.visit.change.saved" to "Your new times are saved.",
             "address.visit.change.cancelled" to "Your visit is cancelled.",
+            "address.visit.change.confirm" to "Cancel the visit? It cannot be undone, and an agent may already be on the way.",
+            "address.visit.change.confirm_yes" to "Yes, cancel the visit",
+            "address.visit.change.confirm_no" to "Keep the visit",
+            "address.visit.change.locked" to "The agent already has this visit, so the times cannot change now.",
+            "address.visit.not_in_region" to "Agent visits are not available for this address.",
+            "address.visit.loading" to "Loading your visit",
+            "address.visit.see" to "See your visit",
+            "address.visit.choose" to "Choose times for the visit",
             "address.visit.change.already_booked" to "The agent already has this visit, so the times cannot change now. You can still cancel it.",
             "address.visit.change.finished" to "This visit has already finished.",
 
@@ -143,7 +151,6 @@ internal class AddressCopy(private val overrides: CaptureCopy?) {
             "address.evidence.live_at_bill_address" to "I live at the address on the bill",
             "address.evidence.both_mine" to "Both are mine",
             "address.evidence.answered" to "Thanks. We have your answer.",
-            "address.evidence.agent_visit" to "An agent visit is needed to confirm your address. Choosing times for it cannot be done in the app yet. Contact {operator} to arrange it.",
 
             // ── A document outside a run (RV-5 document, "That bill is mine") ──
             "address.document.title" to "Upload a document",

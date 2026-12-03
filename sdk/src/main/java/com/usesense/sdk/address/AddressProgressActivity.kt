@@ -77,6 +77,8 @@ internal class ProgressScreenState {
     var recaptureConsented by mutableStateOf(false)
     /** A document upload outside a run, while its screen is up. */
     var document by mutableStateOf<DocumentUploadState?>(null)
+    /** The agent visit screens from a link (availability, then Booked, Change or cancel), while up. */
+    var visit by mutableStateOf<com.usesense.sdk.flows.VisitScreenState?>(null)
 }
 
 /** The document upload screen's state (SDK gaps section 3). */
@@ -245,6 +247,9 @@ internal class AddressProgressActivity : ComponentActivity() {
                         state.claimMessage = copy.t("address.claim.nothing_needed")
                         state.claimMessageGood = true
                         state.claimDone = true
+                    } else if (prompt.kind == ClaimPrompt.Kind.EVIDENCE && prompt.requested?.kind == "agent_visit") {
+                        // The visit screens open at once: Booked when a visit exists, else the times.
+                        openVisit(prompt.requested)
                     }
                     // NT-REFRESH: the check-in window is opened at once (MN-5); the person checks in from progress.
                     if (prompt.kind == ClaimPrompt.Kind.REFRESH) openClaimWindow(viaCheckIns = false)
@@ -354,6 +359,12 @@ internal class AddressProgressActivity : ComponentActivity() {
                 r != null && !r.state.isBusy -> if (r.state.stage == com.usesense.sdk.flows.AddressCaptureState.Stage.INTRO) state.recapture = null else r.back()
                 r != null -> Unit
                 state.dispute != null -> if (state.dispute?.busy != true) state.dispute = null
+                state.visit != null -> state.visit?.let { v ->
+                    if (v.busy) Unit
+                    else if (v.confirmingCancel) v.confirmingCancel = false
+                    else if (v.changing) v.changing = false
+                    else state.visit = null
+                }
                 state.document != null -> if (state.document?.busy != true) {
                     if (state.document?.preview != null) state.document?.preview = null else state.document = null
                 }
@@ -501,6 +512,176 @@ internal class AddressProgressActivity : ComponentActivity() {
             state.claimMessage = copy.t("address.evidence.answered")
             state.claimMessageGood = true
             state.claimDone = true
+        }
+    }
+
+    // ── An agent visit from a link (section 5, "Booking from a link") ──
+
+    /** The screen's settings outside a run: the next 4 working days and the three bands; the phone is asked only if the server holds none. */
+    private fun linkVisitConfig() = com.usesense.sdk.flows.VisitCaptureConfig(
+        toolId = "residency_agent_visit",
+        days = com.usesense.sdk.flows.VisitCapture.nextWorkingDays(),
+    )
+
+    private fun nothingNeeded() {
+        state.visit = null
+        state.claimMessage = copy.t("address.claim.nothing_needed")
+        state.claimMessageGood = true
+        state.claimDone = true
+    }
+
+    /**
+     * Opens the visit screens: Booked from `GET .../visits/current` when the
+     * claim has a visit (the answer's `visit_id`, or the link's `v=`), else the
+     * availability screen.
+     */
+    private fun openVisit(r: ClaimPrompt.Requested?) {
+        if (r?.closed == true) return nothingNeeded()
+        val v = com.usesense.sdk.flows.VisitScreenState(linkVisitConfig())
+        if (r?.visitId == null) {
+            state.visit = v
+            return
+        }
+        loadCurrentVisit(v, fallbackToTimes = true)
+    }
+
+    private fun loadCurrentVisit(v: com.usesense.sdk.flows.VisitScreenState, fallbackToTimes: Boolean) {
+        val token = store.claimToken() ?: return claimRefused(FlowError(FlowError.Code.TOKEN_EXPIRED, "No token", "token_expired"))
+        v.busy = true
+        v.booked = true
+        state.visit = v
+        lifecycleScope.launch {
+            val current = try {
+                withContext(Dispatchers.IO) { AddressClient(token.apiBaseUrl).currentVisit(token) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                v.busy = false
+                if ((e as? FlowError)?.serverCode == "not_found" && fallbackToTimes) {
+                    // No visit yet after all: the times.
+                    v.booked = false
+                } else {
+                    state.visit = null
+                    claimRefused(e)
+                }
+                return@launch
+            }
+            applyVisit(v, current)
+        }
+    }
+
+    /** A visit answer (`{visit_id, status, availability, can_change}`) on the Booked screen. */
+    private fun applyVisit(v: com.usesense.sdk.flows.VisitScreenState, body: org.json.JSONObject) {
+        v.busy = false
+        v.visitId = body.optStringOrNull("visit_id")
+        v.canChange = body.optBoolean("can_change", false)
+        v.cancelled = body.optStringOrNull("status") == "cancelled"
+        body.optJSONObject("availability")?.let { a ->
+            v.band = a.optStringOrNull("band")
+            v.days.clear()
+            a.optJSONArray("days")?.let { arr -> for (i in 0 until arr.length()) arr.optString(i, "").takeIf { it in v.config.days }?.let(v.days::add) }
+        }
+        v.booked = true
+    }
+
+    /** The times and the consent, with one Idempotency-Key per answer. The phone number goes only in the body and is never logged. */
+    private fun bookVisit(v: com.usesense.sdk.flows.VisitScreenState) {
+        val token = store.claimToken() ?: return claimRefused(FlowError(FlowError.Code.TOKEN_EXPIRED, "No token", "token_expired"))
+        if (v.busy) return
+        val errs = com.usesense.sdk.flows.VisitCapture.errors(v, copy)
+        v.errors.clear()
+        v.errors.putAll(errs)
+        v.notice = null
+        if (errs.isNotEmpty()) return
+        val body = com.usesense.sdk.flows.VisitCapture.bookingBody(v, com.usesense.sdk.flows.ConsentLocale.tag())
+        val key = com.usesense.sdk.flows.VisitCapture.idempotencyKey(v, body)
+        v.busy = true
+        lifecycleScope.launch {
+            val answer = try {
+                withContext(Dispatchers.IO) { AddressClient(token.apiBaseUrl).bookVisit(token, body, key) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                v.busy = false
+                val fe = e as? FlowError
+                when {
+                    fe?.serverCode == "visit_not_requested" -> nothingNeeded()
+                    // A visit of this claim is already open: show it.
+                    fe?.serverCode == "conflict" -> loadCurrentVisit(v, fallbackToTimes = false)
+                    fe?.serverCode == "not_in_region" -> v.notice = copy.t("address.visit.not_in_region")
+                    fe?.serverCode == "consent_required" -> v.errors[com.usesense.sdk.flows.VisitCapture.CONSENT] = copy.t("address.visit.error.consent")
+                    fe?.serverCode == "invalid_request" && "contact_phone" in fe.details -> {
+                        v.phoneAsked = true
+                        v.errors[com.usesense.sdk.flows.VisitCapture.PHONE] = copy.t("address.visit.error.phone")
+                    }
+                    fe?.serverCode == "invalid_request" -> v.errors[com.usesense.sdk.flows.VisitCapture.DAYS] = copy.t("address.visit.error.days")
+                    ClaimWindows.refusalKey(e) != null -> {
+                        state.visit = null
+                        claimRefused(e)
+                    }
+                    else -> v.notice = copy.t("address.claim.failed")
+                }
+                return@launch
+            }
+            applyVisit(v, answer)
+        }
+    }
+
+    private fun closeVisit(v: com.usesense.sdk.flows.VisitScreenState) {
+        state.visit = null
+        state.claimMessage = if (v.cancelled) copy.t("address.visit.change.cancelled") else copy.t("address.visit.booked_title")
+        state.claimMessageGood = true
+        state.claimDone = true
+    }
+
+    /** New times under the claim's token, only while `can_change`. */
+    private fun changeLinkVisit(v: com.usesense.sdk.flows.VisitScreenState) {
+        val token = store.claimToken() ?: return
+        val visitId = v.visitId ?: return
+        if (v.busy || !v.canChange) return
+        val errs = com.usesense.sdk.flows.VisitCapture.changeErrors(v, copy)
+        v.errors.clear()
+        v.errors.putAll(errs)
+        if (errs.isNotEmpty()) return
+        val band = v.band ?: return
+        val days = v.config.days.filter { it in v.days }
+        v.busy = true
+        lifecycleScope.launch {
+            try {
+                val body = withContext(Dispatchers.IO) { AddressClient(token.apiBaseUrl).changeVisit(token, visitId, days, band) }
+                v.busy = false
+                v.changing = false
+                v.changeMessage = copy.t("address.visit.change.saved")
+                body?.let { b -> if (b.has("can_change")) v.canChange = b.optBoolean("can_change") }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                v.busy = false
+                if ((e as? FlowError)?.serverCode == "visit_already_booked") v.canChange = false
+                v.changeMessage = copy.t(VisitChange.refusalKey(e))
+            }
+        }
+    }
+
+    /** The cancel, only after the inline confirmation on the same screen. */
+    private fun cancelLinkVisit(v: com.usesense.sdk.flows.VisitScreenState) {
+        val token = store.claimToken() ?: return
+        val visitId = v.visitId ?: return
+        if (v.busy || !v.confirmingCancel) return
+        v.busy = true
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) { AddressClient(token.apiBaseUrl).cancelVisit(token, visitId) }
+                v.cancelled = true
+                v.changing = false
+                v.changeMessage = null
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                v.changeMessage = copy.t(VisitChange.refusalKey(e))
+            }
+            v.busy = false
+            v.confirmingCancel = false
         }
     }
 
@@ -927,6 +1108,17 @@ internal class AddressProgressActivity : ComponentActivity() {
             com.usesense.sdk.ui.compose.screens.AddressCaptureScreen(r, state.claimPrompt?.operator)
             return
         }
+        state.visit?.let { v ->
+            com.usesense.sdk.ui.compose.screens.VisitScreen(
+                v,
+                copy,
+                onSubmit = { bookVisit(v) },
+                onContinue = { closeVisit(v) },
+                onSaveChange = { changeLinkVisit(v) },
+                onCancelVisit = { cancelLinkVisit(v) },
+            )
+            return
+        }
         state.document?.let { d ->
             DocumentScreen(d)
             return
@@ -1052,7 +1244,7 @@ internal class AddressProgressActivity : ComponentActivity() {
                 HaaBody(copy.t("address.evidence.which_body"))
                 ClaimPrompt.BILL_HOME_ANSWERS.forEach { a -> Link(copy.t("address.evidence.$a")) { answerBillHome(a) } }
             }
-            "agent_visit" -> HaaBody(copy.t("address.evidence.agent_visit", "operator" to c.operator))
+            "agent_visit" -> Link(if (r.visitId != null) copy.t("address.visit.see") else copy.t("address.visit.choose")) { openVisit(r) }
         }
     }
 

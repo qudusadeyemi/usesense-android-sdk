@@ -327,9 +327,14 @@ class FlowsActivityVisitDisputeTest {
 
         visitAnswer = MockResponse().setBody("""{"visit_id":"vis_1","status":"cancelled","closed_reason":"customer"}""")
         activity.visitCall("cancelVisit", s)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue("no cancel without the inline confirmation", requests.none { it.second.contains("/cancel") })
+        s.confirmingCancel = true
+        activity.visitCall("cancelVisit", s)
         waitFor("cancelled") { s.cancelled }
         assertTrue(requests.any { it.second.substringBefore('?') == "/v1/sdk/flow-runs/fr_1/address/visits/vis_1/cancel" })
         assertFalse(s.changing)
+        assertFalse(s.confirmingCancel)
     }
 
     @Test

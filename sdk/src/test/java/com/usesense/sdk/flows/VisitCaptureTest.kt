@@ -118,4 +118,38 @@ class VisitCaptureTest {
         assertEquals("Fri 4 Dec", VisitCapture.dayLabel("2026-12-04", java.util.Locale.UK))
         assertEquals("soon", VisitCapture.dayLabel("soon"))
     }
+
+    @Test
+    fun `a link offers the next 4 working days`() {
+        assertEquals(listOf("2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10"), VisitCapture.nextWorkingDays(java.time.LocalDate.parse("2026-12-04")))
+        assertEquals(listOf("2026-12-04", "2026-12-07", "2026-12-08", "2026-12-09"), VisitCapture.nextWorkingDays(java.time.LocalDate.parse("2026-12-03")))
+    }
+
+    @Test
+    fun `a link booking carries the times, the phone when asked, directions and the consent block`() {
+        val s = VisitScreenState(VisitCaptureConfig(days = listOf("2026-12-07", "2026-12-08")))
+        s.toggleDay("2026-12-08"); s.band = "afternoon"; s.directions = " Blue gate "; s.agreed = true
+        val b = VisitCapture.bookingBody(s, "en-NG-u-nu-latn")
+        assertEquals("""{"days":["2026-12-08"],"band":"afternoon"}""", b.getJSONObject("availability").toString())
+        assertFalse("no phone unless asked", b.has("contact_phone"))
+        assertEquals("Blue gate", b.getString("directions"))
+        val c = b.getJSONObject("consent")
+        assertEquals("address.agent_visit", c.getString("purpose"))
+        assertEquals("visit_consent_v1", c.getString("text_version"))
+        assertEquals("en-NG", c.getString("locale"))
+        assertEquals("visit.availability", c.getString("screen_id"))
+        s.phoneAsked = true
+        s.phone = "0803 000 0000"
+        assertEquals("0803 000 0000", VisitCapture.bookingBody(s, "en").getString("contact_phone"))
+    }
+
+    @Test
+    fun `one idempotency key per answer`() {
+        val s = VisitScreenState(VisitCaptureConfig(days = listOf("2026-12-07")))
+        val a = JSONObject("""{"availability":{"band":"morning"}}""")
+        val k1 = VisitCapture.idempotencyKey(s, a)
+        assertEquals("the same answer sent again keeps its key", k1, VisitCapture.idempotencyKey(s, JSONObject(a.toString())))
+        val k2 = VisitCapture.idempotencyKey(s, JSONObject("""{"availability":{"band":"evening"}}"""))
+        assertTrue("a changed answer gets a new key", k1 != k2)
+    }
 }

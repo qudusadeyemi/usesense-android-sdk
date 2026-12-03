@@ -37,7 +37,14 @@ internal data class ClaimPrompt(
     enum class Kind { REFRESH, MOVE_CHECK, EVIDENCE, RESULT }
 
     /** `requested: {kind, request_id, state, due_at, dispute_id}` (SDK gaps section 2). */
-    data class Requested(val kind: String, val requestId: String?, val state: String?) {
+    data class Requested(
+        val kind: String,
+        val requestId: String?,
+        val state: String?,
+        /** The claim's current agent visit (`visit_id`, or the link's `v=`), when there is one. */
+        val visitId: String? = null,
+        val visitStatus: String? = null,
+    ) {
         /** A request no longer open: nothing more is needed. An unknown state (a link's `k=` alone) counts as open. */
         val closed: Boolean get() = state != null && state != "open"
     }
@@ -66,9 +73,11 @@ internal data class ClaimPrompt(
             val whose = exchange?.optJSONObject("subject_address")
             val place = listOfNotNull(whose?.optStringOrNull("area"), whose?.optStringOrNull("region")).joinToString(", ").ifBlank { null }
             val fromAnswer = exchange?.optJSONObject("requested")?.let { r ->
-                r.optStringOrNull("kind")?.takeIf { it in REQUESTED_KINDS }?.let { Requested(it, r.optStringOrNull("request_id"), r.optStringOrNull("state")) }
+                r.optStringOrNull("kind")?.takeIf { it in REQUESTED_KINDS }?.let {
+                    Requested(it, r.optStringOrNull("request_id"), r.optStringOrNull("state"), r.optStringOrNull("visit_id") ?: link?.visitId, r.optStringOrNull("visit_status"))
+                }
             }
-            val fromLink = link?.requestedKind?.let { Requested(it, link.requestId, null) }
+            val fromLink = link?.requestedKind?.let { Requested(it, link.requestId, null, link.visitId) }
             val requested = fromAnswer ?: fromLink
             val known = requested != null || exchange?.has("requested") == true
             return ClaimPrompt(kind, place, exchange?.optStringOrNull("operator_name"), requested, known)

@@ -260,4 +260,13 @@ class AddressFollowUpTest {
         assertEquals("vis_1", AddressStepResults.visitId(steps))
         assertNull(AddressStepResults.visitId(JSONArray("[]")))
     }
+
+    @Test
+    fun `the current visit comes from the answer's visit_id, else the link's v=`() {
+        val link = AddressDeepLink(null, "requested_step", null, "c1", null, "acmebank", visitId = "vis_link")
+        val p = ClaimPrompt.of("requested_step", JSONObject("""{"requested":{"kind":"agent_visit","state":"open","visit_id":"vis_1","visit_status":"awaiting_authorisation"}}"""), link)!!
+        assertEquals("vis_1", p.requested!!.visitId)
+        assertEquals("awaiting_authorisation", p.requested!!.visitStatus)
+        assertEquals("vis_link", ClaimPrompt.of("requested_step", JSONObject("""{"requested":{"kind":"agent_visit","state":"open","visit_id":null}}"""), link)!!.requested!!.visitId)
+    }
 }

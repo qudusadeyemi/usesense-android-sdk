@@ -93,6 +93,15 @@ internal class VisitScreenState(val config: VisitCaptureConfig) {
     var cancelled by mutableStateOf(false)
     /** What the last change or cancel did, in words. */
     var changeMessage by mutableStateOf<String?>(null)
+    /** The phone number field is shown and required: the step asks, or the server said none is held. */
+    var phoneAsked by mutableStateOf(config.needsPhone)
+    /** The times may still change (`can_change`); cancelling is always offered. */
+    var canChange by mutableStateOf(true)
+    /** "Cancel the visit" was tapped once: the inline confirmation is showing. */
+    var confirmingCancel by mutableStateOf(false)
+    /** The Idempotency-Key of the last booking answer sent, and that answer, so a retry of the same answer reuses it. */
+    var idempotencyKey: String? = null
+    var idempotencyFor: String? = null
 
     val wantsVisit: Boolean get() = choice == VisitCapture.CHOICE_VISIT
 
@@ -136,7 +145,7 @@ internal object VisitCapture {
         if (!s.wantsVisit) return@buildMap
         if (s.days.none { it in s.config.days }) put(DAYS, copy.t("address.visit.error.days"))
         if (s.band == null || s.band !in s.config.bands) put(BAND, copy.t("address.visit.error.band"))
-        if (s.config.needsPhone && !PHONE_SHAPE.matches(s.phone.trim())) put(PHONE, copy.t("address.visit.error.phone"))
+        if (s.phoneAsked && !PHONE_SHAPE.matches(s.phone.trim())) put(PHONE, copy.t("address.visit.error.phone"))
         if (!s.agreed) put(CONSENT, copy.t("address.visit.error.consent"))
     }
 
@@ -156,7 +165,7 @@ internal object VisitCapture {
         if (!s.wantsVisit) return out
         out.put(DAYS, JSONArray(s.config.days.filter { it in s.days }))
         s.band?.let { out.put(BAND, it) }
-        if (s.config.needsPhone) out.put(PHONE, s.phone.trim())
+        if (s.phoneAsked) out.put(PHONE, s.phone.trim())
         s.directions.trim().take(DIRECTIONS_MAX).takeIf { it.isNotEmpty() }?.let { out.put(DIRECTIONS, it) }
         return out
     }
@@ -166,6 +175,49 @@ internal object VisitCapture {
     fun changeErrors(s: VisitScreenState, copy: AddressCopy): Map<String, String> = buildMap {
         if (s.days.none { it in s.config.days }) put(DAYS, copy.t("address.visit.error.days"))
         if (s.band == null || s.band !in s.config.bands) put(BAND, copy.t("address.visit.error.band"))
+    }
+
+    /**
+     * The next [count] working days (Monday to Friday) after [today], as the
+     * server offers them (12.2: "next 4 working days"), for a booking from a
+     * link, where no step sends the days.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun nextWorkingDays(today: java.time.LocalDate = java.time.LocalDate.now(), count: Int = 4): List<String> =
+        generateSequence(today.plusDays(1)) { it.plusDays(1) }
+            .filter { it.dayOfWeek != java.time.DayOfWeek.SATURDAY && it.dayOfWeek != java.time.DayOfWeek.SUNDAY }
+            .take(count).map { it.toString() }.toList()
+
+    /**
+     * A booking from a link (`POST /v1/address/claims/{id}/visits`):
+     * `{availability: {days, band}, contact_phone?, directions?, consent}`.
+     * The consent is the screen's own (`address.agent_visit`).
+     */
+    @JvmStatic
+    fun bookingBody(s: VisitScreenState, locale: String): JSONObject {
+        val out = JSONObject()
+        out.put("availability", JSONObject().put("days", JSONArray(s.config.days.filter { it in s.days })).put("band", s.band))
+        if (s.phoneAsked && s.phone.isNotBlank()) out.put("contact_phone", s.phone.trim())
+        s.directions.trim().take(DIRECTIONS_MAX).takeIf { it.isNotEmpty() }?.let { out.put("directions", it) }
+        out.put(
+            "consent",
+            JSONObject().put("purpose", s.config.consentPurpose).put("text_version", s.config.consentTextVersion)
+                .put("locale", ConsentLocale.normalize(locale)).put("screen_id", s.config.consentScreenId),
+        )
+        return out
+    }
+
+    /** One Idempotency-Key per answer: the same answer sent again reuses its key, a changed one gets a new key. */
+    @JvmStatic
+    fun idempotencyKey(s: VisitScreenState, body: JSONObject): String {
+        val answer = body.toString()
+        val held = s.idempotencyKey
+        if (held != null && s.idempotencyFor == answer) return held
+        return java.util.UUID.randomUUID().toString().also {
+            s.idempotencyKey = it
+            s.idempotencyFor = answer
+        }
     }
 
     /** True when the consent must be on file before the advance: only a visit shares anything. */

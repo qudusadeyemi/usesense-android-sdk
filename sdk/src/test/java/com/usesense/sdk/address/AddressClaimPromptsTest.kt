@@ -10,6 +10,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.json.JSONObject
+import com.usesense.sdk.flows.VisitCapture
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -59,6 +60,8 @@ class AddressClaimPromptsTest {
     )
     @Volatile private var documentAnswer: MockResponse = MockResponse().setResponseCode(201).setBody("""{"document_id":"doc_1","status":"received","request_id":"r1","dispute_id":null,"charged":true}""")
     @Volatile private var visitAnswer: MockResponse = MockResponse().setBody("""{"visit_id":"v1","status":"awaiting_authorisation","availability":{"days":["2026-12-04"],"band":"morning"},"attempt":1,"booked_at":null,"closed_reason":null}""")
+    @Volatile private var bookAnswer: MockResponse = MockResponse().setResponseCode(201).setBody("""{"visit_id":"vis_9","status":"awaiting_authorisation","availability":{"days":["2026-12-07"],"band":"morning"},"attempt":1,"booked_at":null,"closed_reason":null,"can_change":true,"request_id":"r1","dispute_id":null}""")
+    @Volatile private var currentAnswer: MockResponse = MockResponse().setBody("""{"visit_id":"vis_1","status":"requested","availability":{"days":["2026-12-07"],"band":"evening"},"can_change":false}""")
     @Volatile private var disputeAnswer: MockResponse = MockResponse().setResponseCode(201).setBody("""{"dispute_id":"d1","status":"awaiting_customer","requested_evidence":["check_in"],"due_at":"2099-01-01T00:00:00Z"}""")
 
     @Before
@@ -87,6 +90,8 @@ class AddressClaimPromptsTest {
                         path == "/v1/address/claims/c1/disputes" -> disputeAnswer
                         path == "/v1/address/claims/c1/recapture" -> recaptureAnswer
                         path == "/v1/address/claims/c1/documents" -> documentAnswer
+                        path == "/v1/address/claims/c1/visits" -> bookAnswer
+                        path == "/v1/address/claims/c1/visits/current" -> currentAnswer
                         path.startsWith("/v1/address/claims/c1/visits/") -> visitAnswer
                         path == "/v1/address/claims/c1/profiles/NG" -> MockResponse().setBody(
                             """{"country":"NG","profile":{"country":"NG","levels":[{"level":1,"label":"State","input":"picked"}],"fields":["street","area","directions"],"postcode":null,"sanity_rules":{},"attributions":[]}}""",
@@ -427,5 +432,105 @@ class AddressClaimPromptsTest {
         visitAnswer = MockResponse().setResponseCode(409).setBody("""{"error":"booked","code":"visit_already_booked"}""")
         val e = runCatching { client.changeVisit(token, "v1", listOf("2026-12-04"), "evening") }.exceptionOrNull() as com.usesense.sdk.flows.FlowError
         assertEquals("visit_already_booked", e.serverCode)
+    }
+
+    // ── Agent visit from a link (section 5, "Booking from a link") ─────────
+
+    private fun visitOf(a: AddressProgressActivity) = a.state().visit
+
+    @Test
+    fun `an agent_visit request opens the times and books with the consent block and one key per answer`() {
+        answerWith("""{"kind":"agent_visit","request_id":"r1","state":"open","due_at":null,"dispute_id":null,"visit_id":null,"visit_status":null}""")
+        bookAnswer = MockResponse().setResponseCode(503).setBody("""{"error":"later","code":"unavailable"}""")
+        val a = launch("requested_step")
+        waitFor("the visit times") { visitOf(a) != null }
+        val v = visitOf(a)!!
+        assertFalse(v.booked)
+        assertEquals(VisitCapture.nextWorkingDays(), v.config.days)
+        a.call("bookVisit", v)
+        assertTrue("nothing sent before the checks", requests.none { it.path == "/v1/address/claims/c1/visits" })
+        v.toggleDay(v.config.days[1]); v.band = "morning"; v.agreed = true
+        a.call("bookVisit", v)
+        waitFor("the failure") { !v.busy && v.notice != null }
+        bookAnswer = MockResponse().setResponseCode(201).setBody("""{"visit_id":"vis_9","status":"awaiting_authorisation","availability":{"days":["${v.config.days[1]}"],"band":"morning"},"can_change":true}""")
+        a.call("bookVisit", v)
+        waitFor("booked") { v.booked && !v.busy }
+        val posts = requests.filter { it.path == "/v1/address/claims/c1/visits" }
+        assertEquals(2, posts.size)
+        assertEquals("Bearer adt_claim", posts[1].getHeader("Authorization"))
+        assertNotNull(posts[0].getHeader("Idempotency-Key"))
+        assertEquals("the same answer sent again keeps its key", posts[0].getHeader("Idempotency-Key"), posts[1].getHeader("Idempotency-Key"))
+        val b = JSONObject(bodies[posts[1]]!!)
+        assertEquals("morning", b.getJSONObject("availability").getString("band"))
+        assertEquals("address.agent_visit", b.getJSONObject("consent").getString("purpose"))
+        assertEquals("visit.availability", b.getJSONObject("consent").getString("screen_id"))
+        assertEquals("vis_9", v.visitId)
+        assertTrue(v.canChange)
+    }
+
+    @Test
+    fun `a visit already made opens Booked from current, changes only while it can, and cancels after one inline confirmation`() {
+        answerWith("""{"kind":"agent_visit","request_id":"r1","state":"open","due_at":null,"dispute_id":null,"visit_id":"vis_1","visit_status":"requested"}""")
+        val a = launch("requested_step")
+        waitFor("Booked") { visitOf(a)?.let { it.booked && !it.busy } == true }
+        val v = visitOf(a)!!
+        assertEquals("vis_1", v.visitId)
+        assertFalse(v.canChange)
+        assertEquals("Bearer adt_claim", requests.single { it.path == "/v1/address/claims/c1/visits/current" }.getHeader("Authorization"))
+        v.changing = true
+        a.call("changeLinkVisit", v)
+        a.call("cancelLinkVisit", v)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue("no change while the provider has it, no cancel before the confirmation",
+            requests.none { it.path!!.startsWith("/v1/address/claims/c1/visits/vis_1/") })
+        v.confirmingCancel = true
+        a.call("cancelLinkVisit", v)
+        waitFor("cancelled") { v.cancelled }
+        assertNotNull(requests.single { it.path == "/v1/address/claims/c1/visits/vis_1/cancel" })
+    }
+
+    @Test
+    fun `the link's v= opens Booked, and the times change while can_change`() {
+        currentAnswer = MockResponse().setBody("""{"visit_id":"vis_2","status":"awaiting_authorisation","availability":{"days":[],"band":"morning"},"can_change":true}""")
+        val a = launch("requested_step", "&k=agent_visit&r=r1&v=vis_2")
+        waitFor("Booked") { visitOf(a)?.let { it.booked && !it.busy } == true }
+        val v = visitOf(a)!!
+        assertEquals("vis_2", v.visitId)
+        v.changing = true
+        v.toggleDay(v.config.days[0]); v.band = "evening"
+        a.call("changeLinkVisit", v)
+        waitFor("saved") { v.changeMessage != null && !v.busy }
+        val r = requests.single { it.path == "/v1/address/claims/c1/visits/vis_2/availability" }
+        assertEquals("evening", JSONObject(bodies[r]!!).getJSONObject("availability").getString("band"))
+    }
+
+    @Test
+    fun `a visit no longer asked for needs nothing more, and a missing phone asks for one`() {
+        answerWith("""{"kind":"agent_visit","request_id":"r1","state":"open","due_at":null,"dispute_id":null,"visit_id":null}""")
+        bookAnswer = MockResponse().setResponseCode(400).setBody("""{"error":"phone","code":"invalid_request","field":"contact_phone"}""")
+        val a = launch("requested_step")
+        waitFor("the visit times") { visitOf(a) != null }
+        val v = visitOf(a)!!
+        v.toggleDay(v.config.days[0]); v.band = "morning"; v.agreed = true
+        a.call("bookVisit", v)
+        waitFor("the phone asked") { v.phoneAsked && !v.busy }
+        assertTrue(v.errors.containsKey(VisitCapture.PHONE))
+
+        bookAnswer = MockResponse().setResponseCode(409).setBody("""{"error":"no","code":"visit_not_requested"}""")
+        v.phone = "+2348030000000"
+        a.call("bookVisit", v)
+        waitFor("nothing more") { a.state().claimDone }
+        assertNull(visitOf(a))
+        assertEquals("Nothing more is needed from you now.", a.state().claimMessage)
+        assertEquals("+2348030000000", JSONObject(bodies[requests.last { it.path == "/v1/address/claims/c1/visits" }]!!).getString("contact_phone"))
+    }
+
+    @Test
+    fun `an agent_visit request no longer open needs nothing more`() {
+        answerWith("""{"kind":"agent_visit","request_id":"r1","state":"lapsed","due_at":null,"dispute_id":null,"visit_id":null}""")
+        val a = launch("requested_step")
+        waitFor("nothing more") { a.state().claimDone }
+        assertNull(visitOf(a))
+        assertTrue(requests.none { it.path!!.contains("/visits") })
     }
 }

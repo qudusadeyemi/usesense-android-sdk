@@ -46,18 +46,30 @@ internal fun VisitScreen(
     val cfg = s.config
     if (s.booked && s.changing && !s.cancelled) {
         // "Change or cancel" (SDK gaps section 5): new times, or cancel. No confirm dialog.
+        // Cancelling asks once, inline on this screen (a booked visit may still be charged): never a modal.
         HaaScreen(
             screenKey = "visit_change",
             title = copy.t("address.visit.change.title"),
-            primaryText = copy.t("address.visit.change.save"),
+            primaryText = if (s.canChange && !s.confirmingCancel) copy.t("address.visit.change.save") else null,
             onPrimary = onSaveChange,
             busy = s.busy,
             notice = s.changeMessage,
             backText = copy.t("address.visit.change.back"),
-            onBack = { s.changing = false; s.changeMessage = null },
-            secondaryText = copy.t("address.visit.change.cancel"),
-            onSecondary = onCancelVisit,
+            onBack = { s.changing = false; s.confirmingCancel = false; s.changeMessage = null },
+            secondaryText = if (s.confirmingCancel) null else copy.t("address.visit.change.cancel"),
+            onSecondary = { s.confirmingCancel = true; s.changeMessage = null },
         ) {
+            if (s.confirmingCancel) {
+                HaaStatus(copy.t("address.visit.change.confirm"))
+                Spacer(Modifier.height(6.dp))
+                HaaLink(copy.t("address.visit.change.confirm_yes"), onCancelVisit)
+                HaaLink(copy.t("address.visit.change.confirm_no")) { s.confirmingCancel = false }
+                Spacer(Modifier.height(14.dp))
+            }
+            if (!s.canChange) {
+                HaaBody(copy.t("address.visit.change.locked"))
+                return@HaaScreen
+            }
             HaaGroupLabel(copy.t("address.visit.days"), copy.t("address.visit.days_hint"))
             cfg.days.forEach { day -> HaaCheck(VisitCapture.dayLabel(day), day in s.days, { s.toggleDay(day) }) }
             HaaError(s.errors[VisitCapture.DAYS])
@@ -119,7 +131,7 @@ internal fun VisitScreen(
         }
         HaaError(s.errors[VisitCapture.BAND])
         Spacer(Modifier.height(14.dp))
-        if (cfg.needsPhone) {
+        if (s.phoneAsked) {
             HaaTextField(
                 label = copy.t("address.visit.phone"),
                 value = s.phone,

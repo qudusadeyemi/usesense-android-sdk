@@ -2216,7 +2216,8 @@ internal class FlowsActivity : ComponentActivity() {
     /** The person cancels the booked visit (12.1 `cancelled`, reason customer). */
     private fun cancelVisit(state: VisitScreenState, copy: com.usesense.sdk.address.AddressCopy) {
         val visitId = state.visitId ?: return
-        if (state.busy) return
+        // Only after the inline confirmation on the same screen.
+        if (state.busy || !state.confirmingCancel) return
         state.busy = true
         lifecycleScope.launch {
             val ok = try {
@@ -2229,6 +2230,7 @@ internal class FlowsActivity : ComponentActivity() {
                 false
             }
             state.busy = false
+            state.confirmingCancel = false
             if (ok) {
                 state.cancelled = true
                 state.changing = false

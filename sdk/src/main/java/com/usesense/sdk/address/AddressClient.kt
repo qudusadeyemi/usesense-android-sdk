@@ -42,6 +42,8 @@ internal class AddressClient(
             throw when {
                 // 410: an exchange code used or lapsed (API-20), or a window that has ended (16.8).
                 it.code == 410 -> FlowError(FlowError.Code.TOKEN_EXPIRED, message, code ?: "gone")
+                // 400 invalid_request names its `field` (the visit booking's availability or contact_phone).
+                code == "invalid_request" -> FlowError(FlowError.Code.INVALID_INPUT, message, code, fieldErrors(code, body))
                 else -> FlowsClient.translate(it.code, code, message, fieldErrors(code, body))
             }
         }
@@ -255,6 +257,23 @@ internal class AddressClient(
     }
 
     /**
+     * An agent visit booked from a link (section 5, "Booking from a link"):
+     * `POST /v1/address/claims/{id}/visits` with `{availability, contact_phone?,
+     * directions?, consent}` and one `Idempotency-Key` per answer. 201 (200 on
+     * a replay) `{visit_id, status, availability, can_change, ...}`; 409
+     * `visit_not_requested`, 409 `conflict` (a visit is already open), 400
+     * `invalid_request` (`field`), 422 `not_in_region` throw.
+     */
+    fun bookVisit(token: AddressToken, body: JSONObject, idempotencyKey: String): JSONObject =
+        send(builder(claimPath(token, "/visits"), token.token).header("Idempotency-Key", idempotencyKey).post(body.toString().toRequestBody(json)).build())
+            ?: throw FlowError(FlowError.Code.UNKNOWN, "Empty visit answer")
+
+    /** `GET /v1/address/claims/{id}/visits/current`: `{visit_id, status, availability, can_change}`; 404 `not_found` when none. */
+    fun currentVisit(token: AddressToken): JSONObject =
+        send(builder(claimPath(token, "/visits/current"), token.token).get().build())
+            ?: throw FlowError(FlowError.Code.UNKNOWN, "Empty visit answer")
+
+    /**
      * "Change or cancel" on a booked visit, from a link (SDK gaps section 5):
      * `POST /v1/address/claims/{id}/visits/{visitId}/availability` with
      * `{availability: {days, band}}`. 409 `visit_already_booked` once the provider has it.
@@ -315,7 +334,7 @@ internal class AddressClient(
     companion object {
         /** 422 `invalid_input`: `details.errors[{field_key, message}]` by field, as the run's advance reads them. */
         internal fun fieldErrors(code: String?, body: JSONObject?): Map<String, String> {
-            if (code != "invalid_input") return emptyMap()
+            if (code != "invalid_input" && code != "invalid_request") return emptyMap()
             val out = LinkedHashMap<String, String>()
             val errs = body?.optJSONObject("details")?.optJSONArray("errors")
             if (errs != null) for (i in 0 until errs.length()) {

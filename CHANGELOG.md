@@ -20,7 +20,8 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   advance body and is never logged. "Change or cancel" on the booked screen
   posts new times or the cancel to `/v1/sdk/flow-runs/{id}/address/visits/{visitId}/availability|cancel`
   (the visit id from the step's `signals.address.visit.id`); `visit_already_booked`
-  says the times can no longer change. The claim routes are in `AddressClient`.
+  says the times can no longer change. Cancelling asks once, inline on the
+  same screen (no modal).
 - **"This is wrong"**: a run whose address step resolved `review` or `reject`
   keeps its result screen (the result is reported first, once) with a
   secondary "This is wrong": the five explanations and an optional sentence
@@ -36,8 +37,12 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   (`POST /v1/address/claims/{id}/check-ins`), re-entry, a document
   (`POST /v1/address/claims/{id}/documents`, multipart with the
   `address.document` consent parts, the run's scanner and confirm screen), or
-  "Which is right?" (`/answers`, `bill_home`). An agent visit request says it
-  cannot be arranged in the app yet (no route takes the times outside a run). A request no longer open says
+  "Which is right?" (`/answers`, `bill_home`). An agent visit request opens the
+  visit screens: the times (the next 4 working days) and the consent, sent to
+  `POST /v1/address/claims/{id}/visits` with one `Idempotency-Key` per answer,
+  or, when a visit exists (`requested.visit_id` or `v=`), Booked from
+  `GET .../visits/current` with "Change or cancel" on the claim routes (new
+  times only while `can_change`); `visit_not_requested` needs nothing more. A request no longer open says
   nothing more is needed; an older server's prompt still offers a check-in or
   re-entry. A dispute update also offers "This is wrong" with the address
   token. Other claim links behave as before.
@@ -50,8 +55,8 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   (`copy.capture.address`, nested or flat), so the host and the dashboard can
   override it. `CaptureCopy` now flattens nested groups with dots.
 - `FlowResultScreen` takes an optional secondary action.
-- Size: `ai.usesense:sdk` release AAR 21,681,008 to 21,857,937 bytes
-  (+177 KB, +0.8%).
+- Size: `ai.usesense:sdk` release AAR 21,681,008 to 21,883,730 bytes
+  (+203 KB, +0.9%).
 
 ### Human at Address Phase 2b: the door scan
 
