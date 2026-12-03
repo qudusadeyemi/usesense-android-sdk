@@ -123,7 +123,7 @@ class CaptureCopyTest {
             CaptureCopyKeys.RESULT_RETRY_TITLE, CaptureCopyKeys.UPLOAD_RETRY,
         )
         spec.forEach { k -> assertTrue("unmapped $k", k in used || k in notOnAndroid) }
-        assertEquals(7, CaptureCopy.GROUPS.size)
+        assertEquals("section 5 groups and the address group (NT-5)", 8, CaptureCopy.GROUPS.size)
         CaptureCopyKeys.byResource.values.forEach { assertTrue(it.key, it.key.substringBefore('.') in CaptureCopy.GROUPS) }
     }
 
