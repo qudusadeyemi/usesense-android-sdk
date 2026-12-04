@@ -2,10 +2,11 @@ import com.vanniktech.maven.publish.AndroidSingleVariantLibrary
 
 // The door scan (Human at Address Phase 2b): the optional AR module.
 //
-// Published as ai.usesense:sdk-ar next to ai.usesense:sdk, with the same
-// version. It is the only artifact that links ARCore: the core SDK finds it at
-// runtime (META-INF/services, else the class name in DoorScanProvider) and
-// reports the door capability `photo` without it.
+// Published as ai.usesense:sdk-ar next to ai.usesense:sdk and
+// ai.usesense:sdk-address, with the same version. It is the only artifact that
+// links ARCore: the address module finds it at runtime (META-INF/services, else
+// the class name in DoorScanProvider) and reports the door capability `photo`
+// without it.
 plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")
@@ -73,7 +74,7 @@ mavenPublishing {
         ),
     )
 
-    // Same group and version as ai.usesense:sdk; the POM depends on ai.usesense:sdk:<sdkVersion>.
+    // Same group and version as ai.usesense:sdk; the POM depends on ai.usesense:sdk-address:<sdkVersion>.
     coordinates("ai.usesense", "sdk-ar", sdkVersion)
 
     if (hasSigningKey) {
@@ -85,7 +86,7 @@ mavenPublishing {
         name.set("UseSense Android SDK: door scan (AR)")
         description.set(
             "Optional module for the UseSense Android SDK: the Human at Address door scan on ARCore. " +
-                "Add it next to ai.usesense:sdk to offer the scan on phones that support ARCore; without it " +
+                "Add it next to ai.usesense:sdk-address to offer the scan on phones that support ARCore; without it " +
                 "the SDK takes frontage photos.",
         )
         inceptionYear.set("2026")
@@ -129,9 +130,9 @@ afterEvaluate {
 }
 
 dependencies {
-    // The core SDK (the DoorScanProvider hook, the door step); `api` so a host that
-    // adds only sdk-ar still gets the SDK.
-    api(project(":sdk"))
+    // The address module (the DoorScanProvider hook, the door step), and through it
+    // the core SDK; `api` so a host that adds only sdk-ar still gets both.
+    api(project(":sdk-address"))
     implementation("org.jetbrains.kotlin:kotlin-stdlib:2.0.21")
 
     // ARCore. The manifest marks it optional, so a phone without it still installs the app.

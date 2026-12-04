@@ -78,7 +78,8 @@ class HostedPageActivity : AppCompatActivity(), HostedCaptureFragment.Host {
          * UseSenseCallback contract as direct mode; the Flows runner extracts
          * sessionId + identityId from the success result and advances the run.
          */
-        internal fun startWithPrebuiltSession(
+        @com.usesense.sdk.InternalUseSenseApi
+        fun startWithPrebuiltSession(
             context: Context,
             config: UseSenseConfig,
             response: CreateSessionResponse,

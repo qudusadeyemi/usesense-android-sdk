@@ -38,7 +38,8 @@ class DeviceSignalCollector(private val context: Context, cloudProjectNumber: Lo
     private var playIntegrityToken: String? = null
 
     /** The Play Integrity token obtained so far, if any (a check-in's attestation reads it). */
-    internal val integrityToken: String? get() = playIntegrityToken
+    @com.usesense.sdk.InternalUseSenseApi
+    val integrityToken: String? get() = playIntegrityToken
 
     private var cameraFacing: String = "front"
     private var cameraResolution: String = "640x480"

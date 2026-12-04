@@ -214,53 +214,6 @@ data class IdTypeSpec(
 }
 
 /**
- * Everything a location capture step asks for.
- *
- * Every field is optional and decoding never throws: a client that meets an
- * unknown field must ignore it and render sensible defaults, because the
- * alternative on a frozen contract is a crash mid-verification.
- */
-data class LocationCaptureSpec(
-    val toolId: String? = null,
-    /**
-     * Which rung to attempt. We may achieve a lower one and report it; we must
-     * never report a higher one than we performed.
-     */
-    val rung: CaptureRung? = null,
-    /**
-     * Advisory, never a gate. We take the best fix inside the wait budget and
-     * report the accuracy actually achieved. Treating it as a requirement
-     * would hang in exactly the markets this exists for, where positioning
-     * error from wireless and cell sources runs 20 to 50 m.
-     */
-    val accuracyTargetM: Double? = null,
-    val maxWaitMs: Int = 20_000,
-    val requireFrontagePhoto: Boolean = false,
-    val requireAttestation: Boolean = false,
-    /** Descriptors collected alongside the position. Same shape as a form's fields. */
-    val descriptorFields: List<FormField> = emptyList(),
-) {
-    companion object {
-        fun decode(raw: JSONObject): LocationCaptureSpec {
-            val arr = raw.optJSONArray("descriptorFields")
-            val fields = ArrayList<FormField>(arr?.length() ?: 0)
-            if (arr != null) {
-                for (i in 0 until arr.length()) fields.add(FormField.decode(arr.opt(i)))
-            }
-            return LocationCaptureSpec(
-                toolId = raw.opt("toolId") as? String,
-                rung = CaptureRung.fromWire(raw.opt("locationRung") as? String),
-                accuracyTargetM = (raw.opt("locationAccuracyTargetM") as? Number)?.toDouble(),
-                maxWaitMs = (raw.opt("locationMaxWaitMs") as? Number)?.toInt() ?: 20_000,
-                requireFrontagePhoto = raw.optBoolean("requireFrontagePhoto", false),
-                requireAttestation = raw.optBoolean("requireAttestation", false),
-                descriptorFields = fields,
-            )
-        }
-    }
-}
-
-/**
  * The action the server parked at. The runner reads it and renders the
  * matching native surface. A kind this SDK version does not know decodes as
  * [Unsupported] (the runner shows a retry screen and reports
@@ -279,78 +232,25 @@ sealed class PendingAction {
         val captureMethods: List<String>,
     ) : PendingAction()
     data class CaptureForm(val fields: List<FormField>) : PendingAction()
-    /**
-     * Location capture. Only sent to a client the server knows can render it;
-     * every other client is served an ordinary `form` capture or nothing.
-     */
-    data class CaptureLocation(val spec: LocationCaptureSpec) : PendingAction()
     data class CaptureIdNumber(val idTypes: List<IdTypeSpec>) : PendingAction()
 
     /**
-     * Address capture (Human at Address, `address_capture_v1`): the address
-     * as typed, with region pickers. Only sent to a client that announced
-     * the capability; others get an ordinary `form` capture.
+     * A kind a registered [FlowRunnerExtension] renders (an optional module,
+     * such as `ai.usesense:sdk-address`): its wire [kind] (the capture
+     * variant for a `capture` action, e.g. `address`) and the raw action.
+     * Without the module the same action decodes as [Unsupported].
      */
-    data class CaptureAddress(val config: AddressCaptureConfig) : PendingAction()
+    @com.usesense.sdk.InternalUseSenseApi
+    class Extension(val kind: String, val raw: JSONObject) : PendingAction() {
+        override fun equals(other: Any?): Boolean = other is Extension && other.kind == kind && other.raw.toString() == raw.toString()
 
-    /**
-     * Check-in (`check_in_v1`): a location burst and a selfie, submitted
-     * together. Only sent to a client that announced the capability.
-     */
-    data class CaptureCheckIn(
-        val toolId: String?,
-        /**
-         * `checkInConfig.attestation_nonce`: what the check-in's Play
-         * Integrity attestation is made over (contract, "Attestation").
-         * Single use; null for a server that sends none.
-         */
-        val attestationNonce: String? = null,
-        /** `checkInConfig.attestation_nonce_expires_at`, UTC milliseconds; 0 when not given. */
-        val attestationNonceExpiresAtMs: Long = 0L,
-        /** `subject_address.area`: the claimed address's area (R12); null when not sent. */
-        val subjectArea: String? = null,
-        /** `subject_address.region`. */
-        val subjectRegion: String? = null,
-        /** `operator_name`: who asked for the check. */
-        val operatorName: String? = null,
-        /** `checkInConfig.unannounced` (RE-24): the 20-minute countdown applies (SDK-35). */
-        val unannounced: Boolean = false,
-        /** `checkInConfig.expires_at`, UTC milliseconds; 0 when not given. */
-        val expiresAtMs: Long = 0L,
-        /** `window_id`: the window the check-in is for. */
-        val windowId: String? = null,
-    ) : PendingAction()
+        override fun hashCode(): Int = kind.hashCode() * 31 + raw.toString().hashCode()
 
-    /**
-     * Door photos (`door_photo_v1`): one to three photos of the front of the
-     * place from the in-app camera. Only sent to a client that announced the
-     * capability. [minPhotos] and [maxPhotos] are the action's `min_photos`
-     * and `max_photos`, held to 1..3. [scan] is the optional `scan` block
-     * (Phase 2b), sent only to a client that announced `door_scan_v1`.
-     */
-    data class CaptureDoor(
-        val toolId: String?,
-        val minPhotos: Int = 1,
-        val maxPhotos: Int = 3,
-        val scan: DoorScanBlock? = null,
-    ) : PendingAction()
+        override fun toString(): String = "Extension(kind=$kind)"
 
-    /**
-     * Background observation (`residency_observation_v1`, Human at Address
-     * Phase 2): the setup in stages, then the run is handed back to the host
-     * with state `pending` and [FlowRunResult.pendingReason]
-     * `awaiting_observation`. Only sent to a client that announced the
-     * capability.
-     */
-    data class Observation(val stepId: String?, val windowId: String?, val config: ObservationActionConfig) : PendingAction()
-
-    /**
-     * Agent visit availability (`agent_visit_v1`, Human at Address Phase 3, AV-21):
-     * the days and time of day the person is usually at the address, the
-     * consent to share them with the agent, and what to expect. Only sent to
-     * a client that announced the capability; others get the server's form.
-     */
-    data class CaptureVisit(val config: VisitCaptureConfig) : PendingAction()
+        /** The kind as [Unsupported] names it: `capture:<variant>` for a capture action. */
+        fun wireKind(): String = if (raw.optString("kind", "") == "capture") "capture:$kind" else kind
+    }
 
     /** Device Trust with no camera: post the device's signals with [nonce]. */
     data class CaptureDevice(val toolId: String?, val nonce: String?) : PendingAction()
@@ -388,18 +288,19 @@ sealed class PendingAction {
         }
 
         /**
-         * `{kind: "capture", capture: "observation", step_id, window_id,
-         * fallback, observationConfig}` (haa-phase2-contract.md section 1).
-         * `fallback` is the Phase 1 check_in action the server serves itself
-         * when the route is or becomes check_in, so it is not read here.
+         * The core's own kinds first; a kind the core does not know goes to the
+         * optional module registered for it (Human at Address), and is
+         * [Unsupported] when there is none.
          */
-        private fun observation(raw: JSONObject): Observation = Observation(
-            stepId = raw.optStringOrNull("step_id") ?: raw.optStringOrNull("stepId"),
-            windowId = raw.optStringOrNull("window_id"),
-            config = ObservationActionConfig.decode(raw.optJSONObject("observationConfig")),
-        )
-
         private fun decodeKnown(raw: JSONObject): PendingAction {
+            val core = decodeCore(raw)
+            if (core !is Unsupported) return core
+            val kind = raw.optString("kind", "")
+            val capture = if (kind == "capture") raw.optString("capture", "") else null
+            return if (FlowRunnerExtensions.claiming(kind, capture) != null) Extension(capture ?: kind, raw) else core
+        }
+
+        private fun decodeCore(raw: JSONObject): PendingAction {
             val kind = raw.optString("kind", "")
             return when (kind) {
                 "capture" -> when (val capture = raw.optString("capture", "")) {
@@ -424,34 +325,6 @@ sealed class PendingAction {
                         }
                         CaptureForm(fields = fields)
                     }
-                    "location" -> CaptureLocation(spec = LocationCaptureSpec.decode(raw))
-                    // Map search waits for a provider (AC-13): a step that offers
-                    // only the map is still this kind; the runner asks the server
-                    // for its form fallback instead (AddressCapture.formFallbackInputs).
-                    "address" -> CaptureAddress(AddressCaptureConfig.decode(raw))
-                    "check_in" -> {
-                        val cfg = raw.optJSONObject("checkInConfig")
-                        CaptureCheckIn(
-                            toolId = raw.opt("toolId") as? String,
-                            attestationNonce = cfg?.optStringOrNull("attestation_nonce"),
-                            attestationNonceExpiresAtMs = CheckInCapture.isoMs(cfg?.optString("attestation_nonce_expires_at", "") ?: ""),
-                            subjectArea = raw.optJSONObject("subject_address")?.optStringOrNull("area"),
-                            subjectRegion = raw.optJSONObject("subject_address")?.optStringOrNull("region"),
-                            operatorName = raw.optStringOrNull("operator_name"),
-                            unannounced = cfg?.optBoolean("unannounced", false) ?: false,
-                            expiresAtMs = CheckInCapture.isoMs(cfg?.optString("expires_at", "") ?: ""),
-                            windowId = raw.optStringOrNull("window_id"),
-                        )
-                    }
-                    "door" -> {
-                        val max = raw.optInt("max_photos", 3).coerceIn(1, 3)
-                        CaptureDoor(
-                            toolId = raw.opt("toolId") as? String,
-                            minPhotos = raw.optInt("min_photos", 1).coerceIn(1, max),
-                            maxPhotos = max,
-                            scan = DoorScan.decodeBlock(raw.optJSONObject("scan")),
-                        )
-                    }
                     "id_number" -> {
                         val arr = raw.optJSONArray("idTypes")
                         val types = ArrayList<IdTypeSpec>(arr?.length() ?: 0)
@@ -462,10 +335,6 @@ sealed class PendingAction {
                         }
                         CaptureIdNumber(idTypes = types)
                     }
-                    // haa-phase2-contract.md section 1: the canonical shape of the observation action.
-                    "observation" -> observation(raw)
-                    // Phase 3 contract: the agent visit screens (agent_visit_v1).
-                    "visit" -> CaptureVisit(VisitCaptureConfig.decode(raw))
                     else -> Unsupported(kind = "capture:$capture", reason = "Unknown capture variant: $capture")
                 }
                 "info" -> Info(InfoAction.decode(raw))
@@ -549,15 +418,13 @@ data class FlowRunView(
     }
 
     /**
-     * The newest address step of the run that resolved `review` or `reject`
-     * and names its claim (from the view's `stepRuns`): what "This is wrong"
-     * disputes (Phase 4 contract). Null when there is none or the server
-     * sent no step runs. Not part of equals.
+     * The view's `stepRuns`, as sent (null when the server sent none), for
+     * an extension that reads its own step's results (the address dispute).
+     * Not part of equals.
      */
-    internal var addressDisputable: com.usesense.sdk.address.AddressStepResults.Disputable? = null
-
-    /** The run's agent visit (`signals.address.visit.id` of its step), for "Change or cancel". Not part of equals. */
-    internal var addressVisitId: String? = null
+    @com.usesense.sdk.InternalUseSenseApi
+    var stepRuns: org.json.JSONArray? = null
+        private set
 
     companion object {
         fun decode(json: JSONObject): FlowRunView {
@@ -583,8 +450,8 @@ data class FlowRunView(
                     )
                 },
             ).apply {
-                addressDisputable = com.usesense.sdk.address.AddressStepResults.disputable(json.optJSONArray("stepRuns"))
-                addressVisitId = com.usesense.sdk.address.AddressStepResults.visitId(json.optJSONArray("stepRuns"))
+                @OptIn(com.usesense.sdk.InternalUseSenseApi::class)
+                stepRuns = json.optJSONArray("stepRuns")
             }
         }
     }
@@ -614,6 +481,12 @@ data class FlowRunResult(
 
     companion object {
         const val AWAITING_OBSERVATION = "awaiting_observation"
+
+        /** A run handed back in state PENDING, waiting for [reason] (an optional module's). */
+        @com.usesense.sdk.InternalUseSenseApi
+        @JvmStatic
+        fun pending(flowRunId: String, reason: String): FlowRunResult =
+            FlowRunResult(flowRunId, FlowRunState.PENDING, null).apply { pendingReason = reason }
     }
 }
 

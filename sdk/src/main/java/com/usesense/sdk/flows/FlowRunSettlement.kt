@@ -5,7 +5,8 @@ package com.usesense.sdk.flows
  * so the decision is unit-testable without an Activity. Mirrors `run-state.ts`
  * in the web SDK.
  */
-internal object FlowRunSettlement {
+@com.usesense.sdk.InternalUseSenseApi
+object FlowRunSettlement {
     /** States the run never leaves on its own: the runner stops and reports. */
     val TERMINAL_STATES: Set<FlowRunState> = setOf(
         FlowRunState.COMPLETED,

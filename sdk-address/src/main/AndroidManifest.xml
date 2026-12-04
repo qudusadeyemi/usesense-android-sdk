@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+      Human at Address (ai.usesense:sdk-address). The core SDK declares none of
+      this; an app that does not add the module carries none of it.
+
+      No location, notification or other address observation permission is
+      declared here either, so no app inherits one (Play's background location
+      declaration applies only to apps that ask for it). A Flow location step
+      needs ACCESS_COARSE_LOCATION (and ACCESS_FINE_LOCATION for a precise
+      fix); background observation also needs ACCESS_BACKGROUND_LOCATION and,
+      optionally, ACTIVITY_RECOGNITION, POST_NOTIFICATIONS,
+      RECEIVE_BOOT_COMPLETED, ACCESS_WIFI_STATE and CHANGE_WIFI_STATE. The host
+      app declares the ones it wants itself (docs/address-observation.md).
+      Without ACCESS_BACKGROUND_LOCATION and ACCESS_FINE_LOCATION the runner
+      does not announce residency_observation_v1, and the server sends the
+      check-in route.
+    -->
+
+    <!--
+      Package visibility (Android 11+): lets the location step see whether a
+      camera app exists before it offers to take a photo of the building.
+    -->
+    <queries>
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+    </queries>
+
+    <application>
+        <!-- The progress screen and the receiver that shows a scheduled
+             reminder. Neither is exported: only this app's own code
+             (AddressCheck, a notification it posted, an alarm it set) can
+             reach them. The module declares no POST_NOTIFICATIONS permission
+             and no deep link intent filter: a host app that uses address
+             steps declares both itself, the filter on its organisation's own
+             scheme (README, "Address prompts"). -->
+        <activity
+            android:name="com.usesense.sdk.address.AddressProgressActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.UseSense" />
+
+        <!-- Door capture out of a run (Phase 2b), opened from the progress
+             screen: photos, or the scan when ai.usesense:sdk-ar is present. -->
+        <activity
+            android:name="com.usesense.sdk.address.AddressDoorActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.UseSense" />
+
+        <receiver
+            android:name="com.usesense.sdk.address.AddressNotificationReceiver"
+            android:exported="false" />
+
+        <!-- Background observation (Phase 2). The setup screen, the receiver
+             of Play services wake-ups (geofences, fused updates, activity
+             transitions: only this app's own PendingIntents reach it), and the
+             receiver that registers them again after a reboot, an app update
+             or location coming back on. None is exported; the system still
+             delivers these broadcasts to a receiver that is not (as
+             WorkManager's own RescheduleReceiver relies on). All three are
+             inert in an app that does not observe: nothing starts the setup
+             screen, no PendingIntent targets the receiver, and the boot
+             receiver returns at once when no window is kept. No service is
+             declared: the module never runs a foreground service (SDK-17). -->
+        <activity
+            android:name="com.usesense.sdk.address.ObservationSetupActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.UseSense" />
+
+        <receiver
+            android:name="com.usesense.sdk.address.ObservationReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name="com.usesense.sdk.address.ObservationBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <!-- Location turned back on: the geofence is registered again. Exempt from the implicit broadcast limits. -->
+                <action android:name="android.location.PROVIDERS_CHANGED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Hands a camera app the file to write a location step's photo into.
+             The SDK's own subclass and authority, so it cannot collide with a
+             FileProvider the host app declares. Not exported; access is
+             granted per launch, to the camera app only. -->
+        <provider
+            android:name="com.usesense.sdk.flows.UseSenseFileProvider"
+            android:authorities="${applicationId}.usesense.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/usesense_file_paths" />
+        </provider>
+    </application>
+
+</manifest>
