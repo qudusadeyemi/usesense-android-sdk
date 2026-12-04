@@ -159,7 +159,10 @@ class FlowsActivity : ComponentActivity() {
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
             val uri = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
                 ?.pages?.firstOrNull()?.imageUri
-            if (uri != null) confirmDocument(uri, CAPTURE_CAMERA) { launchDocumentScanner() } else lifecycleScope.launch { cancelRun() }
+            // The scanner already showed the scan with Retake and Done, so a
+            // second "Use this photo?" screen was a tap for nothing: upload
+            // it. A picked file still gets the confirm (a wrong pick is easy).
+            if (uri != null) uploadDocumentUri(uri, CAPTURE_CAMERA) else lifecycleScope.launch { cancelRun() }
         } else {
             lifecycleScope.launch { cancelRun() }
         }
@@ -1164,7 +1167,11 @@ class FlowsActivity : ComponentActivity() {
             replaceDocumentChrome(primer)
         }
 
-        if (action.documentTypes.isNotEmpty()) {
+        // One type is a type already chosen (proof of address picks it on its
+        // Choose screen): straight to its primer, no one-item picker.
+        if (action.documentTypes.size == 1) {
+            showPrimer(action.documentTypes[0])
+        } else if (action.documentTypes.isNotEmpty()) {
             val typeView = ComposeView(this).apply {
                 themedContent {
                     DocumentTypeSelectScreen(

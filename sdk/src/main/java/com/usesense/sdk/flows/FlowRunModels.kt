@@ -311,7 +311,12 @@ sealed class PendingAction {
                     )
                     "document" -> CaptureDocument(
                         category = raw.optString("documentCategory", "identity"),
-                        documentTypes = raw.optJSONArray("documentTypes").toStringList(),
+                        // `documentType`: the one document already chosen
+                        // (server proof of address), read as a one-type list,
+                        // so it titles the primer and never shows a picker.
+                        documentTypes = raw.optJSONArray("documentTypes").toStringList().ifEmpty {
+                            raw.optString("documentType", "").trim().takeIf { it.isNotEmpty() }?.let { listOf(it) } ?: emptyList()
+                        },
                         issuingCountries = raw.optJSONArray("issuingCountries").toStringList(),
                         camera = raw.opt("camera") as? String,
                         captureMethods = raw.optJSONArray("captureMethods").toStringList()
