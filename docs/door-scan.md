@@ -12,16 +12,20 @@ penalised.
 ```kotlin
 dependencies {
     implementation("ai.usesense:sdk:<version>")
+    implementation("ai.usesense:sdk-address:<version>")   // Human at Address
     // Optional: the door scan. Same version as the SDK.
     implementation("ai.usesense:sdk-ar:<version>")
 }
 ```
 
-`ai.usesense:sdk-ar` depends on `ai.usesense:sdk`, so adding only `sdk-ar` also
-works. There is no code to write: the SDK finds the module at runtime (a
+`ai.usesense:sdk-ar` depends on `ai.usesense:sdk-address` (the door step and the
+`DoorScanProvider` hook live there), which depends on `ai.usesense:sdk`, so adding
+only `sdk-ar` also works. Register the address module as usual
+(`AddressCheck.configure(context)` or `AddressCheck.register()`); the scan needs
+no code of its own: the address module finds it at runtime (a
 `META-INF/services` entry, else the class name
 `com.usesense.sdk.ar.ArDoorScanProvider`) and offers the scan when the server's
-door step allows it and the phone can run it. Keep both at the same version.
+door step allows it and the phone can run it. Keep all three at the same version.
 
 Requirements: minSdk 28 (as the SDK), the location permissions you already
 declare for address steps, and the camera permission the SDK already declares.
@@ -29,8 +33,8 @@ declare for address steps, and the camera permission the SDK already declares.
 R8: the module's consumer rules keep the provider class, so a minified app needs
 nothing more.
 
-`sdk-ar` is published to Maven Central and GitHub Packages with the SDK. The
-JitPack build serves the core SDK only.
+`sdk-ar` and `sdk-address` are published to Maven Central and GitHub Packages
+with the SDK. The JitPack build serves the core SDK only.
 
 
 ## 2. What the person sees
@@ -98,12 +102,13 @@ APK by 1.1 MB (124.4 MB to 125.6 MB); most of that is ARCore's small native
 loaders for four ABIs (about 0.7 MB), so an ABI-split or App Bundle install
 grows by roughly 0.4 MB. ARCore's AAR holds the Java API and that loader; the AR engine itself is the
 "Google Play Services for AR" app on the phone, which is not part of your APK.
-`play-services-location` is already a dependency of the SDK, so `sdk-ar` adds
-nothing there.
+`play-services-location` is already a dependency of `sdk-address`, so `sdk-ar`
+adds nothing there. (These figures predate the move of Human at Address into
+`sdk-address`; the door step's code now counts against that module, not the core.)
 
 ## 5. Out of a run
 
 When an address check is waiting for the door capture, the progress screen
-(`UseSenseAddress.open`) shows "Capture the front now". It offers the scan (when
+(`AddressCheck.open`) shows "Capture the front now". It offers the scan (when
 the module is present and the phone can scan) or photos, and sends them with the
 check's token. No host code is needed.
