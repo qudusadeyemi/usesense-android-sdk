@@ -204,8 +204,14 @@ internal object AddressObservation {
             } else if (runCatching { queue(context).hasWork(w.windowId) }.getOrDefault(false)) {
                 scheduler.enqueueUpload(w.windowId, 0L)
             }
+            val token = addressStore(context).tokenFor(w.windowId, now)
+            // A token refused with a 401 is tried once more at every app start, whatever its backoff says.
+            if (reason == "launch" && token != null && authRefused(context, w.windowId, token.token)) {
+                store(context).putLong(ObservationStore.AUTH_RETRY_AT, 0L, w.windowId)
+                if (runCatching { queue(context).hasWork(w.windowId) }.getOrDefault(false)) scheduler.enqueueUpload(w.windowId, 0L)
+            }
             // A launch heartbeat for each window still observed (contract section 5).
-            if (w.collecting && w.isPassive && addressStore(context).tokenFor(w.windowId) != null) scheduler.enqueueHeartbeat(w.windowId, reason)
+            if (w.collecting && w.isPassive && token != null) scheduler.enqueueHeartbeat(w.windowId, reason)
         }
     }
 
@@ -216,7 +222,7 @@ internal object AddressObservation {
     fun tokenRenewed(context: Context, windowId: String) {
         val obs = store(context)
         if (obs.window(windowId) == null) return
-        obs.putString(ObservationStore.UPLOAD_BLOCKED, null, windowId)
+        clearAuthHold(obs, windowId)
         if (runCatching { queue(context).hasWork(windowId) }.getOrDefault(false)) schedulerFactory(context).enqueueUpload(windowId, 0L)
     }
 
@@ -417,7 +423,87 @@ internal object AddressObservation {
         return (60_000L shl shift).coerceAtMost(3_600_000L)
     }
 
-    private fun tokenFingerprint(token: String) = BatchAttestation.sha256Hex(token.toByteArray(Charsets.UTF_8)).take(16)
+    internal fun tokenFingerprint(token: String) = BatchAttestation.sha256Hex(token.toByteArray(Charsets.UTF_8)).take(16)
+
+    // ── A refused token (401) ─────────────────────────────────────────────────
+    //
+    // A 401 does not stop the window for good: a proxy or server fault can
+    // answer 401 to a valid token. The queue is kept and collection goes on;
+    // the same token is tried again after 15 minutes, 1 hour, 6 hours, then
+    // every 24 hours, and once at every app start, until its expiry. Any
+    // success, or a new token, clears the hold.
+
+    /** The wait before the [refusals]-th retry of a refused token: 15 min, 1 h, 6 h, then 24 h. */
+    @JvmStatic
+    fun authRetryMs(refusals: Int): Long = when {
+        refusals <= 1 -> 15 * 60_000L
+        refusals == 2 -> 3_600_000L
+        refusals == 3 -> 6 * 3_600_000L
+        else -> 24 * 3_600_000L
+    }
+
+    /** True when [token] (the window's current one) was answered 401 and no success has come since. */
+    internal fun authRefused(context: Context, windowId: String, token: String): Boolean =
+        store(context).string(ObservationStore.UPLOAD_BLOCKED, windowId) == tokenFingerprint(token)
+
+    /**
+     * True when a call with the token [fp] names must wait: it was refused
+     * and its next retry is not due yet. A hold left by an older token is
+     * cleared here.
+     */
+    private fun authHeld(obs: ObservationStore, windowId: String, fp: String, now: Long): Boolean {
+        val blocked = obs.string(ObservationStore.UPLOAD_BLOCKED, windowId) ?: return false
+        if (blocked != fp) {
+            clearAuthHold(obs, windowId)
+            return false
+        }
+        return now < obs.long(ObservationStore.AUTH_RETRY_AT, windowId)
+    }
+
+    private fun clearAuthHold(obs: ObservationStore, windowId: String) {
+        obs.putString(ObservationStore.UPLOAD_BLOCKED, null, windowId)
+        obs.putLong(ObservationStore.AUTH_HALTED_AT, 0L, windowId)
+        obs.putInt(ObservationStore.AUTH_REFUSALS, 0, windowId)
+        obs.putLong(ObservationStore.AUTH_RETRY_AT, 0L, windowId)
+    }
+
+    /** A success with the window's token: a hold, if any, goes, and held uploads start again. */
+    private fun authAccepted(context: Context, obs: ObservationStore, windowId: String, startUploads: Boolean) {
+        if (obs.string(ObservationStore.UPLOAD_BLOCKED, windowId) == null) return
+        clearAuthHold(obs, windowId)
+        if (startUploads && runCatching { queue(context).hasWork(windowId) }.getOrDefault(false)) schedulerFactory(context).enqueueUpload(windowId, 0L)
+    }
+
+    /**
+     * A 401 to [token]: counted, and the next retry set by [authRetryMs].
+     * The retry is scheduled as an upload (the periodic job's heartbeat
+     * tries too once it is due), unless it would fall after the token's
+     * expiry: then only a new token starts the window again.
+     */
+    private fun authRefusedNow(context: Context, obs: ObservationStore, windowId: String, token: AddressToken, now: Long) {
+        val fp = tokenFingerprint(token.token)
+        val same = obs.string(ObservationStore.UPLOAD_BLOCKED, windowId) == fp
+        val refusals = if (same) obs.int(ObservationStore.AUTH_REFUSALS, windowId) + 1 else 1
+        obs.putString(ObservationStore.UPLOAD_BLOCKED, fp, windowId)
+        obs.putInt(ObservationStore.AUTH_REFUSALS, refusals, windowId)
+        if (!same || obs.long(ObservationStore.AUTH_HALTED_AT, windowId) == 0L) obs.putLong(ObservationStore.AUTH_HALTED_AT, now, windowId)
+        val retryAt = now + authRetryMs(refusals)
+        obs.putLong(ObservationStore.AUTH_RETRY_AT, retryAt, windowId)
+        Log.w(TAG, "observation token refused (401, $refusals in a row); queue kept, next try in ${(retryAt - now) / 60_000L} min")
+        if (token.expiresAtMs in 1..retryAt) return
+        if (runCatching { queue(context).hasWork(windowId) }.getOrDefault(false)) schedulerFactory(context).enqueueUpload(windowId, retryAt - now)
+    }
+
+    /**
+     * Why the phone sends nothing for [windowId] although the check runs,
+     * or null: `token_refused` while its token is held after a 401.
+     */
+    internal fun notWorkingReason(context: Context, windowId: String, nowMs: Long = clock()): String? {
+        val token = addressStore(context).tokenFor(windowId, nowMs) ?: return null
+        return if (authRefused(context, windowId, token.token)) NOT_WORKING_TOKEN_REFUSED else null
+    }
+
+    const val NOT_WORKING_TOKEN_REFUSED = "token_refused"
 
     /** The `sdk` block of a batch or heartbeat. */
     fun sdkJson(): JSONObject = JSONObject().put("platform", "android").put("version", DeviceSignalCollector.SDK_VERSION).put("module", MODULE)
@@ -459,7 +545,8 @@ internal object AddressObservation {
      * Sends the next batch of [windowId] (contract section 4): the batch
      * waiting for an acknowledgement first (same id, same bytes), else a new
      * one from the oldest bursts. Applies the envelope, or the error rules:
-     * 401 keeps the queue and holds uploads until a new token, 410 stops and
+     * 401 keeps the queue and holds uploads (retried after a backoff, at
+     * each app start, and at once with a new token), 410 stops and
      * deletes the window's queue, 400 and 409 drop the batch into `dropped`,
      * 413 returns its bursts to be sent in smaller batches, 429 and 503 wait
      * `retry_after` (503 resends the same batch), failures wait (backoff 1
@@ -491,14 +578,22 @@ internal object AddressObservation {
     private suspend fun uploadLocked(context: Context, windowId: String) {
         val obs = store(context)
         var w = obs.window(windowId) ?: return
-        val token = addressStore(context).tokenFor(windowId) ?: return
+        // Past its expiry the token is gone: the queue waits for a new one.
+        val token = addressStore(context).tokenFor(windowId, clock()) ?: return
         val fp = tokenFingerprint(token.token)
-        if (obs.string(ObservationStore.UPLOAD_BLOCKED, windowId) == fp) return
+        if (authHeld(obs, windowId, fp, clock())) {
+            // Refused (401) and not due yet: the retry waits, the queue stays.
+            val retryAt = obs.long(ObservationStore.AUTH_RETRY_AT, windowId)
+            if (token.expiresAtMs !in 1..retryAt && runCatching { queue(context).hasWork(windowId) }.getOrDefault(false)) {
+                schedulerFactory(context).enqueueUpload(windowId, retryAt - clock())
+            }
+            return
+        }
         // Contract section 6: the integrity refresh goes before the rest of the queue, so the batches of a sync
         // after a long time offline can be raised once it passes. Then the window as it stands after it.
         if (pendingNonce(w, clock()) != null) {
             heartbeat(context, windowId, "integrity")
-            w = obs.window(windowId)?.takeIf { obs.string(ObservationStore.UPLOAD_BLOCKED, windowId) != fp } ?: return
+            w = obs.window(windowId)?.takeIf { !authHeld(obs, windowId, fp, clock()) } ?: return
         }
         val now = clock()
         val scheduler = schedulerFactory(context)
@@ -520,6 +615,7 @@ internal object AddressObservation {
         when (answer) {
             is ObservationApi.Answer.Ok -> {
                 q.ack(batch.batchId)
+                authAccepted(context, obs, windowId, startUploads = false)
                 obs.putInt(ObservationStore.UPLOAD_FAILURES, 0, windowId)
                 obs.putLong(ObservationStore.NEXT_UPLOAD, 0L, windowId)
                 // A heartbeat inside a batch does not count as one alone (server rate limit, contract section 5).
@@ -527,7 +623,7 @@ internal object AddressObservation {
                 applyEnvelope(context, windowId, answer.envelope)
                 if (q.hasWork(windowId)) scheduler.enqueueUpload(windowId, w.upload.minIntervalSeconds * 1000L)
             }
-            is ObservationApi.Answer.Unauthorized -> obs.putString(ObservationStore.UPLOAD_BLOCKED, fp, windowId)
+            is ObservationApi.Answer.Unauthorized -> authRefusedNow(context, obs, windowId, token, now)
             is ObservationApi.Answer.Gone -> windowGone(context, windowId)
             is ObservationApi.Answer.Invalid -> {
                 q.reject(batch, now)
@@ -592,10 +688,10 @@ internal object AddressObservation {
     suspend fun heartbeat(context: Context, windowId: String, reason: String): Boolean {
         val obs = store(context)
         val w = obs.window(windowId) ?: return true
-        val token = addressStore(context).tokenFor(windowId) ?: return true
-        val fp = tokenFingerprint(token.token)
-        if (obs.string(ObservationStore.UPLOAD_BLOCKED, windowId) == fp) return true
         val now = clock()
+        val token = addressStore(context).tokenFor(windowId, now) ?: return true
+        val fp = tokenFingerprint(token.token)
+        if (authHeld(obs, windowId, fp, now)) return true
         val pendingNonce = pendingNonce(w, now)
         if (pendingNonce == null && now - obs.long(ObservationStore.LAST_HEARTBEAT, windowId) < HEARTBEAT_MIN_MS) return true
         val body = JSONObject().put("window_id", windowId).put("sdk", sdkJson()).put("heartbeat", heartbeatJson(context, windowId))
@@ -608,11 +704,12 @@ internal object AddressObservation {
         return when (answer) {
             is ObservationApi.Answer.Ok -> {
                 obs.putLong(ObservationStore.LAST_HEARTBEAT, now, windowId)
+                authAccepted(context, obs, windowId, startUploads = true)
                 applyEnvelope(context, windowId, answer.envelope)
                 true
             }
             is ObservationApi.Answer.Unauthorized -> {
-                obs.putString(ObservationStore.UPLOAD_BLOCKED, fp, windowId)
+                authRefusedNow(context, obs, windowId, token, now)
                 true
             }
             is ObservationApi.Answer.Gone -> {

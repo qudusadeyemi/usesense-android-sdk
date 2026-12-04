@@ -129,7 +129,13 @@ internal class ObservationStore(
         const val LAST_UPLOAD = "last_upload_ms"
         const val NEXT_UPLOAD = "next_upload_ms"
         const val UPLOAD_FAILURES = "upload_failures"
+        /** The fingerprint of a token the server answered 401 to (never the token itself). */
         const val UPLOAD_BLOCKED = "upload_blocked"
+        /** When that token was first refused, and how many 401s in a row since. */
+        const val AUTH_HALTED_AT = "auth_halted_at_ms"
+        const val AUTH_REFUSALS = "auth_refusals"
+        /** When the refused token is tried again (0: at once). */
+        const val AUTH_RETRY_AT = "auth_retry_at_ms"
         const val LAST_FIX = "last_fix_ms"
         const val LAST_WAKE = "last_wake_ms"
         const val ACTIVITY = "activity"

@@ -683,6 +683,101 @@ class ObservationRuntimeTest {
         assertEquals(0, ObservationQueue.shared(app).depth(W))
     }
 
+    private fun unauthorized() = MockResponse().setResponseCode(401).setBody("""{"error":"x","code":"token_invalid"}""")
+
+    @Test
+    fun `a 401 is not final - the same token is tried after 15 min, 1 h, 6 h, then daily, with the queue kept`() = runBlocking {
+        queuedAndUpload(unauthorized())
+        val obs = ObservationStore(app)
+        val haltedAt = now
+        assertEquals(1, obs.int(ObservationStore.AUTH_REFUSALS, W))
+        assertEquals(haltedAt, obs.long(ObservationStore.AUTH_HALTED_AT, W))
+        assertEquals("the retry is scheduled through WorkManager", W to 15 * 60_000L, scheduler.uploads.last())
+        for ((i, wait) in listOf(3_600_000L, 6 * 3_600_000L, 24 * 3_600_000L, 24 * 3_600_000L).withIndex()) {
+            now += 60_000L
+            AddressObservation.upload(app, W)
+            assertEquals("nothing is sent before the retry is due", i + 1, server.requestCount)
+            now = obs.long(ObservationStore.AUTH_RETRY_AT, W)
+            server.enqueue(unauthorized())
+            AddressObservation.upload(app, W)
+            assertEquals("Bearer obs_secret", server.takeRequest().getHeader("Authorization"))
+            assertEquals(i + 2, obs.int(ObservationStore.AUTH_REFUSALS, W))
+            assertEquals(W to wait, scheduler.uploads.last())
+        }
+        assertEquals("halted_at stays the first refusal", haltedAt, obs.long(ObservationStore.AUTH_HALTED_AT, W))
+        assertEquals("the readings stay queued throughout", 1, ObservationQueue.shared(app).depth(W))
+    }
+
+    @Test
+    fun `a retry that succeeds clears the hold and token_refused, and uploads the queue`() = runBlocking {
+        queuedAndUpload(unauthorized())
+        assertEquals("token_refused", AddressCheck.status(app)!!.notWorkingReason)
+        now = ObservationStore(app).long(ObservationStore.AUTH_RETRY_AT, W)
+        server.enqueue(envelope())
+        AddressObservation.upload(app, W)
+        assertEquals("Bearer obs_secret", server.takeRequest().getHeader("Authorization"))
+        assertEquals(0, ObservationQueue.shared(app).depth(W))
+        assertNull(AddressCheck.status(app)!!.notWorkingReason)
+        val obs = ObservationStore(app)
+        assertEquals(0, obs.int(ObservationStore.AUTH_REFUSALS, W))
+        assertEquals(0L, obs.long(ObservationStore.AUTH_HALTED_AT, W))
+        assertNull(obs.string(ObservationStore.UPLOAD_BLOCKED, W))
+    }
+
+    @Test
+    fun `every app start tries a refused token once at once`() = runBlocking {
+        queuedAndUpload(unauthorized())
+        now += 2 * 60_000L
+        scheduler.uploads.clear()
+        AddressObservation.restoreAll(app, "launch")
+        assertEquals(0L, ObservationStore(app).long(ObservationStore.AUTH_RETRY_AT, W))
+        assertTrue(W to 0L in scheduler.uploads)
+        assertTrue(W to "launch" in scheduler.heartbeats)
+        server.enqueue(envelope())
+        AddressObservation.upload(app, W)
+        assertEquals(2, server.requestCount)
+        assertEquals(0, ObservationQueue.shared(app).depth(W))
+        assertNull(AddressObservation.notWorkingReason(app, W))
+    }
+
+    @Test
+    fun `a heartbeat 401 holds too, and the periodic heartbeat retries once due and clears it`() = runBlocking {
+        AddressObservation.begin(app, window(), setupTest = false)
+        server.enqueue(unauthorized())
+        assertTrue(AddressObservation.heartbeat(app, W, "launch"))
+        assertEquals("token_refused", AddressObservation.notWorkingReason(app, W))
+        now += 2 * 60_000L
+        assertTrue(AddressObservation.heartbeat(app, W, "periodic"))
+        assertEquals("held: nothing sent", 1, server.requestCount)
+        now = ObservationStore(app).long(ObservationStore.AUTH_RETRY_AT, W)
+        server.enqueue(envelope())
+        assertTrue(AddressObservation.heartbeat(app, W, "periodic"))
+        assertEquals(2, server.requestCount)
+        assertNull(AddressObservation.notWorkingReason(app, W))
+    }
+
+    @Test
+    fun `no retry is scheduled past the token's expiry, and the queue stays for a new token`() = runBlocking {
+        now = System.currentTimeMillis()
+        nowNanos = 9_000_000_000_000L
+        AddressStore(app).saveToken(AddressToken("obs_secret", W, null, now + 10 * 60_000L, server.url("/").toString().trimEnd('/'), AddressToken.OBSERVATION))
+        queuedAndUpload(unauthorized())
+        assertTrue("the 15 minute retry would be after expiry", scheduler.uploads.none { it.second == 15 * 60_000L })
+        now += 20 * 60_000L
+        AddressObservation.upload(app, W)
+        assertEquals(1, server.requestCount)
+        assertEquals(1, ObservationQueue.shared(app).depth(W))
+    }
+
+    @Test
+    fun `the retry waits follow the schedule`() {
+        assertEquals(15 * 60_000L, AddressObservation.authRetryMs(1))
+        assertEquals(3_600_000L, AddressObservation.authRetryMs(2))
+        assertEquals(6 * 3_600_000L, AddressObservation.authRetryMs(3))
+        assertEquals(24 * 3_600_000L, AddressObservation.authRetryMs(4))
+        assertEquals(24 * 3_600_000L, AddressObservation.authRetryMs(40))
+    }
+
     @Test
     fun `410 stops the window and deletes its queue without uploading`() = runBlocking {
         queuedAndUpload(MockResponse().setResponseCode(410).setBody("""{"error":"x","code":"window_ended"}"""))

@@ -119,6 +119,7 @@ object AddressCheck {
             nextAction = progress?.optStringOrNull("next_action"),
             endsAtMs = window?.endsAtMs?.takeIf { it > 0 } ?: progress?.optLong("ends_at_ms", 0L)?.takeIf { it > 0 },
             queuedBursts = runCatching { ObservationQueue.shared(context).depth(w) }.getOrDefault(0),
+            notWorkingReason = runCatching { AddressObservation.notWorkingReason(context, w, System.currentTimeMillis()) }.getOrNull(),
         )
     }
 
@@ -264,6 +265,14 @@ data class ObservationStatus(
     val endsAtMs: Long?,
     /** Bursts waiting to be uploaded. */
     val queuedBursts: Int,
+    /**
+     * Why the phone is not sending what it collects, when it is not, or
+     * null. `token_refused`: the server answered 401 to this phone's token.
+     * The readings stay queued and the phone tries again after 15 minutes,
+     * 1 hour, 6 hours, then daily and at every app start, until the token
+     * expires; opening a new reminder link gives it a new token at once.
+     */
+    val notWorkingReason: String? = null,
 )
 
 /** Told when the screen [AddressCheck.open] showed is closed. */
