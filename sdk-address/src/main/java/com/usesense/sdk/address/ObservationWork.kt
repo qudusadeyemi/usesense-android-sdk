@@ -266,7 +266,11 @@ internal class ObservationBootReceiver : BroadcastReceiver() {
             }
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, ACTION_QUICKBOOT -> {
                 val app = context.applicationContext
-                OffMain.run(this) { AddressObservation.restoreAll(app, reason = "boot") }
+                OffMain.run(this) {
+                    AddressObservation.restoreAll(app, reason = "boot")
+                    // Alarms do not survive a reboot: the reminders still to come (check-in slots included) are set again.
+                    if (AddressStore.hasScheduled(app)) runCatching { AddressNotifications.reschedule(app, AddressStore(app)) }
+                }
             }
         }
     }

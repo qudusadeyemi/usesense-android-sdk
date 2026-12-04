@@ -291,7 +291,22 @@ internal data class ProgressView(
      * is next and the server offers the scan to this phone; null means photos only.
      */
     val doorScan: com.usesense.sdk.flows.DoorScanBlock? = null,
+    /**
+     * `next_action.upcoming_slots` when the next action is a check-in: every
+     * check-in slot still to end on the window's remaining dates, sorted, at
+     * most 14. Empty when an older server sent none ([checkInSlots] then
+     * falls back to `opens_at`/`closes_at`).
+     */
+    val upcomingSlots: List<CheckInSlot> = emptyList(),
 ) {
+    /** The check-in slots to remind at: [upcomingSlots], else the single next slot, else none. */
+    fun checkInSlots(): List<CheckInSlot> = when {
+        nextAction != "check_in" -> emptyList()
+        upcomingSlots.isNotEmpty() -> upcomingSlots
+        nextOpensAtMs > 0L -> listOf(CheckInSlot(nextOpensAtMs, nextClosesAtMs))
+        else -> emptyList()
+    }
+
     /** "Ikeja, Lagos": whose address this check is about, in short (A3, R12). Null when the server sent none. */
     fun place(): String? = listOfNotNull(subjectArea, subjectRegion).joinToString(", ").ifBlank { null }
 
@@ -350,7 +365,26 @@ internal data class ProgressView(
                 subjectRegion = o.optJSONObject("subject_address")?.optStringOrNull("region"),
                 operatorName = o.optStringOrNull("operator_name"),
                 doorScan = if (next?.optString("kind", "") == "door_capture") com.usesense.sdk.flows.DoorScan.decodeBlock(next.optJSONObject("scan")) else null,
+                upcomingSlots = if (next?.optString("kind", "") == "check_in") CheckInSlot.decodeList(next.optJSONArray("upcoming_slots")) else emptyList(),
             )
+        }
+    }
+}
+
+/** One check-in slot of `next_action.upcoming_slots`, UTC milliseconds (closes 0: not known). */
+internal data class CheckInSlot(val opensAtMs: Long, val closesAtMs: Long) {
+    companion object {
+        /** At most this many are read, as the server sends. */
+        const val MAX = 14
+
+        /** The slots of [arr], those without a readable `opens_at` left out, sorted by opening. */
+        fun decodeList(arr: JSONArray?): List<CheckInSlot> {
+            if (arr == null) return emptyList()
+            return (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val opens = o.optStringOrNull("opens_at")?.let(::parseIso) ?: return@mapNotNull null
+                CheckInSlot(opens, o.optStringOrNull("closes_at")?.let(::parseIso) ?: 0L)
+            }.sortedBy { it.opensAtMs }.take(MAX)
         }
     }
 }

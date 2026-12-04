@@ -84,6 +84,8 @@ object AddressCheck {
         stopScope.launch {
             runCatching { AddressObservation.restoreAll(app, reason = "launch") }
                 .onFailure { runCatching { android.util.Log.w("AddressCheck", "configure: observation not restored (${it.javaClass.simpleName})") } }
+            // Alarms do not survive a reboot: the reminders still to come are set again.
+            if (AddressStore.hasScheduled(app)) runCatching { AddressNotifications.reschedule(app, AddressStore(app)) }
         }
     }
 

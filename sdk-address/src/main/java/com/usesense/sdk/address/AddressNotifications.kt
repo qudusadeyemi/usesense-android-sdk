@@ -100,12 +100,20 @@ internal object AddressNotifications {
      */
     fun quietUntil(prompt: LocalPrompt, nowMs: Long, zone: java.time.ZoneId = zoneOf(prompt)): Long? {
         if (prompt.template in QUIET_EXEMPT) return null
-        val local = java.time.Instant.ofEpochMilli(nowMs).atZone(zone)
+        return quietEnd(nowMs, zone)
+    }
+
+    /** When [atMs] falls in the quiet hours in [zone], the time they end (07:00); otherwise null. */
+    fun quietEnd(atMs: Long, zone: java.time.ZoneId): Long? {
+        val local = java.time.Instant.ofEpochMilli(atMs).atZone(zone)
         val minutes = local.hour * 60 + local.minute
         if (minutes in QUIET_END_MIN until QUIET_START_MIN) return null
         val day = if (minutes >= QUIET_START_MIN) local.toLocalDate().plusDays(1) else local.toLocalDate()
         return java.time.ZonedDateTime.of(day, java.time.LocalTime.of(7, 0), zone).toInstant().toEpochMilli()
     }
+
+    /** NT-4 for a time the device plans: [atMs], or 07:00 when it falls inside 21:00 to 07:00 in [zone]. */
+    fun outsideQuietHours(atMs: Long, zone: java.time.ZoneId): Long = quietEnd(atMs, zone) ?: atMs
 
     /** What the alarm does when a scheduled reminder comes due (A4). */
     sealed class Fire {
@@ -145,6 +153,24 @@ internal object AddressNotifications {
             }
         }
         store.saveScheduled(keep.filter { plan(it, nowMs) == Plan.SCHEDULE })
+    }
+
+    /**
+     * Replaces the reminders the device planned for [windowId] (ids starting
+     * with [idPrefix]) with [planned]: the old ones not planned again lose
+     * their alarms, the rest are set (by id, so one planned again is not
+     * doubled). Other windows' reminders, the server's prompts, and this
+     * window's other reminders stay as they are.
+     */
+    fun replaceWindowReminders(context: Context, store: AddressStore, windowId: String, idPrefix: String, planned: List<LocalPrompt>, nowMs: Long = System.currentTimeMillis()) {
+        val ids = planned.map { it.id }.toSet()
+        val all = store.scheduled()
+        val stale = all.filter { it.windowId == windowId && it.id.startsWith(idPrefix) && it.id !in ids }
+        if (stale.isNotEmpty()) {
+            stale.forEach { cancelAlarm(context, it.id) }
+            store.saveScheduled(all - stale.toSet())
+        }
+        schedule(context, store, planned, nowMs)
     }
 
     /**

@@ -361,6 +361,11 @@ internal class AddressStore(
         /** Tests only: Robolectric has no AndroidKeyStore. */
         @Volatile internal var boxOverride: SecretBox? = null
 
+        /** True when reminders are kept: cheap (no Keystore), so an app without any returns at once. */
+        @JvmStatic
+        fun hasScheduled(context: Context): Boolean =
+            context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).contains(KEY_SCHEDULED)
+
         const val PREFS = "com.usesense.address"
         /** One token, as an earlier build kept it; read once and moved to [KEY_TOKENS]. */
         private const val KEY_TOKEN = "token"

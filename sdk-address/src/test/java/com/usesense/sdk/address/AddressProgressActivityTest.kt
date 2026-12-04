@@ -420,6 +420,51 @@ class AddressProgressActivityTest {
         return controller
     }
 
+    /** Check-in slots from tomorrow at 18:00 to 21:00 on the phone's clock, one a day. */
+    private fun upcoming(days: IntRange): Pair<String, List<Long>> {
+        val zone = java.time.ZoneId.systemDefault()
+        val base = java.time.LocalDate.now(zone).plusDays(1)
+        val opens = days.map { java.time.ZonedDateTime.of(base.plusDays(it.toLong()), java.time.LocalTime.of(18, 0), zone).toInstant().toEpochMilli() }
+        val json = opens.joinToString(",", "[", "]") {
+            """{"opens_at":"${java.time.Instant.ofEpochMilli(it)}","closes_at":"${java.time.Instant.ofEpochMilli(it + 3 * 3_600_000L)}"}"""
+        }
+        return json to opens
+    }
+
+    private fun checkInSlotReminders() = AddressStore(app).scheduled().filter { it.template == "NT-CHECKIN-SLOT" && it.windowId == "win_1" }
+
+    @Test
+    fun `progress schedules a reminder for every upcoming check-in slot (NT-CHECKIN-SLOT)`() {
+        val (slots, opens) = upcoming(0..2)
+        progress = progress.replace(""""next_action":{"kind":"none"}""", """"next_action":{"kind":"check_in","available_now":false,"upcoming_slots":$slots}""")
+        val a = launch("acmebank://prompt?n=n1&w=win_1&code=abcDEF123456")
+        waitFor("the reminders") { checkInSlotReminders().size == 3 }
+        assertEquals(opens, checkInSlotReminders().map { it.dueAtMs }.sorted())
+        assertEquals(3, checkInSlotReminders().map { it.id }.toSet().size)
+        assertNotNull(a)
+    }
+
+    @Test
+    fun `a check-in just sent plans the reminders again from the progress read after it`() {
+        val (slots, _) = upcoming(0..2)
+        progress = progress.replace(""""next_action":{"kind":"none"}""", """"next_action":{"kind":"check_in","available_now":true,"upcoming_slots":$slots}""")
+        val intent = Intent(app, AddressProgressActivity::class.java)
+            .putExtra(AddressProgressActivity.EXTRA_API, api())
+            .putExtra(AddressProgressActivity.EXTRA_LINK, "acmebank://prompt?n=n1&w=win_1&code=abcDEF123456")
+        val controller = Robolectric.buildActivity(AddressProgressActivity::class.java, intent).setup()
+        waitFor("the reminders") { checkInSlotReminders().size == 3 }
+        // After this check-in the server lists one slot fewer.
+        val (fewer, left) = upcoming(1..2)
+        progress = progress.replace(slots, fewer)
+        AddressProgressActivity::class.java.getDeclaredMethod("startCheckIn").apply { isAccessible = true }.invoke(controller.get())
+        waitFor("the face capture") { com.usesense.sdk.ui.CaptureLaunchProbe.all().isNotEmpty() }
+        com.usesense.sdk.ui.CaptureLaunchProbe.all().single().callback!!
+            .onSuccess(com.usesense.sdk.UseSenseResult("ses_1", "enrollment", null, "APPROVE", "t"))
+        waitFor("the answer") { controller.get().state().checkInResult != null }
+        waitFor("the reminders planned again") { checkInSlotReminders().size == 2 }
+        assertEquals(left, checkInSlotReminders().map { it.dueAtMs }.sorted())
+    }
+
     @Test
     fun `an out-of-run check-in runs the selfie in the window's environment, never AUTO (A15)`() {
         val controller = startOutOfRunCheckIn()

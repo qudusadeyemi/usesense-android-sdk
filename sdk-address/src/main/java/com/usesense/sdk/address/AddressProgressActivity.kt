@@ -1538,6 +1538,9 @@ internal class AddressProgressActivity : ComponentActivity() {
                     return
                 }
                 AddressNotifications.schedule(app, store, LocalPrompt.decodeList(body, now, window))
+                // NT-CHECKIN-SLOT is scheduled on the device: one reminder per slot still to come, in place of
+                // this window's earlier ones (a check-in just sent reads progress again, so they follow it).
+                state.progress?.let { p -> runCatching { CheckInReminders.apply(app, store, window, p, token.expiresAtMs, now) } }
                 // A4: the reminders waiting for this phone, handed out once each.
                 val prompts = withContext(Dispatchers.IO) { runCatching { client.prompts(token) }.getOrNull() }
                 prompts?.let { AddressNotifications.schedule(app, store, LocalPrompt.decodeList(it, now, window)) }

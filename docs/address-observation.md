@@ -36,7 +36,7 @@ class App : Application() {
 The rest of the API:
 
 ```kotlin
-AddressCheck.status(context): ObservationStatus?      // window id, route, health, units, next action (no network call)
+AddressCheck.status(context): ObservationStatus?      // window id, route, health, units, next action, notWorkingReason (no network call)
 AddressCheck.open(activity) { status -> ... }         // the progress screen; check-in and door capture start from it
 AddressCheck.handleNotification(intent): Boolean      // a tap on one of the module's notifications, routed by your app
 AddressCheck.stop(context)                            // the person or your app stops the check (returns at once)
@@ -194,3 +194,20 @@ sent as `unannounced_slot_start`. The module then sets a reminder at the start o
 unannounced check-in, in a run or from its notification, a 20-minute countdown starts; reopening it does not start
 the 20 minutes again, the countdown never runs past the check-in's own expiry, and a check-in can be started only
 while it runs.
+
+## 9. Check-in reminders and a refused token
+
+Check-in reminders (NT-CHECKIN-SLOT) are set on the phone, not sent by the server. Each time the progress screen
+reads progress (and again after a check-in is sent), the module sets one reminder for every check-in slot still to
+come that the server lists in `next_action.upcoming_slots` (up to 14; an older server sends only the next slot). A
+reminder is at the slot's opening, moved to 07:00 when it falls between 21:00 and 07:00 Place time, and only when
+that is still before the slot closes and before the token expires. Planning again replaces only that window's
+check-in reminders; `AddressCheck.clear` removes every reminder. Reminders are inexact alarms, set again after a
+reboot or at the next `configure`. Nothing is shown without the notification permission, which the module asks for
+only from its own "Turn on reminders" offer on the progress screen.
+
+When the server answers 401 to the phone's token, the phone keeps every queued reading and keeps collecting, and
+tries the same token again after 15 minutes, 1 hour, 6 hours, then every 24 hours, and once at every app start,
+until the token expires. Any success clears it; a new token from a reminder link starts uploads again at once.
+Meanwhile `AddressCheck.status(context).notWorkingReason` is `token_refused`, so your app can say the check is not
+working.
