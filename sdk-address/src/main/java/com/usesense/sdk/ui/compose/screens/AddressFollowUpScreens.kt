@@ -12,6 +12,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.usesense.sdk.address.AddressCopy
+import com.usesense.sdk.address.AddressIllustrations
 import com.usesense.sdk.address.AddressDispute
 import com.usesense.sdk.address.DisputeState
 import com.usesense.sdk.flows.VisitCapture
@@ -85,6 +86,7 @@ internal fun VisitScreen(
     if (s.booked) {
         HaaScreen(
             screenKey = "visit_booked_${s.cancelled}",
+            illustration = AddressIllustrations.forVisit(changing = false),
             title = if (s.cancelled) copy.t("address.visit.change.cancelled") else copy.t("address.visit.booked_title"),
             primaryText = copy.t("address.visit.continue"),
             onPrimary = onContinue,
@@ -105,6 +107,7 @@ internal fun VisitScreen(
     }
     HaaScreen(
         screenKey = "visit_${cfg.rebooking}",
+        illustration = AddressIllustrations.forVisit(changing = false),
         title = if (cfg.rebooking) copy.t("address.visit.rebook_title") else copy.t("address.visit.title"),
         primaryText = if (s.wantsVisit || s.choice == null) copy.t("address.visit.submit") else copy.t("address.visit.submit_other"),
         onPrimary = onSubmit,

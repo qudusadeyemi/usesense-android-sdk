@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import com.usesense.sdk.address.AddressIllustrations
 import com.usesense.sdk.flows.DoorPhotoCapture
 import com.usesense.sdk.ui.compose.USType
 import java.io.File
@@ -78,6 +79,7 @@ internal fun CheckInScreen(
 ) {
     HaaScreen(
         screenKey = state.stage,
+        illustration = AddressIllustrations.forCheckIn(state.stage == CheckInScreenState.Stage.INTRO),
         title = when (state.stage) {
             CheckInScreenState.Stage.INTRO -> "Check in"
             CheckInScreenState.Stage.LOCATING -> "Checking where you are"
@@ -186,6 +188,7 @@ internal fun DoorCaptureScreen(state: DoorScreenState, actions: DoorScreenAction
 internal fun DoorScanScreen(state: DoorScanScreenState, actions: DoorScanActions) {
     HaaScreen(
         screenKey = state.stage,
+        illustration = AddressIllustrations.forDoor(state.stage == DoorScanScreenState.Stage.INTRO),
         title = when (state.stage) {
             DoorScanScreenState.Stage.CHECKING -> "Front of the place"
             DoorScanScreenState.Stage.INTRO -> "Scan the way to your door"
@@ -269,6 +272,7 @@ internal fun DoorPhotoScreen(state: DoorScreenState, actions: DoorScreenActions)
         DoorScreenState.Stage.CAMERA -> DoorCamera(state, actions)
         else -> HaaScreen(
             screenKey = state.stage,
+            illustration = AddressIllustrations.forDoor(state.stage == DoorScreenState.Stage.INTRO),
             title = when (state.stage) {
                 DoorScreenState.Stage.INTRO -> "Photos of the front"
                 DoorScreenState.Stage.REVIEW -> "Check your photos"

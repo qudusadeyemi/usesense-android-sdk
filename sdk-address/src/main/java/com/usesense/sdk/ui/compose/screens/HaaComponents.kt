@@ -60,6 +60,8 @@ import com.usesense.sdk.ui.compose.components.USScreenScaffold
  * primary button.
  *
  * [screenKey] changes when the screen does; the heading is focused then.
+ * [illustration] names a decorative illustration drawn above the heading
+ * (AddressIllustrations); null for none.
  */
 @Composable
 internal fun HaaScreen(
@@ -74,6 +76,7 @@ internal fun HaaScreen(
     onBack: (() -> Unit)? = null,
     secondaryText: String? = null,
     onSecondary: (() -> Unit)? = null,
+    illustration: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     UseSenseTheme {
@@ -113,6 +116,7 @@ internal fun HaaScreen(
                     )
                 }
                 Spacer(Modifier.height(4.dp))
+                if (illustration != null) AddressIllustration(illustration)
                 Text(
                     title,
                     style = USType.h2.copy(fontSize = 24.sp),

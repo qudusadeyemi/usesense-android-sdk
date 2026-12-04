@@ -26,6 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.usesense.sdk.address.AddressIllustrations
 import com.usesense.sdk.flows.AddressCapture
 import com.usesense.sdk.flows.AddressCaptureController
 import com.usesense.sdk.flows.AddressCaptureState
@@ -47,6 +48,7 @@ internal fun AddressCaptureScreen(controller: AddressCaptureController, displayN
     }
     HaaScreen(
         screenKey = s.stage,
+        illustration = AddressIllustrations.forAddressEntry(s.stage),
         title = titleFor(s),
         primaryText = primary,
         onPrimary = { controller.next() },

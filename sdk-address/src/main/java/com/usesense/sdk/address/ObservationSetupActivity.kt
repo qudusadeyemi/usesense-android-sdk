@@ -432,7 +432,7 @@ internal class ObservationSetupActivity : ComponentActivity() {
         val home = pending.config.profile != "shop"
         val error = ui.error
         if (error != null) {
-            HaaScreen(screenKey = "error", title = "Setting up your address check", primaryText = "Try again", onPrimary = { submit() }, busy = ui.busy) {
+            HaaScreen(screenKey = "error", illustration = AddressIllustrations.forSetup(ui.stage, failed = true), title = "Setting up your address check", primaryText = "Try again", onPrimary = { submit() }, busy = ui.busy) {
                 HaaBody(error)
             }
             return
@@ -440,6 +440,7 @@ internal class ObservationSetupActivity : ComponentActivity() {
         when (ui.stage) {
             SetupStage.EXPLAIN -> HaaScreen(
                 screenKey = ui.stage,
+                illustration = AddressIllustrations.forSetup(ui.stage),
                 title = ObservationCopy.headline(home),
                 primaryText = "Continue",
                 onPrimary = { agreeBackground() },
@@ -452,6 +453,7 @@ internal class ObservationSetupActivity : ComponentActivity() {
             }
             SetupStage.LOCATION -> HaaScreen(
                 screenKey = ui.stage,
+                illustration = AddressIllustrations.forSetup(ui.stage),
                 title = "Allow your location",
                 primaryText = "Continue",
                 onPrimary = { askLocation.launch(arrayOf(PermissionStates.FINE, PermissionStates.COARSE)) },
@@ -460,6 +462,7 @@ internal class ObservationSetupActivity : ComponentActivity() {
             }
             SetupStage.BACKGROUND -> HaaScreen(
                 screenKey = ui.stage,
+                illustration = AddressIllustrations.forSetup(ui.stage),
                 title = "Allow location all the time",
                 primaryText = if (Build.VERSION.SDK_INT >= 30) "Open settings" else "Continue",
                 onPrimary = { askBackground.launch(PermissionStates.BACKGROUND) },
@@ -468,6 +471,7 @@ internal class ObservationSetupActivity : ComponentActivity() {
             }
             SetupStage.ACTIVITY -> HaaScreen(
                 screenKey = ui.stage,
+                illustration = AddressIllustrations.forSetup(ui.stage),
                 title = "Allow physical activity?",
                 primaryText = "Allow",
                 onPrimary = { agreeActivity() },
@@ -482,6 +486,7 @@ internal class ObservationSetupActivity : ComponentActivity() {
             }
             SetupStage.NOTIFICATIONS -> HaaScreen(
                 screenKey = ui.stage,
+                illustration = AddressIllustrations.forSetup(ui.stage),
                 title = "Turn on reminders?",
                 primaryText = "Turn on",
                 // Offered only on Android 13 and later (AddressNotifications.canAsk).
@@ -497,6 +502,7 @@ internal class ObservationSetupActivity : ComponentActivity() {
                 val selected = ui.slot ?: UnannouncedCheckIn.preselected(options)
                 HaaScreen(
                     screenKey = ui.stage,
+                    illustration = AddressIllustrations.forSetup(ui.stage),
                     title = "Choose a time you are usually ${if (home) "at home" else "at your shop"}",
                     primaryText = "Continue",
                     onPrimary = { confirmSlot() },
@@ -513,11 +519,12 @@ internal class ObservationSetupActivity : ComponentActivity() {
                     }
                 }
             }
-            SetupStage.SUBMIT -> HaaScreen(screenKey = ui.stage, title = "Setting up your address check", primaryText = null, onPrimary = {}) {
+            SetupStage.SUBMIT -> HaaScreen(screenKey = ui.stage, illustration = AddressIllustrations.forSetup(ui.stage), title = "Setting up your address check", primaryText = null, onPrimary = {}) {
                 HaaStatus("Setting up")
             }
             SetupStage.BATTERY -> HaaScreen(
                 screenKey = ui.stage,
+                illustration = AddressIllustrations.forSetup(ui.stage),
                 title = "Keep it working overnight",
                 primaryText = "Done",
                 onPrimary = { leaveBattery("walkthrough_done") },
@@ -533,15 +540,15 @@ internal class ObservationSetupActivity : ComponentActivity() {
                     Spacer(Modifier.height(6.dp))
                 }
             }
-            SetupStage.TEST -> HaaScreen(screenKey = ui.stage, title = "You're all set", primaryText = "Done", onPrimary = { advance() }) {
+            SetupStage.TEST -> HaaScreen(screenKey = ui.stage, illustration = AddressIllustrations.forSetup(ui.stage), title = "You're all set", primaryText = "Done", onPrimary = { advance() }) {
                 HaaBody(ObservationCopy.testDone(home))
                 Spacer(Modifier.height(8.dp))
                 HaaBody(ObservationCopy.howToStop())
             }
-            SetupStage.CHECK_IN_ROUTE -> HaaScreen(screenKey = ui.stage, title = "Check in instead", primaryText = "Done", onPrimary = { advance() }) {
+            SetupStage.CHECK_IN_ROUTE -> HaaScreen(screenKey = ui.stage, illustration = AddressIllustrations.forSetup(ui.stage), title = "Check in instead", primaryText = "Done", onPrimary = { advance() }) {
                 ObservationCopy.checkInRoute(home).forEach { HaaBody(it); Spacer(Modifier.height(8.dp)) }
             }
-            SetupStage.DONE -> HaaScreen(screenKey = ui.stage, title = "Done", primaryText = null, onPrimary = {}) {}
+            SetupStage.DONE -> HaaScreen(screenKey = ui.stage, illustration = AddressIllustrations.forSetup(ui.stage), title = "Done", primaryText = null, onPrimary = {}) {}
         }
     }
 

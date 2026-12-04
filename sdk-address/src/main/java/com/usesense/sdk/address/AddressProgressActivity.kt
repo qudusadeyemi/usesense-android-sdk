@@ -795,6 +795,7 @@ internal class AddressProgressActivity : ComponentActivity() {
         }
         com.usesense.sdk.ui.compose.screens.HaaScreen(
             screenKey = "claim_document",
+            illustration = AddressIllustrations.BILL,
             title = copy.t("address.document.title"),
             primaryText = copy.t("address.document.camera"),
             onPrimary = { documentStart(camera = true) },
@@ -1142,6 +1143,13 @@ internal class AddressProgressActivity : ComponentActivity() {
         }
         HaaScreen(
             screenKey = Triple(state.showCollected, state.loading, state.error),
+            illustration = AddressIllustrations.forProgress(
+                error = state.error != null,
+                showCollected = state.showCollected,
+                hasProgress = p != null,
+                ended = p?.state == "ended",
+                loading = state.loading,
+            ),
             title = title,
             primaryText = when {
                 state.showCollected -> "Back to progress"
