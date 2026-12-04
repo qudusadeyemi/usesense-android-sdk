@@ -1,14 +1,13 @@
 package com.usesense.sdk.address
 
-import android.graphics.Path
-import androidx.core.graphics.PathParser
-import java.util.concurrent.ConcurrentHashMap
+import com.usesense.sdk.ui.illustration.UseSenseIllustrationLayer
 
 /**
- * The Human at Address illustrations: which page shows which, and the parsed
- * paths. The art itself is [AddressIllustrationData] (generated; never edit
- * it by hand). Pages pass a name from here to HaaScreen's `illustration`;
- * camera, map and live-capture surfaces show none.
+ * The Human at Address illustrations: their names and which page shows
+ * which. The art itself is [AddressIllustrationData] (generated; never edit
+ * it by hand); the core renderer (com.usesense.sdk.ui.illustration) parses,
+ * sizes, tints and draws it. Pages pass a name from here to HaaScreen's
+ * `illustration`; camera, map and live-capture surfaces show none.
  */
 internal object AddressIllustrations {
     const val ADDRESS = "address"
@@ -37,30 +36,8 @@ internal object AddressIllustrations {
         SETTING_UP, ALL_SET, CHECK_IN_INSTEAD, CHECK_IN, DOOR, BILL, VISIT, PROGRESS, ENDED, ERROR,
     )
 
-    /** A layer with its path parsed once. */
-    class Parsed(val path: Path, val layer: AddressIllustrationLayer)
-
-    private val cache = ConcurrentHashMap<String, List<Parsed>>()
-
-    /** The parsed layers of [name], cached; null for a name the data does not have. */
-    fun layers(name: String): List<Parsed>? {
-        cache[name]?.let { return it }
-        val layers = AddressIllustrationData.all[name] ?: return null
-        val parsed = layers.map { Parsed(PathParser.createPathFromPathData(it.d), it) }
-        return cache.putIfAbsent(name, parsed) ?: parsed
-    }
-
-    /**
-     * How tall the illustration is drawn (dp), or 0 to leave it out: full size
-     * on a normal phone, smaller on a short screen or with large text, and
-     * none when space is tight, so the text and buttons never lose room to it.
-     * The page scrolls above a pinned button, so this is about crowding only.
-     */
-    fun heightDp(screenHeightDp: Int, fontScale: Float): Int = when {
-        screenHeightDp < 480 || fontScale >= 1.75f -> 0
-        screenHeightDp < 640 || fontScale >= 1.3f -> 100
-        else -> 150
-    }
+    /** The address art for [name], or null when there is none; drawn by the core renderer. */
+    fun layers(name: String?): List<UseSenseIllustrationLayer>? = name?.let { AddressIllustrationData.all[it] }
 
     // ── Page mapping ─────────────────────────────────────────────────────────
 

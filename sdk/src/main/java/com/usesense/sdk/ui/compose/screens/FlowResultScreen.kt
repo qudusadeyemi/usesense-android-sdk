@@ -25,6 +25,9 @@ import com.usesense.sdk.ui.compose.components.USButtonVariant
 import com.usesense.sdk.ui.compose.components.USResultIcon
 import com.usesense.sdk.ui.compose.components.USResultKind
 import com.usesense.sdk.ui.compose.components.USScreenScaffold
+import com.usesense.sdk.ui.illustration.UseSenseIllustration
+import com.usesense.sdk.ui.illustration.CoreIllustrationPages
+import com.usesense.sdk.ui.illustration.rememberUseSenseIllustrationHeight
 
 enum class FlowResultKind { Success, Review, NotVerified }
 
@@ -104,10 +107,14 @@ fun FlowResultScreen(
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.size(104.dp),
                     )
+                    Spacer(Modifier.height(16.dp))
+                } else if (rememberUseSenseIllustrationHeight() > 0) {
+                    // Our art is the default; a brand's icons.* image above wins.
+                    UseSenseIllustration(CoreIllustrationPages.forResult(kind), bottomGap = 16.dp)
                 } else {
                     USResultIcon(iconKind)
+                    Spacer(Modifier.height(16.dp))
                 }
-                Spacer(Modifier.height(16.dp))
                 Text(title, style = USType.h2.copy(fontSize = 24.sp), color = colors.foreground, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(8.dp))
                 Text(

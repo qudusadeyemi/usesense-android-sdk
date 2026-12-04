@@ -95,6 +95,9 @@ import com.usesense.sdk.ui.theme.CaptureTheme
 import com.usesense.sdk.ui.theme.CoverDrawable
 import kotlinx.coroutines.*
 import java.util.concurrent.Executors
+import com.usesense.sdk.ui.illustration.CoreIllustrationPages
+import com.usesense.sdk.ui.illustration.UseSenseIllustrationView
+import com.usesense.sdk.ui.illustration.UseSenseIllustrations
 
 /**
  * The capture screen: unified UI for all verification flows (Sections 10-12).
@@ -384,6 +387,16 @@ internal class HostedCaptureFragment : Fragment() {
     private lateinit var actionSheetPrimary: TextView
     private lateinit var pageView: ScrollView
     private lateinit var pageIcon: StrokeIconView
+
+    // Illustrations above the titles (com.usesense.sdk.ui.illustration). Each
+    // takes its icon's place when it is drawn; the icon shows when space is tight.
+    private lateinit var pageArt: UseSenseIllustrationView
+    private lateinit var actionSheetArt: UseSenseIllustrationView
+    private lateinit var introArt: UseSenseIllustrationView
+    private lateinit var permissionArt: UseSenseIllustrationView
+    private lateinit var errorArt: UseSenseIllustrationView
+    private lateinit var resultArt: UseSenseIllustrationView
+    private lateinit var loadingArt: UseSenseIllustrationView
     private lateinit var pageTitle: TextView
     private lateinit var pageBody: TextView
     private lateinit var pageTips: LinearLayout
@@ -846,6 +859,13 @@ internal class HostedCaptureFragment : Fragment() {
         actionSheetPrimary = findViewById(R.id.hostedActionSheetPrimary)
         pageView = findViewById(R.id.hostedPage)
         pageIcon = findViewById(R.id.hostedPageIcon)
+        pageArt = findViewById(R.id.hostedPageArt)
+        actionSheetArt = findViewById<UseSenseIllustrationView>(R.id.hostedActionSheetArt).apply { maxHeightDp = 100 }
+        introArt = findViewById(R.id.introArt)
+        permissionArt = findViewById(R.id.permissionArt)
+        errorArt = findViewById(R.id.errorArt)
+        resultArt = findViewById<UseSenseIllustrationView>(R.id.resultArt).apply { maxHeightDp = 120 }
+        loadingArt = findViewById(R.id.loadingArt)
         pageTitle = findViewById(R.id.hostedPageTitle)
         pageBody = findViewById(R.id.hostedPageBody)
         pageTips = findViewById(R.id.hostedPageTips)
@@ -982,6 +1002,10 @@ internal class HostedCaptureFragment : Fragment() {
             }
         }
 
+        // Illustrations take the theme's colours (the sheet and the result card sit on the surface colour).
+        listOf(pageArt, introArt, permissionArt, errorArt, loadingArt).forEach { tintArt(it, surface = false) }
+        listOf(actionSheetArt, resultArt).forEach { tintArt(it, surface = true) }
+
         // Icon tiles on the intro / review screens and the white error and result screens.
         listOf(introIconCircle, actionReviewIconCircle).forEach {
             it.background = styler.rounded(t.toneTile(CaptureTheme.Tone.PRIMARY), styler.dp(t.shape.tileRadiusDp))
@@ -1117,6 +1141,7 @@ internal class HostedCaptureFragment : Fragment() {
     private fun showIntroduction() {
         introHeadline.text = orgText(R.string.usesense_intro_title, R.string.usesense_intro_title_generic)
         introDescription.text = getString(R.string.usesense_intro_body)
+        showArt(introArt, UseSenseIllustrations.WELCOME, replaces = introIconCircle)
 
         introGetStartedButton.setOnClickListener {
             mainScope.launch { initAndStartCapture() }
@@ -1218,6 +1243,8 @@ internal class HostedCaptureFragment : Fragment() {
     private suspend fun initAndStartCapture(resuming: Boolean = false) {
         setStep(PageStep.LOADING)
         loadingText.text = cs(R.string.usesense_getting_ready)
+        tintArt(loadingArt, surface = false)
+        loadingArt.setIllustration(UseSenseIllustrations.GETTING_READY)
 
         try {
             val config = launch.config
@@ -1503,6 +1530,7 @@ internal class HostedCaptureFragment : Fragment() {
             permissionTitle.text = getString(R.string.usesense_camera_permission_title)
             permissionMessage.text = getString(R.string.usesense_camera_permission_message)
         }
+        showArt(permissionArt, CoreIllustrationPages.forPermission(microphone = needsMic, cameraError = false), replaces = permissionIcon)
 
         setStep(PageStep.PERMISSION)
         permissionButton.setOnClickListener {
@@ -1524,6 +1552,7 @@ internal class HostedCaptureFragment : Fragment() {
         permissionTitle.text = getString(R.string.usesense_camera_error_title)
         permissionMessage.text = message
         permissionButton.text = getString(R.string.usesense_retry)
+        showArt(permissionArt, CoreIllustrationPages.forPermission(microphone = false, cameraError = true), replaces = permissionIcon)
 
         setStep(PageStep.PERMISSION)
         permissionButton.setOnClickListener {
@@ -1828,6 +1857,7 @@ internal class HostedCaptureFragment : Fragment() {
                 StrokeIconView.Icons.UPLOAD, CaptureTheme.Tone.WARNING,
                 cs(R.string.usesense_upload_failed_title), cs(R.string.usesense_upload_failed_body),
                 cs(R.string.usesense_page_try_again, com.usesense.sdk.ui.theme.CaptureCopyKeys.UPLOAD_RETRY),
+                CoreIllustrationPages.UPLOAD_FAILED,
             ) {}
             name == "leave" -> { showGuidance(cs(R.string.usesense_hint_hold_still), null); showLeaveDialog() }
             name == "inline_flash" || name == "inline_rmas" -> {
@@ -3097,19 +3127,21 @@ internal class HostedCaptureFragment : Fragment() {
         showActionSheet(
             icon, CaptureTheme.Tone.CHALLENGE,
             cs(R.string.usesense_xc_sheet_title), cs(ExtraCheckCopy.sheetBody(kind, steps)),
-            cs(R.string.usesense_xc_continue), onContinue,
+            cs(R.string.usesense_xc_continue), CoreIllustrationPages.forExtraCheck(kind), onContinue,
         )
     }
 
     /** The upload overlay with the action sheet in place of the upload sheet. */
     private fun showActionSheet(
-        icon: String, tone: CaptureTheme.Tone, title: String, body: String, button: String, onTap: () -> Unit,
+        icon: String, tone: CaptureTheme.Tone, title: String, body: String, button: String,
+        illustration: String? = null, onTap: () -> Unit,
     ) {
         setStep(PageStep.FINALIZING)
         handler.removeCallbacks(uploadBarTicker)
         uploadSheet.visibility = View.GONE
         actionSheet.visibility = View.VISIBLE
         styler.tile(actionSheetIcon, icon, tone)
+        showArt(actionSheetArt, illustration, replaces = actionSheetIcon, surface = true)
         actionSheetTitle.text = title
         actionSheetBody.text = body
         actionSheetPrimary.text = button
@@ -3221,7 +3253,7 @@ internal class HostedCaptureFragment : Fragment() {
         hideLeaveDialog()
         hideHelpDialog()
         styler.tile(pageIcon, spec.icon, spec.tone)
-        showIllustration(kind)
+        showIllustration(kind, spec.illustration)
         pageTitle.text = cs(spec.title, spec.titleKey)
         pageBody.text = cs(spec.body)
         pageTips.removeAllViews()
@@ -3263,7 +3295,7 @@ internal class HostedCaptureFragment : Fragment() {
      * `icons.success` / `review` / `notVerified` replace the icon tile on the
      * result pages (BRAND-v1 4.1); the tile shows until the image loads.
      */
-    private fun showIllustration(kind: PageKind) {
+    private fun showIllustration(kind: PageKind, art: String) {
         val icons = captureTheme.icons
         val url = when (kind) {
             PageKind.APPROVED -> icons?.success
@@ -3272,7 +3304,8 @@ internal class HostedCaptureFragment : Fragment() {
             else -> null
         }
         pageIllustration.visibility = View.GONE
-        pageIcon.visibility = View.VISIBLE
+        // Our art is the default; the brand's image replaces it once loaded.
+        showArt(pageArt, art, replaces = pageIcon)
         pageIllustration.tag = url
         if (url == null) return
         mainScope.launch {
@@ -3281,7 +3314,21 @@ internal class HostedCaptureFragment : Fragment() {
             pageIllustration.setImageBitmap(bitmap)
             pageIllustration.visibility = View.VISIBLE
             pageIcon.visibility = View.GONE
+            pageArt.visibility = View.GONE
         }
+    }
+
+    /** Colours an illustration from the capture theme: the page, or the surface for sheets and cards. */
+    private fun tintArt(art: UseSenseIllustrationView, surface: Boolean) {
+        val p = captureTheme.page
+        art.setColors(accent = p.primary, paper = if (surface) p.surface else p.background, ink = p.foreground, muted = p.muted, dark = captureTheme.isDark)
+    }
+
+    /** Shows [name] in [art] (null hides it) in place of [replaces], which shows when the art does not. */
+    private fun showArt(art: UseSenseIllustrationView, name: String?, replaces: View, surface: Boolean = false) {
+        tintArt(art, surface)
+        art.setIllustration(name)
+        replaces.visibility = if (art.visibility == View.VISIBLE) View.GONE else View.VISIBLE
     }
 
     /** From the camera to the upload: leaving now ends the verification. */
@@ -3318,6 +3365,7 @@ internal class HostedCaptureFragment : Fragment() {
                     StrokeIconView.Icons.UPLOAD, CaptureTheme.Tone.WARNING,
                     cs(R.string.usesense_upload_failed_title), cs(R.string.usesense_upload_failed_body),
                     cs(R.string.usesense_page_try_again, com.usesense.sdk.ui.theme.CaptureCopyKeys.UPLOAD_RETRY),
+                    CoreIllustrationPages.UPLOAD_FAILED,
                 ) {
                     pendingTerminalError = null
                     startFinalization(sess, recovery.phase)
@@ -3436,6 +3484,7 @@ internal class HostedCaptureFragment : Fragment() {
     private fun bindErrorScreen(error: UseSenseError?) {
         errorIcon.setImageResource(R.drawable.usesense_icon_error)
         tintTile(errorIconCircle, errorIcon, CaptureTheme.Tone.ERROR)
+        showArt(errorArt, CoreIllustrationPages.forError(error), replaces = errorIconCircle)
         val (title, body) = errorCopy(error)
         errorTitle.text = getString(title)
         errorMessage.text = getString(body)
@@ -3576,6 +3625,15 @@ internal class HostedCaptureFragment : Fragment() {
                 resultBody.text = getString(R.string.usesense_result_failed_body_unsuccessful)
             }
         }
+
+        // Our art in place of the icon, unless the brand set its own result images
+        // (those are shown on the full-screen pages; here the icon stays as before).
+        val brandArt = when (decision) {
+            UseSenseResult.DECISION_APPROVE -> captureTheme.icons?.success
+            UseSenseResult.DECISION_MANUAL_REVIEW -> captureTheme.icons?.review
+            else -> captureTheme.icons?.notVerified
+        }
+        showArt(resultArt, if (brandArt != null) null else CoreIllustrationPages.forDecision(decision), replaces = resultIconCircle, surface = true)
 
         // As iOS ResultView: one primary button (Continue / Done / Got It)
         // that hands the decision to the host, and "Try Again" on a reject.

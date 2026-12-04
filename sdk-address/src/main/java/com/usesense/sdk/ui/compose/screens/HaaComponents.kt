@@ -46,12 +46,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.usesense.sdk.address.AddressIllustrations
 import com.usesense.sdk.ui.compose.USType
 import com.usesense.sdk.ui.compose.UseSenseTheme
 import com.usesense.sdk.ui.compose.components.USButton
 import com.usesense.sdk.ui.compose.components.USButtonSize
 import com.usesense.sdk.ui.compose.components.USButtonVariant
 import com.usesense.sdk.ui.compose.components.USScreenScaffold
+import com.usesense.sdk.ui.illustration.UseSenseIllustration
 
 /**
  * The frame of every Human at Address screen: a heading that takes focus
@@ -116,7 +118,7 @@ internal fun HaaScreen(
                     )
                 }
                 Spacer(Modifier.height(4.dp))
-                if (illustration != null) AddressIllustration(illustration)
+                AddressIllustrations.layers(illustration)?.let { UseSenseIllustration(it) }
                 Text(
                     title,
                     style = USType.h2.copy(fontSize = 24.sp),

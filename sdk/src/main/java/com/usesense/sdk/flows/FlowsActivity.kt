@@ -66,6 +66,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import com.usesense.sdk.ui.illustration.CoreIllustrationPages
+import com.usesense.sdk.ui.illustration.UseSenseIllustrations
 
 /**
  * Drives a Flow Run end to end. One state machine; one of four surfaces
@@ -90,6 +92,10 @@ class FlowsActivity : ComponentActivity() {
      *  document upload. The message updates in place via loadingMessage. */
     private var loadingView: ComposeView? = null
     private val loadingMessage = mutableStateOf("Loading")
+
+    /** The loader's illustration: "getting ready", or the registry art while an ID number is looked up. */
+    private val spinnerIllustration = mutableStateOf<String?>(UseSenseIllustrations.GETTING_READY)
+    private var nextSpinnerIllustration: String? = null
     private lateinit var content: LinearLayout
     private var facePrimerView: ComposeView? = null
     private var documentChromeView: ComposeView? = null
@@ -607,6 +613,7 @@ class FlowsActivity : ComponentActivity() {
                     onContinue = { submitForm() },
                     title = text(c?.form?.title, "A few details"),
                     continueText = text(c?.buttons?.continueLabel, "Continue"),
+                    illustration = CoreIllustrationPages.forForm(fields.size),
                 )
             }
         }
@@ -673,6 +680,8 @@ class FlowsActivity : ComponentActivity() {
                         removeIdNumberChrome()
                         // Mirror the hosted page: advance({ id_type, [field]: value }).
                         val inputs = JSONObject().put("id_type", idType).put(field, value)
+                        // The wait that follows is the registry lookup.
+                        nextSpinnerIllustration = UseSenseIllustrations.REGISTRY
                         lifecycleScope.launch { advance(inputs) }
                     },
                     title = text(c?.idNumber?.title, "Select an option"),
@@ -1386,7 +1395,7 @@ class FlowsActivity : ComponentActivity() {
             visibility = View.GONE
             // SDK-init appearance only here (server branding may not have loaded
             // yet); the per-step surfaces re-resolve with server branding folded in.
-            themedContent { FlowLoadingScreen(title = loadingMessage.value, displayName = brandName(), logoUrl = brandLogo()) }
+            themedContent { FlowLoadingScreen(title = loadingMessage.value, displayName = brandName(), logoUrl = brandLogo(), illustration = spinnerIllustration.value) }
         }
         loadingView = loader
         root.addView(content, FrameLayout.LayoutParams(
@@ -1404,10 +1413,12 @@ class FlowsActivity : ComponentActivity() {
      *  title is used, honouring the merged-copy `loading.default` override. */
     private fun showSpinner(message: String? = null) {
         loadingMessage.value = message ?: text(mergedCopy()?.loading?.default, "Loading")
+        spinnerIllustration.value = nextSpinnerIllustration ?: UseSenseIllustrations.GETTING_READY
+        nextSpinnerIllustration = null
         // Re-theme on every show: the loader is built before the server's
         // branding arrives, so it used to stay DeepSense Blue for the whole run
         // (between steps too) while every other screen took the brand colour.
-        loadingView?.themedContent { FlowLoadingScreen(title = loadingMessage.value, displayName = brandName(), logoUrl = brandLogo()) }
+        loadingView?.themedContent { FlowLoadingScreen(title = loadingMessage.value, displayName = brandName(), logoUrl = brandLogo(), illustration = spinnerIllustration.value) }
         loadingView?.visibility = View.VISIBLE
     }
 

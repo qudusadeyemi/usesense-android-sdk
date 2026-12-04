@@ -57,6 +57,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import com.usesense.sdk.ui.illustration.UseSenseIllustration
+import com.usesense.sdk.ui.illustration.UseSenseIllustrations
 
 /**
  * Form surface state. Validation / coercion stays in the flow runner (single
@@ -114,6 +116,8 @@ fun FormScreen(
     brandColor: Color? = null,
     title: String = "A few details",
     continueText: String = "Continue",
+    /** A core illustration name (UseSenseIllustrations) above the title; null for none (a long form stays clear). */
+    illustration: String? = null,
 ) {
     UseSenseTheme {
         val colors = UseSenseTheme.colors
@@ -132,6 +136,7 @@ fun FormScreen(
         ) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                 Spacer(Modifier.height(4.dp))
+                if (illustration != null) UseSenseIllustration(illustration)
                 Text(title, style = USType.h2.copy(fontSize = 24.sp), color = colors.foreground)
                 state.statusLine?.let { status ->
                     Spacer(Modifier.height(14.dp))

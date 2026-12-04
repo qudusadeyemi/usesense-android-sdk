@@ -39,6 +39,11 @@ import com.usesense.sdk.ui.compose.components.USButton
 import com.usesense.sdk.ui.compose.components.USButtonSize
 import com.usesense.sdk.ui.compose.components.USButtonVariant
 import com.usesense.sdk.ui.compose.components.USScreenScaffold
+import com.usesense.sdk.ui.illustration.UseSenseIllustration
+import com.usesense.sdk.ui.illustration.UseSenseIllustrations
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Column
 
 /**
  * "Pick a document" — the document-type chooser, matching the hosted run page's
@@ -76,18 +81,22 @@ fun DocumentTypeSelectScreen(
                 )
             },
         ) {
-            Spacer(Modifier.height(4.dp))
-            Text(title, style = USType.h2.copy(fontSize = 24.sp), color = colors.foreground)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                body,
-                style = USType.body,
-                color = colors.mutedForeground,
-            )
-            Spacer(Modifier.height(24.dp))
-            documentTypes.forEachIndexed { i, type ->
-                if (i > 0) Spacer(Modifier.height(8.dp))
-                DocTypeRow(type, type == selected, brand, colors) { selected = type }
+            // Scrolls, so the illustration never pushes the choices under the pinned button.
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                Spacer(Modifier.height(4.dp))
+                UseSenseIllustration(UseSenseIllustrations.DOC_PICK)
+                Text(title, style = USType.h2.copy(fontSize = 24.sp), color = colors.foreground)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    body,
+                    style = USType.body,
+                    color = colors.mutedForeground,
+                )
+                Spacer(Modifier.height(24.dp))
+                documentTypes.forEachIndexed { i, type ->
+                    if (i > 0) Spacer(Modifier.height(8.dp))
+                    DocTypeRow(type, type == selected, brand, colors) { selected = type }
+                }
             }
         }
     }
@@ -190,5 +199,7 @@ fun DocumentPrimerScreen(
         displayName = displayName,
         logoUrl = logoUrl,
         modifier = modifier,
+        // A photo primer when the camera is offered; the upload-only page shows the upload art.
+        illustration = if (allowCamera) UseSenseIllustrations.DOC_CAPTURE else UseSenseIllustrations.UPLOAD,
     )
 }

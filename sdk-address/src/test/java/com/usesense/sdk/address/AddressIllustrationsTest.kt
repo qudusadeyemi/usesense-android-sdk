@@ -2,9 +2,7 @@ package com.usesense.sdk.address
 
 import android.graphics.RectF
 import com.usesense.sdk.flows.AddressCaptureState
-import com.usesense.sdk.ui.compose.UseSenseDarkColors
-import com.usesense.sdk.ui.compose.UseSenseLightColors
-import com.usesense.sdk.ui.compose.screens.AddressIllustrationPalette
+import com.usesense.sdk.ui.illustration.UseSenseIllustrations
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -41,19 +39,19 @@ class AddressIllustrationsTest {
     }
 
     @Test
-    fun `every illustration parses into non-empty paths inside the canvas, cached`() {
-        AddressIllustrationData.all.keys.forEach { name ->
-            val parsed = AddressIllustrations.layers(name)
-            assertNotNull(name, parsed)
-            assertEquals(AddressIllustrationData.all.getValue(name).size, parsed!!.size)
+    fun `every illustration parses with the core renderer into non-empty paths inside the canvas`() {
+        AddressIllustrationData.all.forEach { (name, layers) ->
+            assertSame(layers, AddressIllustrations.layers(name))
+            val parsed = UseSenseIllustrations.parsed(layers)
+            assertEquals(layers.size, parsed.size)
             parsed.forEach { p ->
                 assertFalse("$name: ${p.layer.d}", p.path.isEmpty)
                 val b = RectF().also { p.path.computeBounds(it, true) }
                 assertTrue("$name out of canvas: $b", b.left >= -1f && b.top >= -1f && b.right <= 241f && b.bottom <= 181f)
             }
-            assertSame(parsed, AddressIllustrations.layers(name))
         }
         assertNull(AddressIllustrations.layers("no_such_page"))
+        assertNull(AddressIllustrations.layers(null))
     }
 
     @Test
@@ -109,27 +107,5 @@ class AddressIllustrationsTest {
                 AddressIllustrations.forProgress(false, false, true, false, false), AddressIllustrations.forProgress(true, false, false, false, false),
             )
         used.filterNotNull().forEach { assertNotNull(it, AddressIllustrationData.all[it]) }
-    }
-
-    @Test
-    fun `size shrinks on short screens and large text, and hides when tight`() {
-        assertEquals(150, AddressIllustrations.heightDp(800, 1f))
-        assertEquals(100, AddressIllustrations.heightDp(600, 1f))
-        assertEquals(100, AddressIllustrations.heightDp(800, 1.3f))
-        assertEquals(0, AddressIllustrations.heightDp(400, 1f))
-        assertEquals(0, AddressIllustrations.heightDp(900, 2f))
-    }
-
-    @Test
-    fun `tones come from the resolved theme`() {
-        val light = AddressIllustrationPalette.from(UseSenseLightColors)
-        assertEquals(UseSenseLightColors.primary, light.accent)
-        assertEquals(UseSenseLightColors.primary.copy(alpha = 0.14f), light.soft)
-        assertEquals(UseSenseLightColors.background, light.paper)
-        assertEquals(UseSenseLightColors.foreground, light.ink)
-        assertEquals(UseSenseLightColors.mutedForeground, light.muted)
-        val dark = AddressIllustrationPalette.from(UseSenseDarkColors)
-        assertEquals(UseSenseDarkColors.primary.copy(alpha = 0.20f), dark.soft)
-        assertEquals(UseSenseDarkColors.background, dark.paper)
     }
 }
