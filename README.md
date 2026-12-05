@@ -33,6 +33,35 @@ dependencies {
 }
 ```
 
+#### Optional modules
+
+Two features ship as separate artifacts, at the same version as the SDK, so an app that does not use them carries none of their code, permissions, manifest entries or dependencies:
+
+| Artifact | Add it when | What it brings |
+| --- | --- | --- |
+| `ai.usesense:sdk-address` | Your Flows verify addresses (Human at Address) | The location, address, check-in, door and agent visit steps, background observation, and the address progress screen, reminders and deep links (`AddressCheck`). Adds Google Play services location and WorkManager. |
+| `ai.usesense:sdk-ar` | You also want the door scan | The ARCore door scan. Depends on `sdk-address`. |
+
+```kotlin
+dependencies {
+    implementation("ai.usesense:sdk:4.16.1")
+    implementation("ai.usesense:sdk-address:4.16.1")   // Human at Address
+}
+```
+
+Register the address module once at app start; `AddressCheck.configure(context)` (see [Address prompts and reminders](#address-prompts-and-reminders)) registers it too:
+
+```kotlin
+class App : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        AddressCheck.configure(this)   // or AddressCheck.register()
+    }
+}
+```
+
+Without the module (or without registering it) the Flow runner announces none of the address capabilities, and the server sends its fallback instead: a plain form for an address step, so a typed address still works.
+
 If for some reason `mavenCentral()` has been removed from your
 `settings.gradle.kts`, add it back:
 
@@ -756,6 +785,8 @@ If you want to control the permission UX, request `CAMERA` permission yourself b
 
 ### Location (Flow location steps)
 
+Location steps come with the optional `ai.usesense:sdk-address` module (see [Optional modules](#optional-modules)); without it the runner never announces `location_v1`.
+
 **The SDK declares no location permission.** If your app does not use location steps, there is nothing to do: your manifest, your Play listing and your Data safety form are unaffected, the runner does not announce the `location_v1` capability, and the server never sends your app a location step.
 
 **Action required if you want location steps:** declare the permissions in your own app manifest.
@@ -785,47 +816,47 @@ The step never fails because of location. Every answer lets the person continue:
 
 `attested` is always sent as `false`: the SDK does not hardware-attest a position.
 
-A location step can also offer an optional photo of the building, taken with the camera app (or picked from the gallery when there is no camera app or the camera is refused). For that the SDK manifest has a `<queries>` entry for `android.media.action.IMAGE_CAPTURE` and a private `FileProvider` (`${applicationId}.usesense.fileprovider`, the SDK's own subclass, so it does not clash with a `FileProvider` your app declares). The photo is scaled down before upload and its temporary file is removed afterwards.
+A location step can also offer an optional photo of the building, taken with the camera app (or picked from the gallery when there is no camera app or the camera is refused). For that the address module's manifest has a `<queries>` entry for `android.media.action.IMAGE_CAPTURE` and a private `FileProvider` (`${applicationId}.usesense.fileprovider`, the SDK's own subclass, so it does not clash with a `FileProvider` your app declares). The photo is scaled down before upload and its temporary file is removed afterwards.
 
 Only the runner Activity (`UseSenseFlows.run`) renders location steps. A `FlowsClient` you drive yourself does not announce `location_v1` and is never sent one.
 
 ### Address steps (Human at Address)
 
-The runner renders three more Flow steps. Each is announced to the server only when it can work in your app, so an app that cannot gets the server's fallback (a plain form, or a screen asking to update the app) instead of a step it cannot show.
+With the optional `ai.usesense:sdk-address` module added and registered (see [Optional modules](#optional-modules)), the runner renders these Flow steps. Without the module none is announced. Each is announced to the server only when it can work in your app, so an app that cannot gets the server's fallback (a plain form, or a screen asking to update the app) instead of a step it cannot show.
 
 | Step | Capability | Announced when | What the person does |
 | --- | --- | --- | --- |
-| Address | `address_capture_v1` | Always (typing an address needs no permission) | Types the address: country and kind of place when the step asks, the regions picked from lists, street, area, landmark and "How would someone find you?", opening hours for a shop, and "Are you there now?" (only when location steps are possible). Map search is not offered yet. |
+| Address | `address_capture_v1` | The module is registered (typing an address needs no permission) | Types the address: country and kind of place when the step asks, the regions picked from lists, street, area, landmark and "How would someone find you?", opening hours for a shop, and "Are you there now?" (only when location steps are possible). Map search is not offered yet. |
 | Check-in | `check_in_v1` | Location permissions declared (see above) and a front camera | A location burst, then a selfie on the usual face screens, sent together. |
 | Door photos | `door_photo_v1` | Location permissions declared and a rear camera | One to three photos of the front of the place with the in-app camera (no gallery), each tied to a location reading taken at the shutter. |
 | Door scan | `door_scan_v1` | As door photos, plus the optional `ai.usesense:sdk-ar` module and a phone that supports ARCore | A guided walk from the street or gate to the door, with three photos taken on the way. Offered next to photos (never instead of them) when the server allows it; any failure goes back to photos. See [docs/door-scan.md](docs/door-scan.md). |
 
-The door scan lives in a separate module so the SDK itself never links ARCore: add `implementation("ai.usesense:sdk-ar:<version>")` next to the SDK to offer it. The module's manifest marks ARCore optional, so your Play listing keeps every phone it had (size and listing notes in [docs/door-scan.md](docs/door-scan.md)).
+The door scan lives in a further module so neither the SDK nor the address module links ARCore: add `implementation("ai.usesense:sdk-ar:<version>")` next to `sdk-address` to offer it (it depends on `sdk-address`). The module's manifest marks ARCore optional, so your Play listing keeps every phone it had (size and listing notes in [docs/door-scan.md](docs/door-scan.md)).
 
-Each step starts with our own screen saying what is collected; the system prompt (location, camera) comes only after the person taps on, and a refusal never fails the step. Photos are scaled to 960 px, re-encoded (no EXIF) and deleted from the phone once sent. Nothing new is declared in the SDK manifest for these steps: the camera permission was already there, and location is yours to declare as above.
+Each step starts with our own screen saying what is collected; the system prompt (location, camera) comes only after the person taps on, and a refusal never fails the step. Photos are scaled to 960 px, re-encoded (no EXIF) and deleted from the phone once sent. Nothing new is declared in the core SDK manifest for these steps: the camera permission was already there, location is yours to declare as above, and the module's own manifest entries (its screens, receivers and the photo `FileProvider`) are merged only when you add it.
 
 ### Address prompts and reminders
 
-After an address step a check can run for a few days (for example confirming where someone lives over three nights). The SDK can show its progress and remind the person, from `com.usesense.sdk.address.UseSenseAddress`:
+After an address step a check can run for a few days (for example confirming where someone lives over three nights). The address module (`ai.usesense:sdk-address`) can show its progress and remind the person, from `com.usesense.sdk.address.AddressCheck` (renamed from `UseSenseAddress`, to match iOS):
 
 ```kotlin
 // Once, for example in Application.onCreate: your organisation's deep link scheme,
 // the deep_link_scheme set in the dashboard (Address settings).
-UseSenseAddress.configure("acmebank")
+AddressCheck.configure("acmebank")
 
 // In the activity that receives your links (see the intent filter below):
 override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    if (UseSenseAddress.handle(this, intent)) { /* the progress screen is opening */ }
+    if (AddressCheck.handle(this, intent)) { /* the progress screen is opening */ }
 }
 
 // Anywhere, e.g. a "Check progress" button:
-UseSenseAddress.open(activity)      // false when no check is running on this device
-UseSenseAddress.isActive(context)
-UseSenseAddress.clear(context)      // forget the tokens and reminders on this device (only ours)
+AddressCheck.open(activity)      // false when no check is running on this device
+AddressCheck.isActive(context)
+AddressCheck.clear(context)      // forget the tokens and reminders on this device (only ours)
 ```
 
-**Deep link.** Each organisation has its own deep link scheme (`deep_link_scheme`, set in the dashboard); there is no scheme shared between apps. The server's `address.capture_prompt_due` webhook carries a link `<your scheme>://prompt?...` with a one-time code (with no scheme set, it carries no link). If you relay those prompts (push, SMS, inbox), declare **your own scheme** in an intent filter on one of your activities, give the same value to `UseSenseAddress.configure`, and pass each intent to `UseSenseAddress.handle`. The SDK registers no scheme itself, and `handle` takes only links on the configured scheme (none until `configure` is called). `configure` trims and lowercases the value and never throws: it returns false, and logs why, for a scheme the server would refuse. The code is bound to your scheme: the SDK sends the scheme with the exchange, and a code from another app's link is refused.
+**Deep link.** Each organisation has its own deep link scheme (`deep_link_scheme`, set in the dashboard); there is no scheme shared between apps. The server's `address.capture_prompt_due` webhook carries a link `<your scheme>://prompt?...` with a one-time code (with no scheme set, it carries no link). If you relay those prompts (push, SMS, inbox), declare **your own scheme** in an intent filter on one of your activities, give the same value to `AddressCheck.configure`, and pass each intent to `AddressCheck.handle`. The SDK registers no scheme itself, and `handle` takes only links on the configured scheme (none until `configure` is called). `configure` trims and lowercases the value and never throws: it returns false, and logs why, for a scheme the server would refuse. The code is bound to your scheme: the SDK sends the scheme with the exchange, and a code from another app's link is refused.
 
 ```xml
 <activity android:name=".MainActivity" android:exported="true">
@@ -833,7 +864,7 @@ UseSenseAddress.clear(context)      // forget the tokens and reminders on this d
         <action android:name="android.intent.action.VIEW" />
         <category android:name="android.intent.category.DEFAULT" />
         <category android:name="android.intent.category.BROWSABLE" />
-        <!-- Your organisation's scheme, the same value you pass to UseSenseAddress.configure. -->
+        <!-- Your organisation's scheme, the same value you pass to AddressCheck.configure. -->
         <data android:scheme="acmebank" android:host="prompt" />
     </intent-filter>
 </activity>
@@ -841,11 +872,11 @@ UseSenseAddress.clear(context)      // forget the tokens and reminders on this d
 
 `handle` swaps the code for the check's token, which the SDK keeps encrypted with an Android Keystore key and sends only to the Sense API. Pass `apiBaseUrl` if your runs use a different API host. The SDK keeps one token per check. A link for a different check than the one the phone follows never replaces it silently: the progress screen says whose address and which company the new check is for, and asks before opening it; the other check keeps running.
 
-**Notifications.** The SDK can schedule reminders itself (for example the evening before the first night) and show results, with texts from the server. Since Phase 2 the SDK's manifest declares `POST_NOTIFICATIONS` (an app may remove it with `tools:node="remove"`). Without it, or without the person's grant, nothing is shown and nothing fails. With it, the progress screen offers "Turn on reminders" and explains why before the system prompt. Reminders use an inexact alarm (no exact-alarm permission), so one may arrive a few minutes late, and they are set again the next time the progress screen opens after a reboot. Each time the progress screen opens it fetches the reminders the server holds for the phone. A reminder is shown only while its check is still running, never between 21:00 and 07:00 at the address (it waits until 07:00, or is dropped if it would be out of date by then), and only the SDK's own notifications are ever removed: yours are left alone. Tapping one opens the progress screen and tells the server it was seen, so the same message is not sent again by another channel.
+**Notifications.** The SDK can schedule reminders itself (for example the evening before the first night) and show results, with texts from the server. Neither the SDK nor the module declares `POST_NOTIFICATIONS`: declare it in your app to show them. Without it, or without the person's grant, nothing is shown and nothing fails. With it, the progress screen offers "Turn on reminders" and explains why before the system prompt. Reminders use an inexact alarm (no exact-alarm permission), so one may arrive a few minutes late, and they are set again the next time the progress screen opens after a reboot. Each time the progress screen opens it fetches the reminders the server holds for the phone. A reminder is shown only while its check is still running, never between 21:00 and 07:00 at the address (it waits until 07:00, or is dropped if it would be out of date by then), and only the SDK's own notifications are ever removed: yours are left alone. Tapping one opens the progress screen and tells the server it was seen, so the same message is not sent again by another channel.
 
 ### Address observation (background location)
 
-A Flow's `observation` step (capability `residency_observation_v1`) confirms the address over a few nights with location readings taken in the background, after the person agreed on the SDK's own disclosure screen. The SDK merges `ACCESS_BACKGROUND_LOCATION`, `ACTIVITY_RECOGNITION`, `POST_NOTIFICATIONS`, `RECEIVE_BOOT_COMPLETED`, `ACCESS_WIFI_STATE` and `CHANGE_WIFI_STATE` into your manifest; call `UseSenseAddress.configure(context)` in `Application.onCreate`. When setup is done the run comes back as `PENDING` with `pendingReason == FlowRunResult.AWAITING_OBSERVATION`. The manifest opt-out for apps that do not use observation, the host API, the Play Console declaration text, the review video script and the Data safety answers are in [docs/address-observation.md](docs/address-observation.md).
+A Flow's `observation` step (capability `residency_observation_v1`) confirms the address over a few nights with location readings taken in the background, after the person agreed on the SDK's own disclosure screen. It is part of the `ai.usesense:sdk-address` module. Declare `ACCESS_BACKGROUND_LOCATION` (and, optionally, `ACTIVITY_RECOGNITION`, `POST_NOTIFICATIONS`, `RECEIVE_BOOT_COMPLETED`, `ACCESS_WIFI_STATE` and `CHANGE_WIFI_STATE`) in your manifest: neither the SDK nor the module declares them. Call `AddressCheck.configure(context)` in `Application.onCreate`. When setup is done the run comes back as `PENDING` with `pendingReason == FlowRunResult.AWAITING_OBSERVATION`. The manifest opt-out for apps that do not use observation, the host API, the Play Console declaration text, the review video script and the Data safety answers are in [docs/address-observation.md](docs/address-observation.md).
 
 ## Server-Side Webhook Verification
 

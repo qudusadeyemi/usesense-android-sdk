@@ -11,6 +11,7 @@ import com.google.android.material.card.MaterialCardView
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import com.usesense.sdk.*
+import com.usesense.sdk.address.AddressCheck
 import com.usesense.sdk.flows.FlowError
 import com.usesense.sdk.flows.FlowRunResult
 import com.usesense.sdk.flows.FlowsCallback
@@ -46,6 +47,10 @@ class DemoActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Human at Address (ai.usesense:sdk-address): registers the address steps
+        // with the Flow runner. An app would call AddressCheck.configure(context)
+        // in Application.onCreate, which registers too.
+        AddressCheck.register()
         setContentView(R.layout.activity_demo)
         bindViews()
         setupListeners()

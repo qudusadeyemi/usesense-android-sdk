@@ -7,7 +7,8 @@ import android.os.Bundle
  * Activity being recreated (rotation where the lock does not apply, a window
  * resize, the system reclaiming the Activity while the camera app is open).
  */
-internal object FormSurface {
+@com.usesense.sdk.InternalUseSenseApi
+object FormSurface {
 
     /** Identifies the step a form surface was built for. */
     @JvmStatic
@@ -27,89 +28,54 @@ internal object FormSurface {
     @JvmStatic
     fun reuses(existingKey: String?, newKey: String, hasStepId: Boolean, afterInvalidInput: Boolean): Boolean =
         existingKey != null && existingKey == newKey && (hasStepId || afterInvalidInput)
+
+    /**
+     * The message for a server `invalid_input` that names no field on the
+     * form: errors keyed by something the form does not show, or no keyed
+     * error at all. Null when every error has a field to sit under.
+     */
+    @JvmStatic
+    fun unplacedError(errors: Map<String, String>, fieldKeys: Collection<String>, message: String?): String? {
+        val unplaced = errors.filterKeys { it !in fieldKeys }.values.filter { it.isNotBlank() }.distinct()
+        return when {
+            unplaced.isNotEmpty() -> unplaced.joinToString(" ")
+            errors.isEmpty() -> message?.takeIf { it.isNotBlank() }
+            else -> null
+        }
+    }
 }
 
-/** The location half of a [FormSnapshot]. */
-internal data class LocationSnapshot(
-    val fix: LocationFix?,
-    /** `SystemClock.elapsedRealtime()` when the fix was taken. */
-    val fixHeldAtMs: Long,
-    val frontageDocumentId: String?,
-    val preciseUpgradeOffered: Boolean,
-)
-
 /**
- * What the person has done on a form or location step, saved across a
- * recreation of the runner Activity and applied only to the same step.
+ * What the person has done on a form step, saved across a recreation of the
+ * runner Activity and applied only to the same step. An extension's own form
+ * (the location step) saves one too, with what else it needs next to it.
  */
-internal data class FormSnapshot(
+@com.usesense.sdk.InternalUseSenseApi
+data class FormSnapshot(
     val key: String,
     val values: Map<String, String>,
     val booleans: Map<String, Boolean>,
-    val location: LocationSnapshot?,
 ) {
     fun toBundle(): Bundle = Bundle().apply {
         putString(KEY, key)
         putBundle(VALUES, Bundle().apply { values.forEach { (k, v) -> putString(k, v) } })
         putBundle(BOOLEANS, Bundle().apply { booleans.forEach { (k, v) -> putBoolean(k, v) } })
-        location?.let { loc ->
-            putBundle(
-                LOCATION,
-                Bundle().apply {
-                    loc.fix?.let { fix ->
-                        putDouble(LAT, fix.latitude)
-                        putDouble(LNG, fix.longitude)
-                        fix.accuracyM?.let { putFloat(ACCURACY, it) }
-                        putBoolean(MOCKED, fix.mocked)
-                    }
-                    putLong(HELD_AT, loc.fixHeldAtMs)
-                    putString(FRONTAGE, loc.frontageDocumentId)
-                    putBoolean(PRECISE_OFFERED, loc.preciseUpgradeOffered)
-                },
-            )
-        }
     }
 
     companion object {
         private const val KEY = "key"
         private const val VALUES = "values"
         private const val BOOLEANS = "booleans"
-        private const val LOCATION = "location"
-        private const val LAT = "lat"
-        private const val LNG = "lng"
-        private const val ACCURACY = "accuracy"
-        private const val MOCKED = "mocked"
-        private const val HELD_AT = "held_at"
-        private const val FRONTAGE = "frontage"
-        private const val PRECISE_OFFERED = "precise_offered"
 
+        @JvmStatic
         fun fromBundle(bundle: Bundle?): FormSnapshot? {
             val key = bundle?.getString(KEY) ?: return null
             val values = bundle.getBundle(VALUES)
             val booleans = bundle.getBundle(BOOLEANS)
-            val location = bundle.getBundle(LOCATION)?.let { loc ->
-                val fix = if (loc.containsKey(LAT) && loc.containsKey(LNG)) {
-                    LocationFix(
-                        latitude = loc.getDouble(LAT),
-                        longitude = loc.getDouble(LNG),
-                        accuracyM = if (loc.containsKey(ACCURACY)) loc.getFloat(ACCURACY) else null,
-                        mocked = loc.getBoolean(MOCKED),
-                    )
-                } else {
-                    null
-                }
-                LocationSnapshot(
-                    fix = fix,
-                    fixHeldAtMs = loc.getLong(HELD_AT),
-                    frontageDocumentId = loc.getString(FRONTAGE),
-                    preciseUpgradeOffered = loc.getBoolean(PRECISE_OFFERED),
-                )
-            }
             return FormSnapshot(
                 key = key,
                 values = values?.keySet()?.mapNotNull { k -> values.getString(k)?.let { k to it } }?.toMap().orEmpty(),
                 booleans = booleans?.keySet()?.associateWith { booleans.getBoolean(it) }.orEmpty(),
-                location = location,
             )
         }
     }

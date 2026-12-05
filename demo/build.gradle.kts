@@ -44,8 +44,13 @@ android {
 dependencies {
     implementation(project(":sdk"))
 
-    // The door scan (Human at Address Phase 2b) is an optional module. Build the demo
-    // with it by passing -PdemoDoorScan=true; without it the door step takes photos.
+    // Human at Address is an optional module: the address, location, check-in, door
+    // and visit steps, background observation and the address progress screen.
+    // DemoActivity registers it (AddressCheck.register()).
+    implementation(project(":sdk-address"))
+
+    // The door scan (Human at Address Phase 2b) is a further optional module. Build the
+    // demo with it by passing -PdemoDoorScan=true; without it the door step takes photos.
     if (providers.gradleProperty("demoDoorScan").orNull == "true") {
         implementation(project(":sdk-ar"))
     }

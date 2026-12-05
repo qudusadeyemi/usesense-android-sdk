@@ -38,6 +38,8 @@ internal data class PageSpec(
     val titleKey: String? = null,
     /** `copy.capture` key for the [tips] list. */
     val tipsKey: String? = null,
+    /** The illustration drawn above the title in place of the icon tile (a brand's result image still wins). */
+    val illustration: String = com.usesense.sdk.ui.illustration.CoreIllustrationPages.forPage(kind),
 )
 
 /** Which page shows for an outcome or an error, and with what. Pure, so it is unit tested. */

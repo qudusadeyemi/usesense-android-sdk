@@ -10,14 +10,25 @@ the Play Console material your store listing needs.
 
 ## 1. Host code
 
-Call `configure` once in `Application.onCreate`, so the module's receivers and work run after a cold start or a
-reboot. It never throws and does nothing when no address check runs on the phone.
+Observation is part of the optional module `ai.usesense:sdk-address` (Human at Address), at the same version as the
+SDK:
+
+```kotlin
+dependencies {
+    implementation("ai.usesense:sdk:<version>")
+    implementation("ai.usesense:sdk-address:<version>")
+}
+```
+
+Call `configure` once in `Application.onCreate`: it registers the module with the Flow runner (as `register()`
+does), so the runner announces the address capabilities, and lets the module's receivers and work run after a cold
+start or a reboot. It never throws and does nothing when no address check runs on the phone.
 
 ```kotlin
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
-        UseSenseAddress.configure(this)                  // or configure(this, "yourscheme") for reminder links
+        AddressCheck.configure(this)                  // or configure(this, "yourscheme") for reminder links
     }
 }
 ```
@@ -25,11 +36,15 @@ class App : Application() {
 The rest of the API:
 
 ```kotlin
-UseSenseAddress.status(context): ObservationStatus?      // window id, route, health, units, next action (no network call)
-UseSenseAddress.open(activity) { status -> ... }         // the progress screen; check-in and door capture start from it
-UseSenseAddress.handleNotification(intent): Boolean      // a tap on one of the module's notifications, routed by your app
-UseSenseAddress.stop(context)                            // the person or your app stops the check (returns at once)
+AddressCheck.status(context): ObservationStatus?      // window id, route, health, units, next action, notWorkingReason (no network call)
+AddressCheck.open(activity) { status -> ... }         // the progress screen; check-in and door capture start from it
+AddressCheck.handleNotification(intent): Boolean      // a tap on one of the module's notifications, routed by your app
+AddressCheck.stop(context)                            // the person or your app stops the check (returns at once)
+AddressCheck.register()                               // registration only, when you do not call configure
 ```
+
+`AddressCheck` was called `UseSenseAddress` in the previews, and its callback `UseSenseAddressCallback` (now
+`AddressCheckCallback`); the names match iOS.
 
 The Phase 1 calls (`configure(scheme)`, `handle(activity, intent)`, `open(activity)`, `isActive`, `clear`) are
 unchanged.
@@ -40,8 +55,8 @@ your app decides what the person can do meanwhile.
 
 ## 2. Manifest
 
-The SDK's manifest declares no location, notification or other observation permission, so an app that embeds the
-SDK without using address observation inherits none of them (and Play asks it for no background location
+Neither the SDK's manifest nor the address module's declares a location, notification or other observation
+permission, so an app that embeds them without using address observation inherits none of them (and Play asks it for no background location
 declaration). An app that uses observation opts in by declaring them in its own `AndroidManifest.xml`:
 
 ```xml
@@ -70,10 +85,10 @@ declaration). An app that uses observation opts in by declaring them in its own 
 | `RECEIVE_BOOT_COMPLETED` | Registering again right after a reboot | The 15-minute job registers again at its next run (WorkManager declares this permission itself, so most apps already have it) |
 | `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE` | Nearby access points, hashed on the phone | No `radio_wifi_v1`; no Wi-Fi in the readings |
 
-The SDK announces each capability only when your manifest declares what it needs: `residency_observation_v1` needs
+The runner announces each capability only when the module is registered and your manifest declares what it needs: `residency_observation_v1` needs
 both `ACCESS_FINE_LOCATION` and `ACCESS_BACKGROUND_LOCATION`, `activity_v1` needs `ACTIVITY_RECOGNITION`, and
-`radio_wifi_v1` needs `ACCESS_WIFI_STATE`. The module's receivers and its setup screen stay in the merged manifest;
-none is exported, and they do nothing in an app that does not observe.
+`radio_wifi_v1` needs `ACCESS_WIFI_STATE`. The module's receivers and its setup screen are in the merged manifest
+of an app that adds the module (and only then); none is exported, and they do nothing in an app that does not observe.
 
 The module declares no service. It never starts a foreground service and never requests continuous background
 location: wake-ups come from a geofence, batched fused location updates, Activity Recognition transitions and a
@@ -81,7 +96,8 @@ location: wake-ups come from a geofence, batched fused location updates, Activit
 
 ### Apps that do not use observation
 
-Nothing to do. Earlier previews of this SDK merged the observation permissions and asked apps that do not observe
+If you verify no addresses at all, leave `ai.usesense:sdk-address` out: none of this is in your app. Otherwise,
+nothing to do. Earlier previews of this SDK merged the observation permissions and asked apps that do not observe
 to remove them with `tools:node="remove"`; those lines can stay or go. Keep `POST_NOTIFICATIONS` declared if you use
 check-in reminders.
 
@@ -131,7 +147,7 @@ Record on a test device with a fresh install, screen recording on.
 3. Tap Continue. Show the location prompt; choose Precise and "While using the app".
 4. Show our "Allow location all the time" screen, tap Open settings, choose "Allow all the time", come back.
 5. Show the optional physical activity and notification screens (allow or skip).
-6. Show "You're all set" and the progress screen from the app (`UseSenseAddress.open`), including "What's collected
+6. Show "You're all set" and the progress screen from the app (`AddressCheck.open`), including "What's collected
    and how to stop".
 7. Tap "Stop the whole address check" to show the person can stop it.
 8. Optionally: repeat step 4 choosing "Keep while using the app", and show the check-in explanation that follows.
@@ -178,3 +194,20 @@ sent as `unannounced_slot_start`. The module then sets a reminder at the start o
 unannounced check-in, in a run or from its notification, a 20-minute countdown starts; reopening it does not start
 the 20 minutes again, the countdown never runs past the check-in's own expiry, and a check-in can be started only
 while it runs.
+
+## 9. Check-in reminders and a refused token
+
+Check-in reminders (NT-CHECKIN-SLOT) are set on the phone, not sent by the server. Each time the progress screen
+reads progress (and again after a check-in is sent), the module sets one reminder for every check-in slot still to
+come that the server lists in `next_action.upcoming_slots` (up to 14; an older server sends only the next slot). A
+reminder is at the slot's opening, moved to 07:00 when it falls between 21:00 and 07:00 Place time, and only when
+that is still before the slot closes and before the token expires. Planning again replaces only that window's
+check-in reminders; `AddressCheck.clear` removes every reminder. Reminders are inexact alarms, set again after a
+reboot or at the next `configure`. Nothing is shown without the notification permission, which the module asks for
+only from its own "Turn on reminders" offer on the progress screen.
+
+When the server answers 401 to the phone's token, the phone keeps every queued reading and keeps collecting, and
+tries the same token again after 15 minutes, 1 hour, 6 hours, then every 24 hours, and once at every app start,
+until the token expires. Any success clears it; a new token from a reminder link starts uploads again at once.
+Meanwhile `AddressCheck.status(context).notWorkingReason` is `token_refused`, so your app can say the check is not
+working.

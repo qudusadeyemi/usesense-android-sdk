@@ -94,19 +94,21 @@ class FlowsClient(
      * What this client declares it can render. The server decides what to send
      * from these, so a kind is only ever served to a client that announced it.
      * A client on its own declares what it always has (device_signals_v1): a
-     * host driving a run without the runner Activity has no screen for a
-     * location step. The Activity adds `location_v1` when it can render one.
+     * host driving a run without the runner Activity has no screen for an
+     * extension's step. The Activity adds what its registered extensions
+     * render (Human at Address, `ai.usesense:sdk-address`).
      */
-    internal var capabilities: List<String> = DeviceTrustSignals.RUNNER_CAPABILITIES
+    @com.usesense.sdk.InternalUseSenseApi
+    var capabilities: List<String> = DeviceTrustSignals.RUNNER_CAPABILITIES
 
     /** The phone's maker and model, sent with the capabilities (the per-model door scan switch, DR-7). */
     internal var device: ClientDevice = ClientDevice.current()
 
     // GET and advance declare the capabilities: device_signals_v1 so a Device
     // Trust step is served as a device capture rather than settled from the
-    // network alone, and from the runner Activity location_v1 so a location
-    // step is served at all. The
-    // query is a comma-separated list, the body an array.
+    // network alone, and from the runner Activity its extensions' kinds so
+    // their steps are served at all. The query is a comma-separated list, the
+    // body an array.
     fun get(): FlowRunView {
         // No body on a read: the device goes in its header, next to the capabilities in the query.
         val req = request("GET", "?caps=${capabilities.joinToString(",")}").let { r ->
@@ -118,7 +120,8 @@ class FlowsClient(
     fun advance(inputs: JSONObject): FlowRunView = advanceWithBody(inputs).first
 
     /** As [advance], with the raw response for a step that reads more than the run view (door photos). */
-    internal fun advanceWithBody(inputs: JSONObject): Pair<FlowRunView, JSONObject> {
+    @com.usesense.sdk.InternalUseSenseApi
+    fun advanceWithBody(inputs: JSONObject): Pair<FlowRunView, JSONObject> {
         val body = JSONObject().put("inputs", inputs).put("client", clientInfo())
         val res = send(request("POST", "/advance", body))
         return FlowRunView.decode(res) to res
@@ -172,7 +175,8 @@ class FlowsClient(
      * exact signature it shipped with: adding a parameter to it, even a
      * defaulted one, removes the JVM method compiled callers link against.
      */
-    internal fun initSessionFor(toolId: String?, deviceBinding: JSONObject?, purpose: String?): CreateSessionResponse {
+    @com.usesense.sdk.InternalUseSenseApi
+    fun initSessionFor(toolId: String?, deviceBinding: JSONObject?, purpose: String?): CreateSessionResponse {
         val body = JSONObject().apply {
             toolId?.let { put("toolId", it) }
             // `check_in` for a check-in's selfie (haa-phase1-contract.md).
@@ -193,6 +197,8 @@ class FlowsClient(
         val status: String,
         val reason: String?,
         val message: String?,
+        /** The address vision check's answer for a frontage image (vision contract section 4); null when it did not run. */
+        val vision: JSONObject? = null,
     )
 
     /**
@@ -223,109 +229,43 @@ class FlowsClient(
             status = res.getString("status"),
             reason = res.optString("reason", null),
             message = res.optString("message", null),
+            vision = res.optJSONObject("vision"),
         )
     }
 
-    // ── Human at Address ─────────────────────────────────────────────────────
+    // ── For the optional modules (Human at Address) ──────────────────────────
 
-    /** Reference reads already made in this run, by path (AC-6: the data is cacheable). */
-    private val referenceCache = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
+    /** The run's id. */
+    @com.usesense.sdk.InternalUseSenseApi
+    val runId: String get() = flowRunId
 
-    private fun referenceRead(suffix: String): JSONObject {
-        referenceCache[suffix]?.let { return it }
-        val body = send(request("GET", suffix))
-        referenceCache[suffix] = body
-        return body
-    }
-
-    /**
-     * The country profile for the address screens (7.2): the SDK projection
-     * at `GET /v1/sdk/flow-runs/{id}/address/profiles/{country}`.
-     */
-    internal fun addressProfile(country: String): JSONObject {
-        require(country.matches(Regex("^[A-Za-z]{2}$"))) { "country must be an ISO 3166-1 alpha-2 code" }
-        return referenceRead("/address/profiles/${country.uppercase()}")
-    }
-
-    /**
-     * Regions under [parent] (level 1 when null), or a name and alias search
-     * with [query]: `GET /v1/sdk/flow-runs/{id}/address/regions`.
-     */
-    internal fun addressRegions(country: String, parent: String?, query: String?): JSONObject {
-        val q = StringBuilder("/address/regions?country=").append(enc(country.uppercase()))
-        if (!parent.isNullOrBlank()) q.append("&parent=").append(enc(parent))
-        if (!query.isNullOrBlank()) q.append("&q=").append(enc(query.take(100)))
-        return referenceRead(q.toString())
-    }
-
-    private fun enc(v: String): String = java.net.URLEncoder.encode(v, "UTF-8").replace("+", "%20")
-
-    /**
-     * Records a grant or a withdrawal on our own explanation screen (PR-1,
-     * PR-3): `POST /v1/sdk/flow-runs/{id}/address/consents`, answered 204.
-     */
-    internal fun recordAddressConsent(purpose: String, action: String, textVersion: String, screenId: String, locale: String) {
-        val body = JSONObject()
-            .put("purpose", purpose)
-            .put("action", action)
-            .put("text_version", textVersion)
-            .put("locale", ConsentLocale.normalize(locale))
-            .put("screen_id", screenId)
-        sendNoContent(request("POST", "/address/consents", body))
-    }
-
-    /**
-     * "This is wrong" on the run's result screen (Phase 4 contract):
-     * `POST /v1/sdk/flow-runs/{id}/address/disputes` with
-     * `{claim_id, explanation, statement?}`. 201 `{dispute_id, status,
-     * requested_evidence, due_at}`; 409 `dispute_open` or
-     * `dispute_limit_reached` throw a [FlowError] with that code.
-     */
-    internal fun openAddressDispute(claimId: String, explanation: String, statement: String?): JSONObject =
-        send(request("POST", "/address/disputes", com.usesense.sdk.address.AddressDispute.runBody(claimId, explanation, statement)))
-
-    /**
-     * "Change or cancel" on a booked visit in the run (SDK gaps section 5):
-     * `POST /v1/sdk/flow-runs/{id}/address/visits/{visitId}/availability`
-     * with `{availability: {days, band}}`. 409 `visit_already_booked` throws.
-     */
-    internal fun changeVisit(visitId: String, days: List<String>, band: String): JSONObject =
-        send(request("POST", "/address/visits/${enc(visitId)}/availability", com.usesense.sdk.address.VisitChange.body(days, band)))
-
-    /** `POST /v1/sdk/flow-runs/{id}/address/visits/{visitId}/cancel`, the customer's cancel. */
-    internal fun cancelVisit(visitId: String): JSONObject =
-        send(request("POST", "/address/visits/${enc(visitId)}/cancel", JSONObject()))
-
-    /** As [send], for a route that answers 204 with no body. */
-    /** The run's id: the device key's registration scope. */
-    internal val runId: String get() = flowRunId
-
-    /** The run token, for a setup screen that must rebuild this client after a process death (kept sealed). */
-    internal val runToken: String get() = sdkToken
+    /** The run token, for a screen that must rebuild this client after a process death (kept sealed). */
+    @com.usesense.sdk.InternalUseSenseApi
+    val runToken: String get() = sdkToken
 
     /** The API this client calls. */
-    internal val apiBase: String get() = baseUrl
+    @com.usesense.sdk.InternalUseSenseApi
+    val apiBase: String get() = baseUrl
 
     /**
-     * Registers the install's device key with the run's organisation
-     * (contract, "Android device key"):
-     * `POST /v1/sdk/flow-runs/:id/address/attestation/android-device-key`
-     * with `{key_id, certificate_chain}`. A 422 `attestation_invalid` or a
-     * 503 `verifier_unavailable` throws a [FlowError] with that code.
+     * Sends [method] to the run's route [suffix] (`/v1/sdk/flow-runs/{id}` +
+     * [suffix]) with the run token, [body] as JSON and [headers]; the JSON
+     * answer. A failure throws a [FlowError], as every runner call does.
      */
-    internal fun registerAndroidDeviceKey(body: JSONObject): JSONObject = send(request("POST", "/address/attestation/android-device-key", body))
+    @com.usesense.sdk.InternalUseSenseApi
+    @JvmOverloads
+    fun sendRun(method: String, suffix: String, body: JSONObject? = null, headers: Map<String, String> = emptyMap()): JSONObject =
+        send(withHeaders(request(method, suffix, body), headers))
 
-    /**
-     * The observation setup (haa-phase2-contract.md section 3):
-     * `POST /v1/sdk/flow-runs/:id/observation/setup` with the run token and
-     * `X-UseSense-App-Id` (the app id the server reads when the run has no
-     * attested one, section 2). A 410 `window_ended` throws a [FlowError]
-     * with that server code.
-     */
-    internal fun observationSetup(body: JSONObject, appId: String): JSONObject {
-        val req = request("POST", "/observation/setup", body).newBuilder().header("X-UseSense-App-Id", appId).build()
-        return send(req)
+    /** As [sendRun], for a route that answers 204 with no body. */
+    @com.usesense.sdk.InternalUseSenseApi
+    @JvmOverloads
+    fun sendRunNoContent(method: String, suffix: String, body: JSONObject? = null, headers: Map<String, String> = emptyMap()) {
+        sendNoContent(withHeaders(request(method, suffix, body), headers))
     }
+
+    private fun withHeaders(r: Request, headers: Map<String, String>): Request =
+        if (headers.isEmpty()) r else r.newBuilder().apply { headers.forEach { (k, v) -> header(k, v) } }.build()
 
     private fun sendNoContent(request: Request) {
         val response: Response = try {
@@ -343,7 +283,8 @@ class FlowsClient(
     companion object {
         /** Decodes an init-session answer; the same shape in a run and out of one. */
         @JvmStatic
-        internal fun decodeSession(responseJson: JSONObject): CreateSessionResponse {
+        @com.usesense.sdk.InternalUseSenseApi
+        fun decodeSession(responseJson: JSONObject): CreateSessionResponse {
             if (!responseJson.has("expires_at") || responseJson.isNull("expires_at")) {
                 val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
                     timeZone = TimeZone.getTimeZone("UTC")
