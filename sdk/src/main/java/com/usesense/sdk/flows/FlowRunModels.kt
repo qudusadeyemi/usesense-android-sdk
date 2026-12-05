@@ -214,6 +214,23 @@ data class IdTypeSpec(
 }
 
 /**
+ * A document capture asked again (server proof of address, rule 13): what
+ * happened, why and what to do, shown before the camera opens.
+ * [retriesLeft] counts the tries after this one.
+ */
+data class DocumentRetake(val reason: String, val title: String, val message: String, val retriesLeft: Int) {
+    companion object {
+        fun decode(raw: JSONObject?): DocumentRetake? {
+            if (raw == null) return null
+            val title = raw.optString("title", "").trim()
+            val message = raw.optString("message", "").trim()
+            if (title.isEmpty() || message.isEmpty()) return null
+            return DocumentRetake(raw.optString("reason", "unreadable"), title, message, raw.optInt("retriesLeft", 0))
+        }
+    }
+}
+
+/**
  * The action the server parked at. The runner reads it and renders the
  * matching native surface. A kind this SDK version does not know decodes as
  * [Unsupported] (the runner shows a retry screen and reports
@@ -230,6 +247,8 @@ sealed class PendingAction {
         val camera: String?,
         /** Allowed methods, operator-configurable per step. Defaults to both. */
         val captureMethods: List<String>,
+        /** Asked again (server proof of address, rule 13): what happened, why and what to do. */
+        val retake: DocumentRetake? = null,
     ) : PendingAction()
     data class CaptureForm(val fields: List<FormField>) : PendingAction()
     data class CaptureIdNumber(val idTypes: List<IdTypeSpec>) : PendingAction()
@@ -321,6 +340,7 @@ sealed class PendingAction {
                         camera = raw.opt("camera") as? String,
                         captureMethods = raw.optJSONArray("captureMethods").toStringList()
                             .ifEmpty { listOf("camera", "upload") },
+                        retake = DocumentRetake.decode(raw.optJSONObject("retake")),
                     )
                     "form" -> {
                         val arr = raw.optJSONArray("fields")

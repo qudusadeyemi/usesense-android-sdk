@@ -1136,6 +1136,34 @@ class FlowsActivity : ComponentActivity() {
         val canUpload = methods.isEmpty() || methods.contains("upload")
         val c = mergedCopy()
 
+        // Asked again: say what happened, why and what to do, then straight to
+        // the camera (or the file picker), not the primer a second time.
+        action.retake?.let { retake ->
+            val screen = ComposeView(this).apply {
+                themedContent {
+                    FlowErrorScreen(
+                        message = retake.message,
+                        title = retake.title,
+                        retryText = if (canScan) text(c?.buttons?.retake, "Take the photo again") else "Upload another file",
+                        onRetry = {
+                            removeDocumentChrome()
+                            if (canScan) launchDocumentScanner() else launchDocumentPicker()
+                        },
+                        displayName = brandName(),
+                        logoUrl = brandLogo(),
+                        secondaryText = if (canScan && canUpload) text(c?.buttons?.uploadInstead, "Upload a file instead") else null,
+                        onSecondary = if (canScan && canUpload) {
+                            { removeDocumentChrome(); launchDocumentPicker() }
+                        } else {
+                            null
+                        },
+                    )
+                }
+            }
+            replaceDocumentChrome(screen)
+            return
+        }
+
         fun showPrimer(docType: String?) {
             val primer = ComposeView(this).apply {
                 themedContent {

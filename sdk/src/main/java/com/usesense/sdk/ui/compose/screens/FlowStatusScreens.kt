@@ -83,6 +83,9 @@ fun FlowErrorScreen(
     logoUrl: String? = null,
     /** A core illustration name (UseSenseIllustrations) in place of the warning badge; null keeps the badge. */
     illustration: String? = UseSenseIllustrations.TRY_AGAIN,
+    /** A second, quieter choice under the retry (for example "Upload a file instead"). */
+    secondaryText: String? = null,
+    onSecondary: (() -> Unit)? = null,
 ) {
     UseSenseTheme {
         val colors = UseSenseTheme.colors
@@ -90,7 +93,12 @@ fun FlowErrorScreen(
             modifier = modifier,
             footer = if (retryText != null && onRetry != null) {
                 {
-                    USButton(retryText, onClick = onRetry, variant = USButtonVariant.Primary, size = USButtonSize.Large)
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        USButton(retryText, onClick = onRetry, variant = USButtonVariant.Primary, size = USButtonSize.Large)
+                        if (secondaryText != null && onSecondary != null) {
+                            USButton(secondaryText, onClick = onSecondary, variant = USButtonVariant.Ghost, size = USButtonSize.Large)
+                        }
+                    }
                 }
             } else {
                 null

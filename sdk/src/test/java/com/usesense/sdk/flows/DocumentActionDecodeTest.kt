@@ -24,4 +24,12 @@ class DocumentActionDecodeTest {
         assertEquals(listOf("Passport", "Driving licence"), decode("""{"kind":"capture","capture":"document","documentTypes":["Passport","Driving licence"],"documentType":"Ignored"}""").documentTypes)
         assertEquals(emptyList<String>(), decode("""{"kind":"capture","capture":"document"}""").documentTypes)
     }
+
+    @Test
+    fun `a retake decodes with its words, and one without words is ignored`() {
+        val a = decode("""{"kind":"capture","capture":"document","documentType":"Bank statement","retake":{"reason":"wrong_document","title":"That doesn't look like a bank statement","message":"It looks like an electricity bill.","retriesLeft":1}}""")
+        assertEquals(DocumentRetake("wrong_document", "That doesn't look like a bank statement", "It looks like an electricity bill.", 1), a.retake)
+        assertEquals(null, decode("""{"kind":"capture","capture":"document","retake":{"title":""}}""").retake)
+        assertEquals(null, decode("""{"kind":"capture","capture":"document"}""").retake)
+    }
 }
