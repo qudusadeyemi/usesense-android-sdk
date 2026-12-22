@@ -171,8 +171,12 @@ class ObservationRulesTest {
         assertTrue(ObservationGate.inCollection(w, at(12)))
         assertTrue("the setup test is taken whatever collect_from says", ObservationGate.setupTestAllowed(w, at(9)))
         assertFalse(ObservationGate.setupTestAllowed(w, at(23)))
-        assertFalse(ObservationGate.inCollection(w, at(23)))
-        assertTrue(ObservationGate.pastCollection(w, at(23)))
+        // Bug 6: 24 hours of grace past collect_until; what is read then is held on the phone.
+        assertTrue(ObservationGate.inCollection(w, at(23)))
+        assertTrue(ObservationGate.inGrace(w, at(23)))
+        assertFalse(ObservationGate.pastCollection(w, at(23)))
+        assertFalse(ObservationGate.inCollection(w, at(23) + ObservationGate.GRACE_MS))
+        assertTrue(ObservationGate.pastCollection(w, at(23) + ObservationGate.GRACE_MS))
         assertFalse(ObservationGate.inCollection(w.copy(collecting = false), at(13)))
         assertFalse("the check_in route never collects", ObservationGate.inCollection(w.copy(route = "check_in"), at(13)))
     }

@@ -40,6 +40,7 @@ class DemoActivity : AppCompatActivity() {
     private lateinit var flowIdLayout: TextInputLayout
     private lateinit var flowIdInput: TextInputEditText
     private lateinit var runFlowButton: MaterialButton
+    private lateinit var stagingSwitch: com.google.android.material.materialswitch.MaterialSwitch
     private lateinit var resultCard: MaterialCardView
     private lateinit var resultText: TextView
 
@@ -58,11 +59,33 @@ class DemoActivity : AppCompatActivity() {
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         apiKeyInput.setText(prefs.getString(PREF_API_KEY, ""))
         flowIdInput.setText(prefs.getString(PREF_FLOW_ID, ""))
+        stagingSwitch.isChecked = prefs.getBoolean(PREF_STAGING, false)
         // Test automation (adb): start straight away with the given mock setup, e.g.
         //   adb shell am start -n com.usesense.demo/.DemoActivity --ez autostart true \
         //     --es mock_challenge none --es mock_step_up follow_dot --es mock_decision APPROVE
         //     (--es mock_head_steps left,up,right,down: the mock Head Turn's directions)
-        if (intent.getBooleanExtra(EXTRA_AUTOSTART, false)) startVerification()
+        if (intent.getBooleanExtra(EXTRA_AUTOSTART, false)) startVerification() else openAddressPrompt(intent)
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        openAddressPrompt(intent)
+    }
+
+    /**
+     * An address prompt: a link on our scheme, a test relay push (its deep
+     * link in the extras, as a customer's own push would carry it), or a
+     * hosted push or reminder tap. Anything else is ignored.
+     */
+    private fun openAddressPrompt(intent: android.content.Intent?) {
+        if (intent == null) return
+        val relay = intent.getStringExtra(DemoPush.EXTRA_RELAY_LINK)
+        when {
+            relay != null -> AddressCheck.handle(this, android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(relay)))
+            intent.data != null -> AddressCheck.handle(this, intent)
+            else -> AddressCheck.handleNotification(intent)
+        }
     }
 
     private fun bindViews() {
@@ -82,6 +105,7 @@ class DemoActivity : AppCompatActivity() {
         flowIdLayout = findViewById(R.id.flowIdLayout)
         flowIdInput = findViewById(R.id.flowIdInput)
         runFlowButton = findViewById(R.id.runFlowButton)
+        stagingSwitch = findViewById(R.id.stagingSwitch)
         resultCard = findViewById(R.id.resultCard)
         resultText = findViewById(R.id.resultText)
     }
@@ -93,6 +117,7 @@ class DemoActivity : AppCompatActivity() {
             apiKeyLayout.visibility = if (isMock) View.GONE else View.VISIBLE
             flowIdLayout.visibility = if (isMock) View.GONE else View.VISIBLE
             runFlowButton.visibility = if (isMock) View.GONE else View.VISIBLE
+            stagingSwitch.visibility = if (isMock) View.GONE else View.VISIBLE
             challengeCard.visibility = if (isMock) View.VISIBLE else View.GONE
             verdictCard.visibility = if (isMock) View.VISIBLE else View.GONE
         }
@@ -250,9 +275,13 @@ class DemoActivity : AppCompatActivity() {
         val flowId = flowIdInput.text?.toString()?.trim().orEmpty()
         if (key.isEmpty()) { toast("Enter your API key to run a flow"); return }
         if (flowId.isEmpty()) { toast("Enter a flow ID (flw_...)"); return }
-        val externalRef = externalUserId(null, default = "android-demo-user") ?: return
+        // A random ref per run unless one is typed: the test relay only takes these.
+        val externalRef = externalUserId(null, default = DemoPush.newRunRef()) ?: return
         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-            .putString(PREF_API_KEY, key).putString(PREF_FLOW_ID, flowId).apply()
+            .putString(PREF_API_KEY, key).putString(PREF_FLOW_ID, flowId)
+            .putBoolean(PREF_STAGING, stagingSwitch.isChecked).apply()
+        val staging = stagingSwitch.isChecked
+        val apiBase = if (staging) STAGING_API else UseSenseConfig.DEFAULT_BASE_URL
         runFlowButton.isEnabled = false
         Thread {
             val created = runCatching {
@@ -263,7 +292,7 @@ class DemoActivity : AppCompatActivity() {
                     .put("sdk_version", "android-demo")
                     .toString().toRequestBody("application/json".toMediaType())
                 val request = Request.Builder()
-                    .url("${UseSenseConfig.DEFAULT_BASE_URL.trimEnd('/')}/v1/flow-runs")
+                    .url("${apiBase.trimEnd('/')}/v1/flow-runs")
                     .header("x-api-key", key)
                     .header("x-environment", "sandbox")
                     .post(body)
@@ -278,21 +307,24 @@ class DemoActivity : AppCompatActivity() {
                     runId to token
                 }
             }
+            // Test relay: this phone gets the run's address prompts by push.
+            created.onSuccess { DemoPush.registerWithRelay(applicationContext, externalRef, "sandbox", staging) }
             runOnUiThread {
                 runFlowButton.isEnabled = true
                 created.fold(
-                    onSuccess = { (runId, token) -> launchFlow(runId, token) },
+                    onSuccess = { (runId, token) -> launchFlow(runId, token, apiBase) },
                     onFailure = { showFlowText("FLOW ERROR\n${it.message}") },
                 )
             }
         }.start()
     }
 
-    private fun launchFlow(runId: String, token: String) {
+    private fun launchFlow(runId: String, token: String, apiBase: String) {
         UseSenseFlows.run(
             activity = this,
             flowRunId = runId,
             sdkToken = token,
+            apiBaseUrl = apiBase,
             callback = object : FlowsCallback {
                 override fun onResult(result: FlowRunResult) = runOnUiThread {
                     showFlowText("Flow:    ${result.flowRunId}\nState:   ${result.state}\nOutcome: ${result.outcome ?: "N/A"}")
@@ -340,6 +372,8 @@ class DemoActivity : AppCompatActivity() {
         const val DEFAULT_EXTERNAL_USER_ID = "demo_user_001"
         const val EXTRA_AUTOSTART = "autostart"
         const val PREF_FLOW_ID = "flow_id"
+        const val PREF_STAGING = "staging"
+        const val STAGING_API = "https://staging.api.usesense.ai"
     }
 
     override fun onDestroy() {

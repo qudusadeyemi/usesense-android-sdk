@@ -18,6 +18,7 @@
 
     <!-- Allow cleartext for local mock server -->
     <application
+        android:name=".DemoApp"
         android:allowBackup="true"
         android:label="Sense Demo"
         android:theme="@style/Theme.UseSenseDemo"
@@ -26,12 +27,28 @@
         <activity
             android:name=".DemoActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:screenOrientation="portrait">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Address prompt links on the UseSense organisation's scheme. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="senseexample" android:host="prompt" />
+            </intent-filter>
         </activity>
+
+        <service
+            android:name=".DemoMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
     </application>
 
 </manifest>

@@ -75,6 +75,7 @@ internal class AddressStore(
     private val box: SecretBox = boxOverride ?: KeystoreSecretBox(),
 ) : DeviceKeyRegistry {
     private val prefs: SharedPreferences = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val appContext: Context = context.applicationContext
 
     /**
      * The binding id lives here, outside Auto Backup and device-to-device
@@ -183,6 +184,8 @@ internal class AddressStore(
         val w = token.windowId ?: return
         val t = readTokens(System.currentTimeMillis())
         writeTokens(Tokens(w, LinkedHashMap(t.byWindow).apply { put(w, token) }))
+        // Hosted push: a token the app already handed over covers this window too.
+        AddressPush.onWindowSaved(appContext, token)
     }
 
     /** Shows [windowId] from now on, when its token is held. */

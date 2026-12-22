@@ -247,6 +247,31 @@ internal class ObservationReceiver : BroadcastReceiver() {
 }
 
 /**
+ * HS-5a: since Android 9, ACTION_SHUTDOWN reaches only receivers registered
+ * at run time, never one in the manifest (which still serves Android 8 and
+ * older). So while the SDK's process is alive (a wake-up, the periodic job,
+ * the app in use) this one listens. Best effort: a phone that shuts down
+ * while the process is gone records nothing, and the night counts as before.
+ */
+internal object ShutdownWatch {
+    /** The application it is registered with (one per process; a test's new application registers again). */
+    @Volatile private var registeredWith: Context? = null
+
+    fun ensure(context: Context) {
+        val app = context.applicationContext
+        if (registeredWith === app) return
+        synchronized(this) {
+            if (registeredWith === app) return
+            // The system's own broadcast only: not exported, so no other app can claim a shutdown.
+            val filter = android.content.IntentFilter(Intent.ACTION_SHUTDOWN)
+            if (runCatching { androidx.core.content.ContextCompat.registerReceiver(app, ObservationBootReceiver(), filter, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED) }.isSuccess) {
+                registeredWith = app
+            }
+        }
+    }
+}
+
+/**
  * BOOT_COMPLETED and an app update: geofences, location updates and
  * activity transitions do not survive either, so they are registered again
  * (8.5). PROVIDERS_CHANGED with location back on: the geofence, which
@@ -264,6 +289,12 @@ internal class ObservationBootReceiver : BroadcastReceiver() {
                     if (AddressObservation.platformFactory(app).locationEnabled()) AddressObservation.locationRestored(app)
                 }
             }
+            // HS-5a: the phone is shutting down (a flat battery included). The time is kept and sent with the
+            // heartbeats after the next boot, so the night before it can still count. Written at once: the
+            // process does not outlive the broadcast.
+            Intent.ACTION_SHUTDOWN, ACTION_QUICKBOOT_OFF -> {
+                ObservationStore(context.applicationContext).putLongNow(ObservationStore.LAST_SHUTDOWN, AddressObservation.clock())
+            }
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, ACTION_QUICKBOOT -> {
                 val app = context.applicationContext
                 OffMain.run(this) {
@@ -278,5 +309,7 @@ internal class ObservationBootReceiver : BroadcastReceiver() {
     companion object {
         /** Some makers (HTC, a few Chinese ROMs) send this instead of BOOT_COMPLETED. */
         const val ACTION_QUICKBOOT = "android.intent.action.QUICKBOOT_POWERON"
+        /** The same makers' shutdown. */
+        const val ACTION_QUICKBOOT_OFF = "android.intent.action.QUICKBOOT_POWEROFF"
     }
 }

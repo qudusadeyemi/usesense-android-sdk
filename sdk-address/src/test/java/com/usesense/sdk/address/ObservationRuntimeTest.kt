@@ -21,6 +21,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import com.usesense.sdk.flows.HaaBurst
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -273,9 +274,94 @@ class ObservationRuntimeTest {
         assertNotNull(platform.geofences[W])
         now += 120_000L
         AddressObservation.onPeriodic(app, W)
+        assertTrue("bug 6: in the grace past collect_until", ObservationStore(app).window(W)!!.collecting)
+        now += ObservationGate.GRACE_MS
+        AddressObservation.onPeriodic(app, W)
         assertTrue(platform.nothingRegistered(W))
         assertFalse(ObservationStore(app).window(W)!!.collecting)
         assertTrue(W !in scheduler.periodic)
+    }
+
+    @Test
+    fun `bug 6 - readings in the grace are held, released by an extension, and otherwise deleted unsent`() = runBlocking {
+        AddressObservation.begin(app, window(until = now + 60_000L), setupTest = false)
+        now += 120_000L
+        platform.fixes = listOf(fix(1_000))
+        AddressObservation.takeBurst(app, W, "periodic")
+        assertTrue(ObservationQueue.shared(app).depth(W) > 0)
+        AddressObservation.upload(app, W)
+        assertEquals("held: nothing sent", 0, server.requestCount)
+        // No extension came: at the grace's end the held readings go, unsent.
+        now += ObservationGate.GRACE_MS
+        AddressObservation.onPeriodic(app, W)
+        assertFalse(ObservationStore(app).window(W)!!.collecting)
+        assertEquals(0, ObservationQueue.shared(app).depth(W))
+        AddressObservation.upload(app, W)
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `bug 6 - an extension releases the held readings`() = runBlocking {
+        AddressObservation.begin(app, window(until = now + 60_000L), setupTest = false)
+        now += 120_000L
+        platform.fixes = listOf(fix(1_000))
+        AddressObservation.takeBurst(app, W, "periodic")
+        ObservationStore(app).update(W) { it.copy(collectUntilMs = now + 3 * 86_400_000L) }
+        server.enqueue(envelope())
+        AddressObservation.upload(app, W)
+        assertEquals("/v1/address/ingest/batches", server.takeRequest().path)
+    }
+
+    @Test
+    fun `bug 10 - a newer check of the same kind replaces the older one, and the server hears it once`() = runBlocking {
+        val old = "c0000000-0000-4000-8000-000000000009"
+        AddressStore(app).saveToken(AddressToken("obs_old", old, null, 0L, server.url("/").toString().trimEnd('/'), AddressToken.OBSERVATION))
+        AddressObservation.begin(app, window().copy(windowId = old), setupTest = false)
+        AddressObservation.begin(app, window(), setupTest = false)
+        val o = ObservationStore(app).window(old)!!
+        assertFalse(o.collecting)
+        assertEquals("replaced", o.stopReason)
+        assertEquals(W, o.replacedBy)
+        assertTrue(ObservationStore(app).window(W)!!.collecting)
+        assertTrue(scheduler.heartbeats.contains(old to "replaced"))
+        server.enqueue(envelope { put("command", "stop") })
+        assertTrue(AddressObservation.heartbeat(app, old, "replaced"))
+        val r = server.takeRequest()
+        assertEquals("Bearer obs_old", r.getHeader("Authorization"))
+        val b = body(r)
+        assertEquals(old, b.getString("window_id"))
+        assertEquals(W, b.getString("replaced_by"))
+        assertNull("heard: not sent again", ObservationStore(app).window(old)!!.replacedBy)
+    }
+
+    @Test
+    fun `bug 10 - a newer check of another place leaves the older one running`() {
+        val old = "c0000000-0000-4000-8000-000000000009"
+        AddressObservation.begin(app, window().copy(windowId = old, geofence = ObservationGeofence(6.7, 3.3, 150f, 500f)), setupTest = false)
+        AddressObservation.begin(app, window(), setupTest = false)
+        val o = ObservationStore(app).window(old)!!
+        assertTrue(o.collecting)
+        assertNull(o.replacedBy)
+    }
+
+    @Test
+    fun `HS-5a - while the SDK runs, the shutdown is listened for at run time (Android 9 and later)`() {
+        // Robolectric lists the manifest's receiver too; the run-time one comes on top, once.
+        fun listening() = org.robolectric.Shadows.shadowOf(app).registeredReceivers.count { it.intentFilter.hasAction(Intent.ACTION_SHUTDOWN) }
+        val before = listening()
+        AddressObservation.begin(app, window(), setupTest = false)
+        AddressObservation.restoreAll(app, reason = "launch")
+        assertEquals(before + 1, listening())
+    }
+
+    @Test
+    fun `HS-5a - the heartbeat carries the clean shutdown before this boot, and only that`() {
+        AddressObservation.begin(app, window(), setupTest = false)
+        val boot = 1_764_400_000_000L
+        ObservationStore(app).putLongNow(ObservationStore.LAST_SHUTDOWN, boot - 3_600_000L)
+        assertEquals(HaaBurst.isoTime(boot - 3_600_000L), AddressObservation.heartbeatJson(app, W).getString("shutdown_at"))
+        ObservationStore(app).putLongNow(ObservationStore.LAST_SHUTDOWN, boot + 60_000L)
+        assertFalse(AddressObservation.heartbeatJson(app, W).has("shutdown_at"))
     }
 
     @Test

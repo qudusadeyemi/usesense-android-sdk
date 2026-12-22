@@ -159,7 +159,7 @@ object AddressCheck {
         if (intent == null) return false
         val n = intent.getStringExtra(AddressNotifications.EXTRA_NOTIFICATION)
         val w = intent.getStringExtra(AddressNotifications.EXTRA_WINDOW)
-        if (n == null && w == null) return false
+        if (n == null && w == null && AddressPush.tapLink(intent) == null) return false
         ctx.startActivity(
             Intent(ctx, AddressProgressActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -233,6 +233,33 @@ object AddressCheck {
         return true
     }
 
+    /**
+     * Hosted push (optional; your organisation adds its Firebase service
+     * account in Sense, Settings, Data). Pass the FCM registration token
+     * from `FirebaseMessaging.getInstance().token` and from
+     * `FirebaseMessagingService.onNewToken`. The SDK registers it for every
+     * address check on this phone, and for ones that start later. Safe on
+     * the main thread.
+     */
+    @JvmStatic
+    fun setPushToken(context: Context, fcmToken: String) {
+        AddressPush.setToken(context.applicationContext, fcmToken)
+    }
+
+    /** True for a message Sense sent (its data keys start `usesense_`). */
+    @JvmStatic
+    fun isAddressPush(data: Map<String, String>): Boolean = AddressPush.isOurs(data)
+
+    /**
+     * Shows a Sense push that arrived while your app is in the foreground
+     * (call it from `FirebaseMessagingService.onMessageReceived`; in the
+     * background Android shows it and the tap reaches [handleNotification]).
+     * Returns false, and shows nothing, for anyone else's message.
+     */
+    @JvmStatic
+    fun showPush(context: Context, data: Map<String, String>, title: String?, body: String?): Boolean =
+        AddressPush.show(context.applicationContext, data, title, body)
+
     /** True when an address check is running on this device (a token is held). */
     @JvmStatic
     fun isActive(context: Context): Boolean = AddressStore(context).token() != null
@@ -246,6 +273,7 @@ object AddressCheck {
     fun clear(context: Context) {
         val store = AddressStore(context)
         AddressNotifications.cancelAll(context, store)
+        AddressPush.forget(context.applicationContext)
         runCatching { AddressObservation.clearAll(context.applicationContext) }
         store.clearAll()
     }

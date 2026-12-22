@@ -76,8 +76,10 @@ internal object AddressObservation {
      * setup_test burst when [setupTest] (RE-32).
      */
     fun begin(context: Context, window: ObservationWindow, setupTest: Boolean) {
+        ShutdownWatch.ensure(context)
         val obs = store(context)
         obs.save(window)
+        replaceOlder(context, window)
         if (!window.isPassive || !window.collecting) return
         val now = clock()
         if (ObservationGate.pastCollection(window, now)) {
@@ -88,6 +90,28 @@ internal object AddressObservation {
         val scheduler = schedulerFactory(context)
         scheduler.schedulePeriodic(window.windowId)
         if (setupTest) scheduler.enqueueBurst(window.windowId, "setup_test")
+    }
+
+    /**
+     * Bug 10: the phone follows one check of each kind at a place. An older
+     * one of [newer]'s kind at the same place stops here, and a heartbeat
+     * tells the server, under the older check's own token, which check
+     * replaced it. A check of another place (another person's home on an
+     * agent's phone) stands.
+     */
+    internal fun replaceOlder(context: Context, newer: ObservationWindow) {
+        val obs = store(context)
+        val here = newer.geofence ?: return
+        val older = obs.windows().filter {
+            it.windowId != newer.windowId && (it.profile ?: "home") == (newer.profile ?: "home") && it.replacedBy == null &&
+                !(!it.collecting && (it.stopReason == "window_ended" || it.stopReason == "replaced")) &&
+                it.geofence?.isSamePlace(here) == true
+        }
+        for (o in older) {
+            obs.update(o.windowId) { it.copy(replacedBy = newer.windowId) }
+            if (o.collecting) stop(context, o.windowId, "replaced", uploadAfter = true)
+            schedulerFactory(context).enqueueHeartbeat(o.windowId, "replaced")
+        }
     }
 
     /**
@@ -107,7 +131,7 @@ internal object AddressObservation {
             if (force || now - obs.long(ObservationStore.GEOFENCE_AT, w.windowId) >= GEOFENCE_REFRESH_MS) {
                 // Stamped only when Play services added it (its Task succeeded). A failure clears the stamp, so
                 // the next periodic job (or location coming back on) registers it again rather than in 6 hours.
-                platform.registerGeofence(w.windowId, g, w.collectUntilMs) { ok ->
+                platform.registerGeofence(w.windowId, g, w.collectUntilMs + ObservationGate.GRACE_MS) { ok ->
                     obs.putLong(ObservationStore.GEOFENCE_AT, if (ok) now else 0L, w.windowId)
                 }
             }
@@ -155,6 +179,10 @@ internal object AddressObservation {
      * The token, the queue and the pepper are kept.
      */
     fun stop(context: Context, windowId: String, reason: String, uploadAfter: Boolean) {
+        // Bug 6: what was read in the grace past collect_until never goes up.
+        store(context).window(windowId)?.collectUntilMs?.takeIf { it > 0L }?.let { until ->
+            runCatching { queue(context).deleteBurstsFrom(windowId, until) }
+        }
         store(context).update(windowId) { it.copy(collecting = false, stopReason = reason) }
         unregister(context, windowId)
         val scheduler = schedulerFactory(context)
@@ -187,9 +215,12 @@ internal object AddressObservation {
     fun restoreAll(context: Context, reason: String) {
         // An app that never observed (or whose windows are all gone) has nothing to restore.
         if (!ObservationStore.inUse(context)) return
+        ShutdownWatch.ensure(context)
         val now = clock()
         val scheduler = schedulerFactory(context)
         for (w in store(context).windows()) {
+            // Bug 10: a replacement the server has not heard yet is told again.
+            if (w.replacedBy != null) scheduler.enqueueHeartbeat(w.windowId, "replaced")
             if (w.collecting && w.isPassive) {
                 if (ObservationGate.pastCollection(w, now)) {
                     stop(context, w.windowId, "collect_until", uploadAfter = true)
@@ -328,6 +359,7 @@ internal object AddressObservation {
      * upload when one is due.
      */
     suspend fun onPeriodic(context: Context, windowId: String) {
+        ShutdownWatch.ensure(context)
         val now = clock()
         val obs = store(context)
         obs.putLong(ObservationStore.LAST_WAKE, now)
@@ -517,6 +549,9 @@ internal object AddressObservation {
         val hb = JSONObject()
             .put("at", HaaBurst.isoTime(now))
             .put("boot_at", HaaBurst.isoTime(facts.bootAtMs))
+        // HS-5a: the clean shutdown that ended the phone's last run, while it is the one before this boot.
+        obs.long(ObservationStore.LAST_SHUTDOWN).takeIf { it in 1..facts.bootAtMs }?.let { hb.put("shutdown_at", HaaBurst.isoTime(it)) }
+        hb
             .put("permissions", facts.permissions)
             .put("power", facts.power)
             .put("location_services_on", facts.locationServicesOn)
@@ -605,7 +640,7 @@ internal object AddressObservation {
         val q = queue(context)
         val limits = w.upload.copy(maxReadings = (w.upload.maxReadings shr obs.int("shrink", windowId)).coerceAtLeast(5))
         // Contract change (b): readings the server would drop on receipt are left out here and counted in `dropped`.
-        val batch = q.pendingBatch(windowId) ?: q.makeBatch(windowId, limits, now, { b -> BurstAssembler.forServer(b, now, w.collectFromMs) }) { batchId, seq, bursts, dropped, since ->
+        val batch = q.pendingBatch(windowId) ?: q.makeBatch(windowId, limits, now, { b -> BurstAssembler.forServer(b, now, w.collectFromMs) }, heldFromMs = w.collectUntilMs) { batchId, seq, bursts, dropped, since ->
             batchBody(context, batchId, windowId, seq, w.pepperVersion, bursts, dropped, since)
         } ?: return
         // A signing cancelled with the upload stops here: the batch waits, unposted, for the next upload.
@@ -693,14 +728,20 @@ internal object AddressObservation {
         val fp = tokenFingerprint(token.token)
         if (authHeld(obs, windowId, fp, now)) return true
         val pendingNonce = pendingNonce(w, now)
-        if (pendingNonce == null && now - obs.long(ObservationStore.LAST_HEARTBEAT, windowId) < HEARTBEAT_MIN_MS) return true
+        val replacedBy = w.replacedBy
+        if (replacedBy == null && pendingNonce == null && now - obs.long(ObservationStore.LAST_HEARTBEAT, windowId) < HEARTBEAT_MIN_MS) return true
         val body = JSONObject().put("window_id", windowId).put("sdk", sdkJson()).put("heartbeat", heartbeatJson(context, windowId))
+        if (replacedBy != null) body.put("replaced_by", replacedBy)
         if (pendingNonce != null) {
             // Single use: cleared whatever happens next.
             obs.update(windowId) { it.copy(integrityNonce = null, integrityNonceExpiresAtMs = 0L) }
             integrityAttestation(context, windowId, pendingNonce)?.let { body.put("attestation", it) }
         }
         val answer = apiFactory(token.apiBaseUrl).postHeartbeat(token.token, appId(context), body)
+        // Bug 10: heard (or the window is over, or the token gone): nothing more to tell.
+        if (replacedBy != null && answer !is ObservationApi.Answer.Unavailable && answer !is ObservationApi.Answer.Failed && answer !is ObservationApi.Answer.RateLimited) {
+            obs.update(windowId) { it.copy(replacedBy = null, collecting = false, stopReason = "replaced") }
+        }
         return when (answer) {
             is ObservationApi.Answer.Ok -> {
                 obs.putLong(ObservationStore.LAST_HEARTBEAT, now, windowId)
@@ -780,6 +821,9 @@ internal object AddressObservation {
             obs.update(windowId) { it.copy(route = ObservationWindow.ROUTE_CHECK_IN) }
             if (w.collecting) stop(context, windowId, "route_check_in", uploadAfter = true)
         }
+        // The server answered: past collect_until it would have extended by now if it meant to (it decides
+        // before the last night), so the grace (bug 6) is over at once.
+        obs.window(windowId)?.let { cur -> if (cur.collecting && ObservationGate.inGrace(cur, now)) stop(context, windowId, "window_ended", uploadAfter = true) }
         env.prompts?.let { p ->
             val prompts = LocalPrompt.decodeList(p, now, windowId)
             if (prompts.isNotEmpty()) runCatching { AddressNotifications.schedule(context, addressStore(context), prompts, now) }

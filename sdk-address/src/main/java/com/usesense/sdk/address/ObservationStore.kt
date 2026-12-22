@@ -77,6 +77,11 @@ internal class ObservationStore(
         prefs.edit().putLong(k(key, windowId), value).apply()
     }
 
+    /** Written before returning: for a broadcast the process may not outlive (ACTION_SHUTDOWN). */
+    fun putLongNow(key: String, value: Long, windowId: String? = null) {
+        prefs.edit().putLong(k(key, windowId), value).commit()
+    }
+
     fun int(key: String, windowId: String? = null): Int = prefs.getInt(k(key, windowId), 0)
 
     fun putInt(key: String, value: Int, windowId: String? = null) {
@@ -137,6 +142,8 @@ internal class ObservationStore(
         /** When the refused token is tried again (0: at once). */
         const val AUTH_RETRY_AT = "auth_retry_at_ms"
         const val LAST_FIX = "last_fix_ms"
+        /** HS-5a: when the phone last shut down cleanly (ACTION_SHUTDOWN), sent with heartbeats after the boot. */
+        const val LAST_SHUTDOWN = "last_shutdown_ms"
         const val LAST_WAKE = "last_wake_ms"
         const val ACTIVITY = "activity"
         const val STILL_SINCE = "still_since_ms"

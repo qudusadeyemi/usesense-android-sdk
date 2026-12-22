@@ -92,11 +92,21 @@ internal class DocumentUploadState {
 }
 
 /** The other check a link opened, in short: whose address and who asked (R12). Null parts were not sent. */
-internal data class SwitchOffer(val place: String?, val operator: String?, val currentPlace: String?) {
-    fun text(): String {
-        val other = listOfNotNull(place?.let { "for $it" }, operator?.let { "asked for by $it" }).joinToString(", ")
+internal data class SwitchOffer(
+    val place: String?,
+    val operator: String?,
+    val currentPlace: String?,
+    /** When each check ends (UTC ms, 0 unknown): names them apart when the places read the same. */
+    val endsAtMs: Long = 0,
+    val currentEndsAtMs: Long = 0,
+) {
+    fun text(zone: java.util.TimeZone = java.util.TimeZone.getDefault(), locale: java.util.Locale = java.util.Locale.UK): String {
+        val same = place == currentPlace && endsAtMs > 0 && currentEndsAtMs > 0 && endsAtMs != currentEndsAtMs
+        fun ends(ms: Long): String? = if (same) "ending ${java.text.SimpleDateFormat("d MMM", locale).apply { timeZone = zone }.format(java.util.Date(ms))}" else null
+        val other = listOfNotNull(place?.let { "for $it" }, operator?.let { "asked for by $it" }, ends(endsAtMs)).joinToString(", ")
         val head = if (other.isEmpty()) "This link is for a different address check." else "This link is for a different address check, $other."
-        val now = currentPlace?.let { "This phone is following the check for $it." } ?: "This phone is already following another address check."
+        val current = listOfNotNull(currentPlace?.let { "for $it" }, ends(currentEndsAtMs)).joinToString(", ")
+        val now = if (current.isEmpty()) "This phone is already following another address check." else "This phone is following the check $current."
         return "$head $now Open the new one? The other check keeps running."
     }
 }
@@ -189,6 +199,7 @@ internal class AddressProgressActivity : ComponentActivity() {
     }
 
     private fun notificationTap(intent: Intent): AddressDeepLink? {
+        AddressPush.tapLink(intent)?.let { return it }
         val n = intent.getStringExtra(AddressNotifications.EXTRA_NOTIFICATION)
         val w = intent.getStringExtra(AddressNotifications.EXTRA_WINDOW)
         if (n == null && w == null) return null
@@ -283,7 +294,7 @@ internal class AddressProgressActivity : ComponentActivity() {
         val client = AddressClient(token.apiBaseUrl)
         val theirs = withContext(Dispatchers.IO) { runCatching { ProgressView.decode(client.progress(token)) }.getOrNull() }
         val ours = withContext(Dispatchers.IO) { runCatching { ProgressView.decode(AddressClient(held.apiBaseUrl).progress(held)) }.getOrNull() }
-        state.switchOffer = SwitchOffer(theirs?.place(), theirs?.operatorName, ours?.place())
+        state.switchOffer = SwitchOffer(theirs?.place(), theirs?.operatorName, ours?.place(), theirs?.endsAtMs ?: 0, ours?.endsAtMs ?: 0)
         load()
     }
 

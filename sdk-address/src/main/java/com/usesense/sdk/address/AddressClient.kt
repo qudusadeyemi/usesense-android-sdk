@@ -138,6 +138,17 @@ internal class AddressClient(
         send(builder("/v1/address/windows/${enc(window)}/prompts/${enc(notificationId)}/handled", token.token).post(body.toString().toRequestBody(json)).build())
     }
 
+    /**
+     * Hosted push: this phone's FCM token, registered for the window's
+     * person (`PUT /v1/address/windows/:id/push-token`, 204). The
+     * organisation's own Firebase service account sends.
+     */
+    fun registerPush(token: AddressToken, fcmToken: String) {
+        val window = token.windowId ?: return
+        val body = JSONObject().put("platform", "android").put("token", fcmToken)
+        send(builder("/v1/address/windows/${enc(window)}/push-token", token.token).put(body.toString().toRequestBody(json)).build())
+    }
+
     /** A withdrawal from "What's collected and how to stop" (PR-4, 16.3). */
     fun withdraw(token: AddressToken, purpose: String, textVersion: String, locale: String, screenId: String) =
         consent(token, purpose, "withdrawn", textVersion, locale, screenId)

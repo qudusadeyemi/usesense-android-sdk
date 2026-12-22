@@ -47,11 +47,23 @@ internal data class Cadence(
 
 /** `geofence`: the pin or anchor, 150 m, with a 500 m outer ring (8.5). */
 internal data class ObservationGeofence(val lat: Double, val lng: Double, val radiusM: Float, val outerRadiusM: Float) {
+    /** Bug 10: the two centres are one place, so a newer check here replaces an older one, another person's included. */
+    fun isSamePlace(other: ObservationGeofence): Boolean {
+        val toRad = Math.PI / 180
+        val dLat = (other.lat - lat) * toRad
+        val dLng = (other.lng - lng) * toRad
+        val a = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(lat * toRad) * Math.cos(other.lat * toRad) * Math.sin(dLng / 2) * Math.sin(dLng / 2)
+        return 2 * 6_371_000.0 * Math.asin(Math.min(1.0, Math.sqrt(a))) <= SAME_PLACE_M
+    }
+
     fun toJson(): JSONObject = JSONObject()
         .put("centre", JSONObject().put("lat", lat).put("lng", lng))
         .put("radius_m", radiusM.toDouble()).put("outer_radius_m", outerRadiusM.toDouble())
 
     companion object {
+        /** Within this, two checks' centres are one place (the server's `SAME_PLACE_M`). */
+        const val SAME_PLACE_M = 200.0
+
         fun decode(o: JSONObject?): ObservationGeofence? {
             val c = o?.optJSONObject("centre") ?: return null
             val lat = c.optDouble("lat", Double.NaN)
@@ -247,6 +259,12 @@ internal data class ObservationWindow(
     val unannouncedSlotHours: Int = UnannouncedCheckIn.DEFAULT_SLOT_HOURS,
     /** `daily_periods`: a shop's opening hours per weekday; null for a home (contract section 3). */
     val dailyPeriods: DailyPeriods? = null,
+    /**
+     * Bug 10 (Dec 2026 field test): a newer check of the same kind was set up
+     * on this phone. This one is told so (a heartbeat with `replaced_by`,
+     * under its own token) until the server has heard, and the server ends it.
+     */
+    val replacedBy: String? = null,
 ) {
     val isPassive: Boolean get() = route == ROUTE_PASSIVE
 
@@ -275,6 +293,7 @@ internal data class ObservationWindow(
         .put("unannounced_slot_start", unannouncedSlotStart ?: JSONObject.NULL)
         .put("unannounced_slot_hours", unannouncedSlotHours)
         .put("daily_periods", dailyPeriods?.toJson() ?: JSONObject.NULL)
+        .put("replaced_by", replacedBy ?: JSONObject.NULL)
 
     companion object {
         const val ROUTE_PASSIVE = "passive"
@@ -311,6 +330,7 @@ internal data class ObservationWindow(
                 unannouncedSlotStart = o.optStringOrNull("unannounced_slot_start"),
                 unannouncedSlotHours = o.optInt("unannounced_slot_hours", UnannouncedCheckIn.DEFAULT_SLOT_HOURS),
                 dailyPeriods = DailyPeriods.decode(o.optJSONObject("daily_periods")),
+                replacedBy = o.optStringOrNull("replaced_by"),
             )
         }
 
@@ -374,9 +394,24 @@ internal object ObservationGate {
      */
     const val CLOCK_SKEW_MS = 15 * 60_000L
 
-    /** Inside `[collect_from, collect_until)`. A window without a known end is not collected. */
+    /**
+     * RE-29 (Dec 2026 field test, bug 6): the phone keeps collecting this long
+     * past `collect_until`, so an extension the server decided while the
+     * phone was out of reach still finds it collecting. What it reads then
+     * stays on the phone until the server moves `collect_until` past it, and
+     * is deleted unsent if it never does (and at once on any server answer
+     * that does not extend): nothing read after the end the person agreed to
+     * leaves the phone.
+     */
+    const val GRACE_MS = 24 * 3600_000L
+
+    /** Inside `[collect_from, collect_until + grace)`. A window without a known end is not collected. */
     fun inCollection(w: ObservationWindow, nowMs: Long): Boolean =
-        w.collecting && w.isPassive && w.collectUntilMs > 0L && nowMs >= w.collectFromMs - CLOCK_SKEW_MS && nowMs < w.collectUntilMs
+        w.collecting && w.isPassive && w.collectUntilMs > 0L && nowMs >= w.collectFromMs - CLOCK_SKEW_MS && nowMs < w.collectUntilMs + GRACE_MS
+
+    /** Past `collect_until`, inside the grace. */
+    fun inGrace(w: ObservationWindow, nowMs: Long): Boolean =
+        w.collectUntilMs > 0L && nowMs >= w.collectUntilMs && nowMs < w.collectUntilMs + GRACE_MS
 
     /**
      * The setup test burst (RE-32) is taken right after setup, whatever
@@ -385,8 +420,8 @@ internal object ObservationGate {
     fun setupTestAllowed(w: ObservationWindow, nowMs: Long): Boolean =
         w.collecting && w.isPassive && w.collectUntilMs > nowMs
 
-    /** Past `collect_until`: collection stops (SDK-30). */
-    fun pastCollection(w: ObservationWindow, nowMs: Long): Boolean = w.collectUntilMs in 1..nowMs
+    /** Past `collect_until` and the grace: collection stops (SDK-30). */
+    fun pastCollection(w: ObservationWindow, nowMs: Long): Boolean = w.collectUntilMs > 0L && nowMs >= w.collectUntilMs + GRACE_MS
 
     /**
      * Inside the daily period widened by the margin on both sides. No period

@@ -208,6 +208,8 @@ internal class ObservationQueue(
          * left out (counted in `dropped`); a null burst is dropped whole.
          */
         prune: (JSONObject) -> Pair<JSONObject?, Int> = { it to 0 },
+        /** Bug 6: bursts queued at or after this (the grace past `collect_until`) wait. 0: none wait. */
+        heldFromMs: Long = 0L,
         build: (batchId: String, seq: Long, bursts: JSONArray, dropped: Int, droppedSinceMs: Long?) -> JSONObject,
     ): Batch? = synchronized(lock) {
         val db = helper.writableDatabase
@@ -215,7 +217,8 @@ internal class ObservationQueue(
         val rows = ArrayList<Triple<Long, Int, JSONObject>>()
         val created = HashMap<Long, Long>()
         var readings = 0
-        db.rawQuery("SELECT id, readings, body, created_ms FROM bursts WHERE window_id = ? ORDER BY id ASC", arrayOf(windowId)).use { c ->
+        val held = if (heldFromMs > 0L) " AND created_ms < $heldFromMs" else ""
+        db.rawQuery("SELECT id, readings, body, created_ms FROM bursts WHERE window_id = ?$held ORDER BY id ASC", arrayOf(windowId)).use { c ->
             while (c.moveToNext()) {
                 val stored = c.getInt(1)
                 if (rows.isNotEmpty() && readings + stored > limits.maxReadings) break
@@ -271,6 +274,11 @@ internal class ObservationQueue(
             db.endTransaction()
         }
         Batch(batchId, windowId, seq, used.sumOf { it.second }, used.size, body, used.map { it.first to (created[it.first] ?: nowMs) })
+    }
+
+    /** Bug 6: the bursts queued at or after [fromMs] (the grace past `collect_until`) are deleted unsent. */
+    fun deleteBurstsFrom(windowId: String, fromMs: Long): Int = synchronized(lock) {
+        helper.writableDatabase.delete("bursts", "window_id = ? AND created_ms >= ?", arrayOf(windowId, fromMs.toString()))
     }
 
     /** The server acknowledged [batchId]: it goes. */

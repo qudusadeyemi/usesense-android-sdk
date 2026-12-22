@@ -118,6 +118,16 @@
                 android:inputType="text" />
         </com.google.android.material.textfield.TextInputLayout>
 
+        <!-- Staging: the flow run, the SDK and the test relay use Sense's staging API -->
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/stagingSwitch"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:visibility="gone"
+            android:text="Staging API"
+            android:textColor="#B0B0CC" />
+
         <!-- Session Type -->
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
