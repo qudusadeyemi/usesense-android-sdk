@@ -242,13 +242,14 @@ class ObservationRuntimeTest {
     fun `no activity transitions without the activity consent`() {
         AddressObservation.begin(app, window(activity = false), setupTest = false)
         assertFalse(platform.activityRegistered)
-        assertTrue(scheduler.bursts.isEmpty())
+        assertEquals("setup's own readings, setup test or not", listOf(W to "foreground"), scheduler.bursts)
     }
 
     @Test
     fun `outside the daily period only the geofence is held, and no periodic burst is taken`() = runBlocking {
         now = java.time.ZonedDateTime.of(2026, 12, 2, 13, 0, 0, 0, java.time.ZoneId.of("Africa/Lagos")).toInstant().toEpochMilli()
         AddressObservation.begin(app, window(), setupTest = false)
+        scheduler.bursts.clear() // setup's own readings
         assertNotNull(platform.geofences[W])
         assertNull(platform.updatesInterval)
         assertFalse(platform.activityRegistered)
@@ -367,6 +368,7 @@ class ObservationRuntimeTest {
     @Test
     fun `moving switches updates to the moving cadence and bursts with high accuracy`() = runBlocking {
         AddressObservation.begin(app, window(), setupTest = false)
+        scheduler.bursts.clear() // setup's own readings
         AddressObservation.onActivity(app, "walking", entered = true)
         assertEquals(300, platform.updatesInterval)
         assertEquals(listOf(W to "activity_change"), scheduler.bursts)

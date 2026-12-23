@@ -72,8 +72,9 @@ internal object AddressObservation {
 
     /**
      * After setup (contract section 3): keeps [window] and, on the passive
-     * route, registers its wake-ups and the periodic floor, and schedules the
-     * setup_test burst when [setupTest] (RE-32).
+     * route, registers its wake-ups and the periodic floor, and takes the
+     * first readings at once: the setup_test burst when [setupTest] (RE-32),
+     * else a foreground one.
      */
     fun begin(context: Context, window: ObservationWindow, setupTest: Boolean) {
         ShutdownWatch.ensure(context)
@@ -89,7 +90,9 @@ internal object AddressObservation {
         register(context, window, now, force = true)
         val scheduler = schedulerFactory(context)
         scheduler.schedulePeriodic(window.windowId)
-        if (setupTest) scheduler.enqueueBurst(window.windowId, "setup_test")
+        // Dec 2026 field test: setup happens at the place, often already
+        // inside the night; its readings are the first evidence, setup test or not.
+        scheduler.enqueueBurst(window.windowId, if (setupTest) "setup_test" else "foreground")
     }
 
     /**
