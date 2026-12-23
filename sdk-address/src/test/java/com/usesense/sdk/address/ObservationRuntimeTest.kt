@@ -239,6 +239,24 @@ class ObservationRuntimeTest {
     }
 
     @Test
+    fun `the server's nightly wake takes a periodic burst inside the period, and only a heartbeat outside it`() {
+        AddressObservation.begin(app, window(), setupTest = false)
+        scheduler.bursts.clear()
+        val wake = mapOf("usesense_kind" to "observation_wake", "usesense_window_id" to W)
+        assertTrue(AddressCheck.isAddressPush(wake))
+        assertTrue("shows nothing, but is Sense's", AddressCheck.showPush(app, wake, null, null))
+        assertEquals(listOf(W to "periodic"), scheduler.bursts)
+        assertEquals(W to "periodic", scheduler.heartbeats.last())
+        scheduler.bursts.clear()
+        now = java.time.ZonedDateTime.of(2026, 12, 2, 13, 0, 0, 0, java.time.ZoneId.of("Africa/Lagos")).toInstant().toEpochMilli()
+        AddressCheck.showPush(app, wake, null, null)
+        assertTrue("midday: no burst", scheduler.bursts.isEmpty())
+        // Another check's wake does nothing here.
+        AddressCheck.showPush(app, wake + ("usesense_window_id" to "other"), null, null)
+        assertTrue(scheduler.bursts.isEmpty())
+    }
+
+    @Test
     fun `no activity transitions without the activity consent`() {
         AddressObservation.begin(app, window(activity = false), setupTest = false)
         assertFalse(platform.activityRegistered)

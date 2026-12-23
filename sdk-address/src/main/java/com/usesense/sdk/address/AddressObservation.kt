@@ -361,6 +361,24 @@ internal object AddressObservation {
      * is due inside the period, sends the 6-hourly heartbeat, and starts an
      * upload when one is due.
      */
+    /**
+     * The server's nightly wake (a high-priority FCM data message, which
+     * Doze lets through): a periodic burst for each passive window inside
+     * its daily period, and a heartbeat. [windowId] null: every window.
+     * Called on the messaging service's thread; the work runs in WorkManager.
+     */
+    fun onWake(context: Context, windowId: String?) {
+        ShutdownWatch.ensure(context)
+        val now = clock()
+        val scheduler = schedulerFactory(context)
+        for (w in store(context).windows()) {
+            if (windowId != null && w.windowId != windowId) continue
+            if (!w.collecting || !w.isPassive || ObservationGate.pastCollection(w, now)) continue
+            if (ObservationGate.periodicAllowed(w, now)) scheduler.enqueueBurst(w.windowId, "periodic")
+            scheduler.enqueueHeartbeat(w.windowId, "periodic")
+        }
+    }
+
     suspend fun onPeriodic(context: Context, windowId: String) {
         ShutdownWatch.ensure(context)
         val now = clock()

@@ -254,7 +254,9 @@ object AddressCheck {
      * Shows a Sense push that arrived while your app is in the foreground
      * (call it from `FirebaseMessagingService.onMessageReceived`; in the
      * background Android shows it and the tap reaches [handleNotification]).
-     * Returns false, and shows nothing, for anyone else's message.
+     * Sense's nightly wake (a data-only message, any app state) shows
+     * nothing: the SDK takes that night's readings. Returns false, and shows
+     * nothing, for anyone else's message.
      */
     @JvmStatic
     fun showPush(context: Context, data: Map<String, String>, title: String?, body: String?): Boolean =

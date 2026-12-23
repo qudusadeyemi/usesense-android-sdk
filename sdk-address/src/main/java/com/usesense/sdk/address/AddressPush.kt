@@ -15,7 +15,8 @@ import kotlinx.coroutines.launch
  *
  * A Sense message's data keys start `usesense_`: usesense_notification_id,
  * usesense_template, usesense_window_id, usesense_claim_id,
- * usesense_visit_id, usesense_expires_at.
+ * usesense_visit_id, usesense_expires_at. The nightly wake (passive route)
+ * is data only: usesense_kind = observation_wake, usesense_window_id.
  */
 internal object AddressPush {
     private const val PREFS = "usesense_address_push"
@@ -24,6 +25,8 @@ internal object AddressPush {
     const val DATA_WINDOW = "usesense_window_id"
     const val DATA_TEMPLATE = "usesense_template"
     const val DATA_EXPIRES = "usesense_expires_at"
+    const val DATA_KIND = "usesense_kind"
+    const val KIND_WAKE = "observation_wake"
 
     /** Tests replace it to run the registration inline. */
     internal var launch: (suspend () -> Unit) -> Unit = { work -> scope.launch { runCatching { work() } } }
@@ -59,7 +62,10 @@ internal object AddressPush {
         }
     }
 
-    fun isOurs(data: Map<String, String>): Boolean = !data[DATA_NOTIFICATION].isNullOrBlank()
+    fun isOurs(data: Map<String, String>): Boolean = !data[DATA_NOTIFICATION].isNullOrBlank() || isWake(data)
+
+    /** The server's nightly wake: no notification, the SDK takes its readings. */
+    fun isWake(data: Map<String, String>): Boolean = data[DATA_KIND] == KIND_WAKE
 
     /** The prompt a tapped Sense push stands for (Android puts the data in the launch intent's extras). */
     fun tapLink(intent: Intent): AddressDeepLink? {
@@ -68,6 +74,10 @@ internal object AddressPush {
     }
 
     fun show(context: Context, data: Map<String, String>, title: String?, body: String?): Boolean {
+        if (isWake(data)) {
+            AddressObservation.onWake(context, data[DATA_WINDOW]?.takeIf { it.isNotBlank() })
+            return true
+        }
         if (!isOurs(data) || title.isNullOrBlank()) return false
         val expires = data[DATA_EXPIRES]?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() } ?: 0L
         if (expires in 1..System.currentTimeMillis()) return true
