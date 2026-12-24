@@ -464,8 +464,15 @@ class LiveSenseV4Activity : ComponentActivity() {
                     connectivity = com.usesense.sdk.upload.UploadConnectivity.of(applicationContext),
                 )
                 val stats = motion.stats()
+                // Video: a budget of max(300 s, bytes at 16 KB/s) and a 60 s idle timeout.
+                // The java.net timeouts sit at the budget, so only the queue ends a send,
+                // and never re-sends one the server is already checking.
+                val videoPolicy = com.usesense.sdk.upload.UploadPolicy.forVideo(mp4.size.toLong())
+                val budgetMs = videoPolicy.totalTimeoutMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                val transport = V4TransportTimeouts(uploadMs = budgetMs, readMs = budgetMs)
                 val item = queue.enqueue(
                     kind = com.usesense.sdk.upload.UploadKind.VIDEO,
+                    itemPolicy = videoPolicy,
                     prepare = { mp4 },
                     send = { bytes ->
                         val call = this
@@ -478,6 +485,7 @@ class LiveSenseV4Activity : ComponentActivity() {
                             publicKeySpkiB64 = sig.publicKeySpkiB64,
                             assuranceLevel = sig.assuranceLevel,
                             stats = stats,
+                            timeouts = transport,
                             idempotencyKey = call.idempotencyKey,
                             onProgress = { sent, total ->
                                 call.progress(sent, total)

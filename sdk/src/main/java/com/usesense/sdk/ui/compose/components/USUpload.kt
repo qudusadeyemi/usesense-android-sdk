@@ -280,7 +280,13 @@ fun UploadThumbnailTray(
             }
         }
         val hint = entries.map { (it.item?.hint ?: idleHint).collectAsState().value }.maxOrNull() ?: UploadHint.NONE
-        SlowHint(hint, copy, onDark, onKeepWaiting = { entries.forEach { it.item?.keepWaiting() } }, onRetry = { entries.forEach { it.item?.retryNow() } })
+        val anySending = states.any { it is UploadState.Sending }
+        SlowHint(
+            hint, copy, onDark,
+            onKeepWaiting = { entries.forEach { it.item?.keepWaiting() } },
+            onRetry = { entries.forEach { it.item?.retryNow() } },
+            canRetry = anySending,
+        )
     }
 }
 
@@ -385,7 +391,15 @@ private fun TextAction(text: String, onClick: () -> Unit, color: Color) {
 
 /** The slow hints: "taking longer than usual", then "Keep waiting / Try again". */
 @Composable
-fun SlowHint(hint: UploadHint, copy: UploadCopy, onDark: Boolean = false, onKeepWaiting: () -> Unit, onRetry: () -> Unit) {
+fun SlowHint(
+    hint: UploadHint,
+    copy: UploadCopy,
+    onDark: Boolean = false,
+    onKeepWaiting: () -> Unit,
+    onRetry: () -> Unit,
+    /** False once the body is sent (checking): the server has it, so only Keep waiting is offered. */
+    canRetry: Boolean = true,
+) {
     if (hint == UploadHint.NONE) return
     val colors = UseSenseTheme.colors
     val textColor = if (onDark) Color(0xFFE0E0E0) else colors.mutedForeground
@@ -399,7 +413,7 @@ fun SlowHint(hint: UploadHint, copy: UploadCopy, onDark: Boolean = false, onKeep
     if (hint == UploadHint.VERY_SLOW) {
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             TextAction(copy.t("keepWaiting"), onKeepWaiting, if (onDark) Color.White else colors.primary)
-            TextAction(copy.t("retry"), onRetry, if (onDark) Color.White else colors.primary)
+            if (canRetry) TextAction(copy.t("retry"), onRetry, if (onDark) Color.White else colors.primary)
         }
     }
 }
@@ -502,7 +516,12 @@ fun UploadInlineCard(
                 Spacer(Modifier.height(4.dp))
                 TextAction(retakeText ?: copy.t("retake", "n" to 1), onRetake, colors.primary)
             }
-            else -> SlowHint(hint, copy, onKeepWaiting = { item?.keepWaiting() }, onRetry = { item?.retryNow() })
+            else -> SlowHint(
+                hint, copy,
+                onKeepWaiting = { item?.keepWaiting() },
+                onRetry = { item?.retryNow() },
+                canRetry = state is UploadState.Sending,
+            )
         }
     }
 }

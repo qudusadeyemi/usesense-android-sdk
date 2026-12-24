@@ -56,7 +56,13 @@ class UploadCall internal constructor(
      * times out, which makes OkHttp throw an IOException here.
      */
     fun execute(client: OkHttpClient, request: Request): Response {
-        val call = client.newCall(request.newBuilder().header(IDEMPOTENCY_HEADER, idempotencyKey).build())
+        // The queue owns timing (idle while sending, the item's budget): no OkHttp
+        // call or read timeout may end a send while the server is checking.
+        val untimed = client.newBuilder()
+            .callTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .readTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .build()
+        val call = untimed.newCall(request.newBuilder().header(IDEMPOTENCY_HEADER, idempotencyKey).build())
         onCancel { call.cancel() }
         return call.execute()
     }

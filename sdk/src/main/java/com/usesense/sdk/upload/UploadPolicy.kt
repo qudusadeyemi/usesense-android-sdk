@@ -15,9 +15,13 @@ data class UploadPolicy(
     val backoffMs: List<Long> = listOf(1_000L, 2_000L, 4_000L),
     /** A 429's Retry-After is honoured up to this. */
     val retryAfterCapMs: Long = 10_000L,
-    /** No bytes moving for this long ends the attempt (and it is retried). */
+    /** No bytes moving for this long while sending ends the attempt (and it is retried). Never applies while checking. */
     val idleTimeoutMs: Long = 20_000L,
-    /** One attempt never runs longer than this. */
+    /**
+     * The item's whole budget: every attempt and every wait between them,
+     * paused (offline) and queued time excluded. When it runs out the item
+     * fails with Try again; it is never re-sent on its own.
+     */
     val totalTimeoutMs: Long = 120_000L,
     val slowHintMs: Long = 8_000L,
     val verySlowHintMs: Long = 30_000L,
@@ -30,9 +34,26 @@ data class UploadPolicy(
         return backoffMs.getOrElse(attempt - 1) { backoffMs.lastOrNull() ?: 1_000L }
     }
 
+    /** The wait before re-sending an `upload_in_progress` 409 (wait number [n], 1-based): 2 s, 4 s, then 8 s. */
+    fun inProgressDelay(n: Int): Long = (2_000L shl (n - 1).coerceIn(0, 2))
+
     companion object {
         @JvmField
         val DEFAULT = UploadPolicy()
+
+        /** Bytes per second a video upload is given at least (16 KB/s). */
+        const val VIDEO_MIN_RATE_BYTES_PER_S = 16L * 1024L
+
+        /**
+         * The policy for a `video` item of [bytes]: a budget of the larger of
+         * 300 s and the time 16 KB/s needs, and a 60 s idle timeout (the old
+         * V4 transport allowed 300 s for the upload).
+         */
+        @JvmStatic
+        fun forVideo(bytes: Long): UploadPolicy = UploadPolicy(
+            totalTimeoutMs = maxOf(300_000L, bytes.coerceAtLeast(0) * 1_000L / VIDEO_MIN_RATE_BYTES_PER_S),
+            idleTimeoutMs = 60_000L,
+        )
     }
 }
 
@@ -52,7 +73,9 @@ object UploadErrors {
     @JvmStatic
     fun classify(e: Throwable): UploadErrorClass = when (e) {
         is UploadRetake -> UploadErrorClass.Fatal
-        is UploadTimeoutException -> UploadErrorClass.Retry()
+        // Stalled while sending: nothing came back, so it is sent again. The
+        // budget running out (also while checking) is never re-sent on its own.
+        is UploadTimeoutException -> if (e.idle) UploadErrorClass.Retry() else UploadErrorClass.Fatal
         is FlowError -> {
             val status = e.httpStatus
             when {
@@ -70,6 +93,15 @@ object UploadErrors {
         is java.io.IOException -> UploadErrorClass.Retry()
         else -> UploadErrorClass.Fatal
     }
+
+    /**
+     * The documents route's 409 `upload_in_progress`: the first send with this
+     * Idempotency-Key is still running on the server. Not a failure: wait and
+     * send again with the same key.
+     */
+    @JvmStatic
+    fun isInProgress(e: Throwable): Boolean =
+        e is FlowError && e.httpStatus == 409 && e.serverCode == "upload_in_progress"
 
     /** True when nothing came back from the server: the device may simply be offline. */
     @JvmStatic

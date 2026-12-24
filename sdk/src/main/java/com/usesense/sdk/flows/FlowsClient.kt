@@ -95,7 +95,7 @@ class FlowsClient(
             } else emptyMap()
             throw translate(res.code, code, message, details).apply {
                 httpStatus = res.code
-                if (res.code == 429) retryAfterMs = com.usesense.sdk.upload.UploadErrors.parseRetryAfter(res.header("Retry-After"))
+                if (res.code == 429 || res.code == 409) retryAfterMs = com.usesense.sdk.upload.UploadErrors.parseRetryAfter(res.header("Retry-After"))
             }
         }
     }

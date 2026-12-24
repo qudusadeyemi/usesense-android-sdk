@@ -45,6 +45,22 @@ data class FlowCopy(
     /** Every file and photo upload (UPLOAD-v1): preparing, sending, checking, retries and retakes. */
     val upload: UploadCopy? = null,
 ) {
+    /** The constructor before `upload` was added (UPLOAD-v1), kept for Java callers. */
+    constructor(
+        welcome: WelcomeCopy?,
+        buttons: ButtonsCopy?,
+        loading: LoadingCopy?,
+        face: FaceCopy?,
+        document: DocumentCopy?,
+        form: FormCopy?,
+        idNumber: IdNumberCopy?,
+        result: ResultCopy?,
+        errors: ErrorsCopy?,
+        privacy: PrivacyCopy?,
+        help: Map<String, String>?,
+        capture: CaptureCopy?,
+    ) : this(welcome, buttons, loading, face, document, form, idNumber, result, errors, privacy, help, capture, null)
+
     companion object {
         /**
          * Decode the wire shape. The server delivers the copy under the flow-run

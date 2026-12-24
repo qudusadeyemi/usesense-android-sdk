@@ -73,6 +73,7 @@ import com.usesense.sdk.upload.UploadKind
 import com.usesense.sdk.upload.UploadOutcome
 import com.usesense.sdk.upload.UploadQueue
 import com.usesense.sdk.upload.UploadRetake
+import com.usesense.sdk.upload.UploadErrors
 import com.usesense.sdk.upload.UploadState
 import com.usesense.sdk.ui.compose.components.UploadCardScreen
 import androidx.compose.ui.graphics.asImageBitmap
@@ -1479,7 +1480,8 @@ class FlowsActivity : ComponentActivity() {
                     when {
                         // The run moved on (a retry answered after an earlier send landed):
                         // read it again and continue from what the server says.
-                        e != null && (e.httpStatus == 409 || e.message?.contains("not awaiting", ignoreCase = true) == true) -> {
+                        e != null && !UploadErrors.isInProgress(e) &&
+                            (e.httpStatus == 409 || e.message?.contains("not awaiting", ignoreCase = true) == true) -> {
                             removeDocumentUpload()
                             documentUpload = null
                             load()

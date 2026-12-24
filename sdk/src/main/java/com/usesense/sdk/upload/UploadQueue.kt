@@ -90,9 +90,14 @@ class UploadItem<T> internal constructor(
  * The upload queue (SPEC section 2): at most [maxConcurrent] items send at
  * once; each item retries a network error with no response, a 5xx or a 429
  * up to [UploadPolicy.maxRetries] times (1 s, 2 s, 4 s; 429 honours
- * Retry-After up to 10 s), never any other 4xx; an attempt with no bytes
- * moving for 20 s, or longer than 120 s, is stopped and retried; an offline
- * device pauses the item until it is back (not counted as a retry).
+ * Retry-After up to 10 s), never any other 4xx, always with the item's one
+ * Idempotency-Key; a 409 `upload_in_progress` waits 2, 4, then 8 s and sends
+ * again with that key. An attempt with no bytes moving for 20 s while
+ * sending is stopped and sent again; once the body is out (checking) the
+ * item is never re-sent on its own and offers no Try again: only the item's
+ * budget (120 s across attempts and waits, offline time excluded) ends it,
+ * as failed with Try again. An offline device pauses the item until it is
+ * back (not counted as a retry).
  *
  * [clock] and [connectivity] are injectable for tests; the queue lives in
  * [scope] (the screen's lifecycle scope), so it goes when the screen goes.
@@ -126,9 +131,11 @@ class UploadQueue @JvmOverloads constructor(
         send: suspend UploadCall.(P) -> T,
         retakeOf: (Throwable) -> UploadRetake? = { null },
         id: String = UUID.randomUUID().toString(),
+        /** This item's timing; a `video` item uses [UploadPolicy.forVideo]. */
+        itemPolicy: UploadPolicy = policy,
     ): UploadItem<T> {
         val item = UploadItem<T>(id, kind)
-        val runner = Runner(item, prepare, send, retakeOf)
+        val runner = Runner(item, prepare, send, retakeOf, itemPolicy)
         item.controls = runner
         itemsFlow.value = itemsFlow.value + item
         runner.start()
@@ -149,7 +156,10 @@ class UploadQueue @JvmOverloads constructor(
         private val prepare: suspend () -> P,
         private val send: suspend UploadCall.(P) -> T,
         private val retakeOf: (Throwable) -> UploadRetake?,
+        private val policy: UploadPolicy,
     ) : UploadItem.Controls {
+        /** The item's budget spent so far (attempts and waits; paused and queued time excluded). */
+        @Volatile private var budgetUsedMs = 0L
         private var job: Job? = null
         private var prepared: Prepared<P>? = null
         @Volatile private var call: UploadCall? = null
@@ -163,6 +173,9 @@ class UploadQueue @JvmOverloads constructor(
 
         fun start() {
             cancelled = false
+            // Each start (the first, or the person's Try again) has the whole budget;
+            // the item, and so its Idempotency-Key, stay the same.
+            budgetUsedMs = 0L
             item.finish(null)
             item.set(UploadState.Queued)
             job = scope.launch { loop() }
@@ -174,7 +187,9 @@ class UploadQueue @JvmOverloads constructor(
         }
 
         override fun retryNow() {
-            if (item.state.value is UploadState.Sending || item.state.value is UploadState.Checking) {
+            // Only while bytes are going out. Once the body is sent the server
+            // has it: a second send would store it twice (SPEC rule 2).
+            if (item.state.value is UploadState.Sending && !checking) {
                 restartRequested = true
             }
         }
@@ -196,6 +211,7 @@ class UploadQueue @JvmOverloads constructor(
 
         private suspend fun loop() {
             var retries = 0
+            var inProgressWaits = 0
             var attempts = 0
             while (true) {
                 if (!connectivity.online.value) {
@@ -235,33 +251,54 @@ class UploadQueue @JvmOverloads constructor(
                 if (retake != null) {
                     item.set(UploadState.NeedsRetake(retake.reason, retake.userMessage))
                     item.finish(UploadOutcome.NeedsRetake(retake.reason, retake.userMessage))
-                    events.failed(item.id, item.kind, retake.reason, retryable = false)
+                    safely { events.failed(item.id, item.kind, retake.reason, retryable = false) }
                     return
+                }
+                if (error is UploadTimeoutException && !error.idle) {
+                    // The budget ran out (perhaps while checking): Try again, never on its own.
+                    return fail(error, attempts, retryable = true)
                 }
                 if (UploadErrors.isNoResponse(error) && !connectivity.online.value) {
                     // Offline: wait for the network, then send again. Not a retry.
                     attempts--
                     continue
                 }
-                val cls = UploadErrors.classify(error)
-                if (cls is UploadErrorClass.Retry && retries < policy.maxRetries) {
-                    retries++
-                    item.set(UploadState.Retrying(retries))
-                    delay(policy.delayBefore(retries, cls.retryAfterMs))
+                val remaining = policy.totalTimeoutMs - budgetUsedMs
+                if (UploadErrors.isInProgress(error)) {
+                    // The server is still on the first send with this key: wait and
+                    // send again with the same key, within the budget.
+                    inProgressWaits++
+                    val wait = policy.inProgressDelay(inProgressWaits)
+                    if (wait >= remaining) return fail(UploadTimeoutException(idle = false), attempts, retryable = true)
+                    item.set(UploadState.Retrying(retries + inProgressWaits))
+                    delay(wait)
+                    budgetUsedMs += wait
                     continue
                 }
-                val retryable = cls is UploadErrorClass.Retry
-                item.set(UploadState.Failed(error.message, retryable))
-                item.finish(UploadOutcome.Failed(error, attempts, retryable))
-                events.failed(item.id, item.kind, reasonOf(error), retryable)
-                return
+                val cls = UploadErrors.classify(error)
+                if (cls is UploadErrorClass.Retry && retries < policy.maxRetries) {
+                    val wait = policy.delayBefore(retries + 1, cls.retryAfterMs)
+                    if (wait >= remaining) return fail(error, attempts, retryable = true)
+                    retries++
+                    item.set(UploadState.Retrying(retries))
+                    delay(wait)
+                    budgetUsedMs += wait
+                    continue
+                }
+                return fail(error, attempts, retryable = cls is UploadErrorClass.Retry)
             }
+        }
+
+        private fun fail(error: Throwable, attempts: Int, retryable: Boolean) {
+            item.set(UploadState.Failed(error.message, retryable))
+            item.finish(UploadOutcome.Failed(error, attempts, retryable))
+            safely { events.failed(item.id, item.kind, reasonOf(error), retryable) }
         }
 
         private fun succeed(value: T) {
             item.set(UploadState.Done)
             item.finish(UploadOutcome.Success(value))
-            events.completed(item.id, item.kind, item.totalBytes)
+            safely { events.completed(item.id, item.kind, item.totalBytes) }
         }
 
         private suspend fun attempt(p: P, attemptIndex: Int): T = coroutineScope {
@@ -269,6 +306,8 @@ class UploadQueue @JvmOverloads constructor(
             timedOut = null
             restartRequested = false
             val startedAt = clock()
+            // What is left of the item's budget bounds this attempt, in every stage.
+            val deadline = startedAt + (policy.totalTimeoutMs - budgetUsedMs).coerceAtLeast(0L)
             lastProgressAt = startedAt
             item.set(UploadState.Sending(0, item.totalBytes))
             val c = UploadCall(
@@ -295,7 +334,7 @@ class UploadQueue @JvmOverloads constructor(
                     val stop = when {
                         restartRequested -> true
                         !checking && now - lastProgressAt >= policy.idleTimeoutMs -> { timedOut = true; true }
-                        now - startedAt >= policy.totalTimeoutMs -> { timedOut = false; true }
+                        now >= deadline -> { timedOut = false; true }
                         else -> false
                     }
                     if (stop) {
@@ -318,6 +357,7 @@ class UploadQueue @JvmOverloads constructor(
             } finally {
                 watchdog.cancel()
                 call = null
+                budgetUsedMs += (clock() - startedAt).coerceAtLeast(0L)
             }
         }
 
@@ -327,10 +367,12 @@ class UploadQueue @JvmOverloads constructor(
             if (total > 0) item.totalBytes = total
             if (!startedEvent) {
                 startedEvent = true
-                events.started(item.id, item.kind, total)
+                safely { events.started(item.id, item.kind, total) }
             }
             if (!checking) item.set(UploadState.Sending(sent, total))
-            events.progress(item.id, item.kind, sent, total)
+            // Runs on the transport's writer thread: a host listener that throws
+            // must never break the upload.
+            safely { events.progress(item.id, item.kind, sent, total) }
         }
 
         private fun onChecking() {
@@ -342,10 +384,20 @@ class UploadQueue @JvmOverloads constructor(
     }
 
     companion object {
+        /** Runs an event emission; a throwing host listener is logged away, never thrown into the upload. */
+        internal inline fun safely(block: () -> Unit) {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+            }
+        }
+
         /** The reason on UPLOAD_FAILED: the server's code, else what failed. */
         @JvmStatic
         fun reasonOf(e: Throwable): String = when (e) {
-            is UploadTimeoutException -> "timeout"
+            is UploadTimeoutException -> if (e.idle) "timeout" else "budget"
             is FlowError -> e.serverCode ?: e.code.wire
             is java.io.IOException -> "network"
             else -> "unknown"

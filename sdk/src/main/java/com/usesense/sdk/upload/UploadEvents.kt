@@ -50,7 +50,9 @@ interface UploadEventSink {
 
 /** Emits through [emit]; progress only when the whole percent changes. */
 @InternalUseSenseApi
-class EmitterSink(private val emit: (EventType, Map<String, Any?>) -> Unit) : UploadEventSink {
+class EmitterSink(emitter: (EventType, Map<String, Any?>) -> Unit) : UploadEventSink {
+    /** A host listener that throws is ignored here: it must never break an upload. */
+    private val emit: (EventType, Map<String, Any?>) -> Unit = { type, data -> runCatching { emitter(type, data) } }
     private val lastPercent = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
     override fun started(itemId: String, kind: UploadKind, total: Long) {
