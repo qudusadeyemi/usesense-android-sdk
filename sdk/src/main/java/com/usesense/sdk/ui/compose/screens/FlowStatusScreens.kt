@@ -46,7 +46,6 @@ fun FlowLoadingScreen(
 ) {
     UseSenseTheme {
         val colors = UseSenseTheme.colors
-        val loaderImageUrl = UseSenseTheme.loader?.imageUrl
         USScreenScaffold(modifier = modifier) {
             Column(
                 Modifier.fillMaxSize(),
@@ -54,16 +53,8 @@ fun FlowLoadingScreen(
                 verticalArrangement = Arrangement.Center,
             ) {
                 if (illustration != null) UseSenseIllustration(illustration, bottomGap = 20.dp)
-                if (loaderImageUrl != null) {
-                    AsyncImage(
-                        model = loaderImageUrl,
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.size(64.dp),
-                    )
-                } else {
-                    CircularProgressIndicator(color = colors.primary, strokeWidth = 4.dp, modifier = Modifier.size(48.dp))
-                }
+                // appearance.loader: a custom image, or the spinner, dots or bar preset (UPLOAD-v1).
+                com.usesense.sdk.ui.compose.components.USLoader(size = 48.dp, color = colors.primary)
                 Spacer(Modifier.height(18.dp))
                 Text(title, style = USType.h2.copy(fontSize = 20.sp), color = colors.foreground)
             }

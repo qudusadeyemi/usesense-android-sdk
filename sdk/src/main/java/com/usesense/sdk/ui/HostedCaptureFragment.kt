@@ -2999,9 +2999,18 @@ internal class HostedCaptureFragment : Fragment() {
 
     private fun renderUploadBar() = showUploadBar(uploadBar.value(SystemClock.elapsedRealtime()))
 
+    /** The last 25% step TalkBack heard (UPLOAD-v1, SPEC section 8). */
+    private var uploadAnnouncedStep = -1
+
     private fun showUploadBar(value: Float) {
         uploadProgress.progress = (value.coerceIn(0f, 1f) * 1000).toInt()
         val percent = UploadBar.accessiblePercent(value)
+        val step = com.usesense.sdk.upload.UploadProgress.announceStep((value.coerceIn(0f, 1f) * 100).toInt())
+        if (step > uploadAnnouncedStep && step > 0 && uploadOverlay.visibility == View.VISIBLE) {
+            uploadAnnouncedStep = step
+            @Suppress("DEPRECATION")
+            runCatching { uploadProgress.announceForAccessibility("$step%") }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             uploadProgress.stateDescription = "$percent%"
         } else {
@@ -3056,7 +3065,11 @@ internal class HostedCaptureFragment : Fragment() {
                         }
                         is FinalizationUpdate.Progress -> {
                             watchdog.onProgress()
-                            // The bar follows time, not bytes (UploadBar); bytes only feed the watchdog.
+                            // Real bytes drive the sheet's bar (UPLOAD-v1): 0..0.85 while
+                            // sending, then the checking ease. The ticker redraws it.
+                            val sent = update.bytesSent
+                            val total = update.bytesTotal
+                            handler.post { uploadBar.bytes(sent, total) }
                         }
                         is FinalizationUpdate.Result -> {
                             watchdog.disarm()
@@ -3738,6 +3751,7 @@ internal class HostedCaptureFragment : Fragment() {
                 // Back to align: the bar starts over.
                 handler.removeCallbacks(uploadBarTicker)
                 uploadBar.reset()
+                uploadAnnouncedStep = -1
                 showUploadBar(0f)
             }
             PageStep.FINALIZING -> {

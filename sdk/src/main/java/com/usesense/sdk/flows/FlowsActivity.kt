@@ -66,6 +66,17 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import com.usesense.sdk.upload.ImagePrep
+import com.usesense.sdk.upload.UploadConnectivity
+import com.usesense.sdk.upload.UploadItem
+import com.usesense.sdk.upload.UploadKind
+import com.usesense.sdk.upload.UploadOutcome
+import com.usesense.sdk.upload.UploadQueue
+import com.usesense.sdk.upload.UploadRetake
+import com.usesense.sdk.upload.UploadState
+import com.usesense.sdk.ui.compose.components.UploadCardScreen
+import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.flow.first
 import com.usesense.sdk.ui.illustration.CoreIllustrationPages
 import com.usesense.sdk.ui.illustration.UseSenseIllustrations
 
@@ -147,7 +158,8 @@ class FlowsActivity : ComponentActivity() {
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
             handlePickedDocument(result.data!!)
         } else {
-            lifecycleScope.launch { cancelRun() }
+            // Backing out of the picker is not leaving the run: the primer again (as iOS).
+            returnToDocumentPrimer()
         }
     }
 
@@ -162,9 +174,9 @@ class FlowsActivity : ComponentActivity() {
             // The scanner already showed the scan with Retake and Done, so a
             // second "Use this photo?" screen was a tap for nothing: upload
             // it. A picked file still gets the confirm (a wrong pick is easy).
-            if (uri != null) uploadDocumentUri(uri, CAPTURE_CAMERA) else lifecycleScope.launch { cancelRun() }
+            if (uri != null) uploadDocumentUri(uri, CAPTURE_CAMERA) else returnToDocumentPrimer()
         } else {
-            lifecycleScope.launch { cancelRun() }
+            returnToDocumentPrimer()
         }
     }
 
@@ -1139,28 +1151,7 @@ class FlowsActivity : ComponentActivity() {
         // Asked again: say what happened, why and what to do, then straight to
         // the camera (or the file picker), not the primer a second time.
         action.retake?.let { retake ->
-            val screen = ComposeView(this).apply {
-                themedContent {
-                    FlowErrorScreen(
-                        message = retake.message,
-                        title = retake.title,
-                        retryText = if (canScan) text(c?.buttons?.retake, "Take the photo again") else "Upload another file",
-                        onRetry = {
-                            removeDocumentChrome()
-                            if (canScan) launchDocumentScanner() else launchDocumentPicker()
-                        },
-                        displayName = brandName(),
-                        logoUrl = brandLogo(),
-                        secondaryText = if (canScan && canUpload) text(c?.buttons?.uploadInstead, "Upload a file instead") else null,
-                        onSecondary = if (canScan && canUpload) {
-                            { removeDocumentChrome(); launchDocumentPicker() }
-                        } else {
-                            null
-                        },
-                    )
-                }
-            }
-            replaceDocumentChrome(screen)
+            showDocumentRetake(retake.title, retake.message, canScan, canUpload)
             return
         }
 
@@ -1219,6 +1210,45 @@ class FlowsActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * The in-flow retake screen (as iOS): what happened and why, then
+     * straight to the camera (or the file picker). Used for the server's
+     * retake on the pending action and for a document the server refused
+     * after upload; the run stays open.
+     */
+    private fun showDocumentRetake(title: String, message: String, canScan: Boolean, canUpload: Boolean) {
+        val c = mergedCopy()
+        val screen = ComposeView(this).apply {
+            themedContent {
+                FlowErrorScreen(
+                    message = message,
+                    title = title,
+                    retryText = if (canScan) text(c?.buttons?.retake, "Take the photo again") else "Upload another file",
+                    onRetry = {
+                        removeDocumentChrome()
+                        if (canScan) launchDocumentScanner() else launchDocumentPicker()
+                    },
+                    displayName = brandName(),
+                    logoUrl = brandLogo(),
+                    secondaryText = if (canScan && canUpload) text(c?.buttons?.uploadInstead, "Upload a file instead") else null,
+                    onSecondary = if (canScan && canUpload) {
+                        { removeDocumentChrome(); launchDocumentPicker() }
+                    } else {
+                        null
+                    },
+                )
+            }
+        }
+        replaceDocumentChrome(screen)
+    }
+
+    /** Back to the document step's first screen (a cancelled picker, scanner or upload); never ends the run. */
+    private fun returnToDocumentPrimer() {
+        removeDocumentUpload()
+        val action = view?.pendingAction as? PendingAction.CaptureDocument
+        if (action != null) presentDocumentCapture(action) else render()
+    }
+
     /** Hosted parity: the document chrome (type chooser + primer) is shown as a
      *  Compose overlay; the primer's CTAs are the method choice, then the existing
      *  ML Kit scan / file picker runs. */
@@ -1269,11 +1299,15 @@ class FlowsActivity : ComponentActivity() {
     }
 
     private fun launchDocumentPicker() {
+        // A photo or a PDF, for every document (UPLOAD-v1 decision 3). An ID
+        // document's PDF is sent as its first page; a proof of address as it is.
         val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-            type = "image/*"
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/jpeg", "image/png", "image/webp", "image/heic", com.usesense.sdk.upload.ImagePrep.PDF_MIME))
             addCategory(Intent.CATEGORY_OPENABLE)
         }
-        pickDocument.launch(Intent.createChooser(intent, "Choose a document"))
+        runCatching { pickDocument.launch(Intent.createChooser(intent, "Choose a document")) }
+            .onFailure { returnToDocumentPrimer() }
     }
 
     private fun handlePickedDocument(data: Intent) {
@@ -1325,58 +1359,157 @@ class FlowsActivity : ComponentActivity() {
         documentConfirmView = null
     }
 
-    /** Upload a document (picked or scanned) and advance the run. */
+    /** The document upload on screen (the inline card), if any. */
+    private var documentUploadView: ComposeView? = null
+    private var documentUpload: UploadItem<FlowsClient.UploadDocumentResponse>? = null
+
+    /** Every document upload in this runner: two at most at once, retried, paused offline (UPLOAD-v1). */
+    private val uploads: UploadQueue by lazy {
+        UploadQueue(lifecycleScope, connectivity = UploadConnectivity.of(applicationContext))
+    }
+
+    private fun uploadCopy(): UploadCopy = mergedCopy()?.upload ?: UploadCopy()
+
+    private fun removeDocumentUpload() {
+        documentUploadView?.let { root.removeView(it) }
+        documentUploadView = null
+    }
+
+    /**
+     * Upload a document (picked or scanned) and advance the run. The inline
+     * card replaces the full-screen loader: what is being sent, real bytes,
+     * then the checking stage. A network or server error is retried and then
+     * offered as Try again on the card; a document the server refuses goes to
+     * the in-flow retake screen. Neither ends the run.
+     */
     private fun uploadDocumentUri(uri: Uri, captureMethod: String) {
-        // Branded upload loader (mirrors the hosted page + iOS) so the subject
-        // sees progress instead of a bare spinner during the POST.
+        val pending = view?.pendingAction as? PendingAction.CaptureDocument
+        val category = pending?.category ?: "identity"
+        val poa = category == "proof_of_address"
+        val canScan = pending?.captureMethods.let { it.isNullOrEmpty() || it.contains("camera") }
+        val canUpload = pending?.captureMethods.let { it.isNullOrEmpty() || it.contains("upload") }
         val c = mergedCopy()
-        showSpinner(text(c?.loading?.submittingDocument, "Submitting your document…"))
-        lifecycleScope.launch {
-            try {
-                val base64 = withContext(Dispatchers.IO) {
-                    contentResolver.openInputStream(uri).use { input ->
-                        requireNotNull(input) { "Failed to open document" }
-                        val bytes = input.readBytes()
-                        Base64.encodeToString(bytes, Base64.NO_WRAP)
-                    }
-                }
-                val pending = view?.pendingAction as? PendingAction.CaptureDocument
-                val docType = pending?.category ?: "identity"
-                val mime = contentResolver.getType(uri) ?: "image/jpeg"
-                val response = withContext(Dispatchers.IO) {
-                    client.uploadDocument(data = base64, mimeType = mime, side = "single", documentType = docType, captureMethod = captureMethod)
-                }
+        val copy = uploadCopy()
+        val (name, size) = ImagePrep.describe(this, uri)
+        val mime = contentResolver.getType(uri)
+        val isPdf = ImagePrep.isPdf(mime, name)
+        val target = if (poa) ImagePrep.Target.PROOF_OF_ADDRESS else ImagePrep.Target.ID_DOCUMENT
+        val appContext = applicationContext
+        val item = uploads.enqueue(
+            kind = if (poa) UploadKind.PROOF_OF_ADDRESS else UploadKind.DOCUMENT,
+            prepare = { ImagePrep.prepareDocument(appContext, uri, mime, name, target, keepPdf = poa) },
+            send = { p ->
+                val response = client.uploadDocument(
+                    this,
+                    data = Base64.encodeToString(p.bytes, Base64.NO_WRAP),
+                    mimeType = p.mimeType,
+                    side = "single",
+                    documentType = category,
+                    captureMethod = captureMethod,
+                )
                 if (response.status == "failed") {
-                    // 'incomplete' is neither a provider outage nor an unreadable
-                    // document: the bytes arrived cut short, so the photo was fine
-                    // and a retake changes nothing. Telling someone to re-shoot a
-                    // good licence is what this branch used to do, via 'provider'.
-                    val code = when (response.reason) {
-                        "provider" -> Code.PROVIDER_UNAVAILABLE
-                        else -> Code.UNKNOWN
+                    // A provider outage is the server's problem, not the document's: retried.
+                    if (response.reason == "provider") {
+                        throw FlowError(Code.PROVIDER_UNAVAILABLE, text(c?.errors?.providerUnavailable, "Verification is temporarily unavailable."))
+                            .apply { httpStatus = 503 }
                     }
-                    val message = when (response.reason) {
-                        "provider" ->
-                            text(c?.errors?.providerUnavailable, "Verification is temporarily unavailable.")
-                        // The server sends the instruction; only it knows the
-                        // limit that was exceeded or that the transfer was cut.
-                        "incomplete" -> response.message
-                            ?: text(c?.errors?.documentIncomplete,
-                                "That image did not upload completely. Check your connection and send it again.")
-                        "too_large" -> response.message
-                            ?: text(c?.errors?.documentUnreadable, "That image is too large. Please use a smaller file.")
-                        else ->
-                            text(c?.errors?.documentUnreadable, "We couldn't read that document. Please retake it.")
-                    }
-                    reportError(FlowError(code, message))
-                    return@launch
+                    throw UploadRetake(response.reason ?: "unreadable", documentFailureMessage(response.reason, response.message))
                 }
-                advance(JSONObject().put("document_id", response.documentId))
-            } catch (e: FlowError) {
-                reportError(e)
-            } catch (e: Throwable) {
-                reportError(FlowError(Code.UNKNOWN, e.message ?: "Unknown error"))
+                response
+            },
+        )
+        documentUpload = item
+        val preview = if (isPdf) null else ImagePrep.thumbnail(this, uri)?.asImageBitmap()
+        val screen = ComposeView(this).apply {
+            themedContent {
+                UploadCardScreen(
+                    title = copy.sending(UploadCopy.DOCUMENT),
+                    item = item,
+                    copy = copy,
+                    preview = preview,
+                    fileName = name,
+                    isPdf = isPdf,
+                    sizeBytes = size,
+                    kindNoun = UploadCopy.DOCUMENT,
+                    checkingHint = if (poa && isPdf) copy.t("checkingHintLong") else copy.t("checkingHint"),
+                    onCancel = { item.cancel() },
+                    onRetake = { removeDocumentUpload(); if (canScan) launchDocumentScanner() else launchDocumentPicker() },
+                    retakeText = if (canScan) text(c?.buttons?.retake, "Take the photo again") else "Upload another file",
+                )
             }
+        }
+        hideSpinner()
+        removeDocumentUpload()
+        documentUploadView = screen
+        root.addView(screen, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        lifecycleScope.launch { awaitDocument(item, canScan, canUpload) }
+    }
+
+    /** Follows one document upload to its end, including any Try again on the card. */
+    private suspend fun awaitDocument(item: UploadItem<FlowsClient.UploadDocumentResponse>, canScan: Boolean, canUpload: Boolean) {
+        while (true) {
+            val outcome = item.await()
+            if (documentUpload !== item) return
+            when (outcome) {
+                is UploadOutcome.Success -> {
+                    removeDocumentUpload()
+                    documentUpload = null
+                    advance(JSONObject().put("document_id", outcome.value.documentId))
+                    return
+                }
+                is UploadOutcome.NeedsRetake -> {
+                    removeDocumentUpload()
+                    documentUpload = null
+                    val c = mergedCopy()
+                    showDocumentRetake(
+                        title = text(c?.errors?.generic, "Try that again"),
+                        message = outcome.message ?: documentFailureMessage(outcome.reason, null),
+                        canScan = canScan,
+                        canUpload = canUpload,
+                    )
+                    return
+                }
+                UploadOutcome.Cancelled -> {
+                    documentUpload = null
+                    returnToDocumentPrimer()
+                    return
+                }
+                is UploadOutcome.Failed -> {
+                    val e = outcome.error as? FlowError
+                    when {
+                        // The run moved on (a retry answered after an earlier send landed):
+                        // read it again and continue from what the server says.
+                        e != null && (e.httpStatus == 409 || e.message?.contains("not awaiting", ignoreCase = true) == true) -> {
+                            removeDocumentUpload()
+                            documentUpload = null
+                            load()
+                            return
+                        }
+                        e != null && (e.code == Code.TOKEN_EXPIRED || e.code == Code.TOKEN_INVALID) -> {
+                            removeDocumentUpload()
+                            reportError(e)
+                            return
+                        }
+                        // Anything else stays on the card (Try again, or retake); wait for the person.
+                        else -> item.state.first { it !is UploadState.Failed }
+                    }
+                }
+            }
+        }
+    }
+
+    /** The words for a document the server could not use. */
+    private fun documentFailureMessage(reason: String?, serverMessage: String?): String {
+        val c = mergedCopy()
+        return when (reason) {
+            // The server sends the instruction; only it knows the limit that
+            // was exceeded or that the transfer was cut. 'incomplete' asks for
+            // a resend, never a retake of a good document.
+            "incomplete" -> serverMessage
+                ?: text(c?.errors?.documentIncomplete, "That image did not upload completely. Check your connection and send it again.")
+            ImagePrep.TOO_LARGE, "too_large" -> serverMessage
+                ?: text(c?.errors?.documentUnreadable, "That image is too large. Please use a smaller file.")
+            else -> text(c?.errors?.documentUnreadable, "We couldn't read that document. Please retake it.")
         }
     }
 
