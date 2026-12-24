@@ -42,6 +42,8 @@ data class FlowCopy(
     val help: Map<String, String>? = null,
     /** Every capture screen (BRAND-v1 section 5): primers, guidance, extra check, upload, results, errors, leave. */
     val capture: CaptureCopy? = null,
+    /** Every file and photo upload (UPLOAD-v1): preparing, sending, checking, retries and retakes. */
+    val upload: UploadCopy? = null,
 ) {
     companion object {
         /**
@@ -64,6 +66,7 @@ data class FlowCopy(
             privacy = raw.optJSONObject("privacy")?.let(PrivacyCopy::decode),
             help = raw.optJSONObject("help")?.toStringMap(),
             capture = raw.optJSONObject("capture")?.let(CaptureCopy::decode),
+            upload = raw.optJSONObject("upload")?.let(UploadCopy::decode),
         )
     }
 }
@@ -388,6 +391,7 @@ fun mergeCopy(high: FlowCopy?, low: FlowCopy?): FlowCopy? {
             else -> high.help ?: low.help
         },
         capture = CaptureCopy.merge(high.capture, low.capture),
+        upload = UploadCopy.merge(high.upload, low.upload),
     )
 }
 
