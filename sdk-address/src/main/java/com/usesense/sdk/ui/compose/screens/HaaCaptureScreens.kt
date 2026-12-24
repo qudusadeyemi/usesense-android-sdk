@@ -146,6 +146,17 @@ internal class DoorScreenState(
 
     /** The door scan (Phase 2b), when it is offered; null keeps the Phase 1 photo screens as they are. */
     var scan by mutableStateOf<DoorScanScreenState?>(null)
+
+    /** Each photo's upload, started on the shutter (UPLOAD-v1); null until the first photo. */
+    var uploads by mutableStateOf<com.usesense.sdk.flows.DoorPhotoUploads?>(null)
+
+    /** The upload words (copy.upload). */
+    var uploadCopy by mutableStateOf(com.usesense.sdk.flows.UploadCopy())
+
+    /** The tray entries for the photos held, in order. */
+    fun trayEntries(): List<com.usesense.sdk.ui.compose.components.UploadTrayEntry> = photos.map { p ->
+        com.usesense.sdk.ui.compose.components.UploadTrayEntry(p.file.path, uploads?.previews?.get(p.file.path), uploads?.items?.get(p.file.path))
+    }
 }
 
 /** Where a door scan is, for its screens (spec 9.3; the AR screens themselves are in sdk-ar). */
@@ -166,6 +177,11 @@ internal class DoorScanScreenState {
     /** DR-16: what the vision check saw in the keyframes; empty when it did not run. */
     var seen by mutableStateOf<List<String>>(emptyList())
     var photosNext by mutableStateOf(false)
+
+    /** The keyframes uploading in the background (UPLOAD-v1), for the sending screen's tray. */
+    var keyframes by mutableStateOf<List<File>>(emptyList())
+    var uploads by mutableStateOf<com.usesense.sdk.flows.DoorPhotoUploads?>(null)
+    var uploadCopy by mutableStateOf(com.usesense.sdk.flows.UploadCopy())
 }
 
 /** What the scan screens can ask the runner to do. */
@@ -193,7 +209,7 @@ internal fun DoorScanScreen(state: DoorScanScreenState, actions: DoorScanActions
             DoorScanScreenState.Stage.CHECKING -> "Front of the place"
             DoorScanScreenState.Stage.INTRO -> "Scan the way to your door"
             DoorScanScreenState.Stage.SCANNING -> "Scanning"
-            DoorScanScreenState.Stage.SENDING -> "Sending your scan"
+            DoorScanScreenState.Stage.SENDING -> state.uploadCopy.sending(com.usesense.sdk.flows.UploadCopy.SCAN)
             DoorScanScreenState.Stage.SEND_FAILED -> "Your scan is not sent yet"
             DoorScanScreenState.Stage.RESULT -> "Your scan"
         },
@@ -243,6 +259,19 @@ internal fun DoorScanScreen(state: DoorScanScreenState, actions: DoorScanActions
                 Seen(state.seen)
             }
             DoorScanScreenState.Stage.CHECKING -> HaaBody("Checking what this phone can do.")
+            DoorScanScreenState.Stage.SENDING, DoorScanScreenState.Stage.SEND_FAILED -> {
+                val up = state.uploads
+                if (up != null && state.keyframes.isNotEmpty()) {
+                    com.usesense.sdk.ui.compose.components.UploadThumbnailTray(
+                        entries = state.keyframes.map { f ->
+                            com.usesense.sdk.ui.compose.components.UploadTrayEntry(f.path, up.previews[f.path], up.items[f.path])
+                        },
+                        copy = state.uploadCopy,
+                        onRetake = { actions.scanAgain() },
+                        kindNoun = com.usesense.sdk.flows.UploadCopy.SCAN,
+                    )
+                }
+            }
             else -> Unit
         }
     }
@@ -259,6 +288,8 @@ internal class DoorScreenActions(
     val done: () -> Unit,
     /** Goes on with no photo when the camera cannot be used, saying why. */
     val continueWithout: () -> Unit = {},
+    /** Takes photo [index] again (a photo the check refused): only that one. */
+    val retakeOne: (Int) -> Unit = {},
 )
 
 /**
@@ -276,7 +307,7 @@ internal fun DoorPhotoScreen(state: DoorScreenState, actions: DoorScreenActions)
             title = when (state.stage) {
                 DoorScreenState.Stage.INTRO -> "Photos of the front"
                 DoorScreenState.Stage.REVIEW -> "Check your photos"
-                DoorScreenState.Stage.SENDING -> "Sending your photos"
+                DoorScreenState.Stage.SENDING -> state.uploadCopy.t("waiting")
                 else -> "Photos sent"
             },
             primaryText = when (state.stage) {
@@ -313,21 +344,13 @@ internal fun DoorPhotoScreen(state: DoorScreenState, actions: DoorScreenActions)
                     }
                 }
                 DoorScreenState.Stage.REVIEW, DoorScreenState.Stage.SENDING -> {
-                    Row {
-                        state.photos.forEachIndexed { i, p ->
-                            val bmp = remember(p.file.path) {
-                                runCatching { BitmapFactory.decodeFile(p.file.path, BitmapFactory.Options().apply { inSampleSize = 8 }) }.getOrNull()
-                            }
-                            if (bmp != null) {
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = "Photo ${i + 1} of ${state.photos.size}",
-                                    modifier = Modifier.size(96.dp).clip(RoundedCornerShape(10.dp)),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                            }
-                        }
-                    }
+                    // Each photo draws its own upload (UPLOAD-v1): ring, tick or retake.
+                    com.usesense.sdk.ui.compose.components.UploadThumbnailTray(
+                        entries = state.trayEntries(),
+                        copy = state.uploadCopy,
+                        onRetake = actions.retakeOne,
+                        thumbSize = 96.dp,
+                    )
                     Spacer(Modifier.height(10.dp))
                     HaaBody("${state.photos.size} of up to ${state.maxPhotos} photos.")
                 }
@@ -397,6 +420,17 @@ private fun DoorCamera(state: DoorScreenState, actions: DoorScreenActions) {
             }
         }
         Column(Modifier.fillMaxWidth().align(Alignment.BottomCenter).background(Color(0x99000000)).padding(16.dp)) {
+            if (state.photos.isNotEmpty()) {
+                // The photos already taken keep sending while the next is framed.
+                com.usesense.sdk.ui.compose.components.UploadThumbnailTray(
+                    entries = state.trayEntries(),
+                    copy = state.uploadCopy,
+                    onRetake = actions.retakeOne,
+                    onDark = true,
+                    thumbSize = 56.dp,
+                )
+                Spacer(Modifier.height(10.dp))
+            }
             Text(
                 "Photo ${state.photos.size + 1} of up to ${state.maxPhotos}",
                 style = USType.body.copy(fontSize = 13.sp),

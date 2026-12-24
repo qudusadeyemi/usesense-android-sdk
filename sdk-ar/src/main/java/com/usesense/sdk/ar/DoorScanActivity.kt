@@ -480,6 +480,9 @@ class DoorScanActivity : ComponentActivity(), GLSurfaceView.Renderer {
             pathLengthM = path,
             device = ScanRecording.Device.current(),
         )
+        // The keyframes are final: the launching screen uploads them while the person reviews (UPLOAD-v1).
+        @OptIn(com.usesense.sdk.InternalUseSenseApi::class)
+        runCatching { com.usesense.sdk.flows.DoorScanKeyframes.ready(store.files()) }
         runOnUiThread {
             stage = Stage.REVIEW
             render()

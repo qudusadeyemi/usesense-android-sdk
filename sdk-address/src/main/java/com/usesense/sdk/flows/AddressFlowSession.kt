@@ -32,6 +32,8 @@ import com.usesense.sdk.ui.compose.screens.HeldPhoto
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -315,6 +317,8 @@ internal class AddressFlowSession(
      */
     private var pendingFrontage: PendingFrontage? = null
     private var frontageUploading = false
+    /** True while a submit has already waited once for the frontage upload. */
+    private var frontageWaited = false
 
     /**
      * Takes a frontage photo with the camera app and uploads it WITHOUT
@@ -618,6 +622,9 @@ internal class AddressFlowSession(
         locationFix = null
         locationFixHeldAtMs = 0L
         frontageDocumentId = null
+        frontageItem?.cancel()
+        frontageItem = null
+        frontageWaited = false
         awaitingLocationSettings = false
         preciseUpgradeOffered = false
         burstPausedByStop = false
@@ -696,8 +703,19 @@ internal class AddressFlowSession(
         pendingFrontage = null
     }
 
+    /** This runner's uploads (UPLOAD-v1): two at most at once, retried, paused offline. */
+    private val uploads: com.usesense.sdk.upload.UploadQueue by lazy {
+        com.usesense.sdk.upload.UploadQueue(lifecycleScope, connectivity = com.usesense.sdk.upload.UploadConnectivity.of(applicationContext))
+    }
+
+    private fun uploadCopy(): UploadCopy = mergedCopy()?.upload ?: UploadCopy()
+
+    /** The frontage photo's upload, while there is one. */
+    private var frontageItem: com.usesense.sdk.upload.UploadItem<FlowsClient.UploadDocumentResponse>? = null
+
     /**
      * Uploads the held frontage photo and records its id for the pending submit.
+     * The inline card shows it (UPLOAD-v1): the photo, real bytes, then the check.
      *
      * Every failure path leaves the subject able to continue. A photo that
      * will not upload is one piece of evidence lighter, never a failed step:
@@ -710,47 +728,64 @@ internal class AddressFlowSession(
         val pending = pendingFrontage ?: return
         if (frontageUploading) return
         frontageUploading = true
-        showFrontageRow("Adding your photo…", null, enabled = false)
+        frontageItem?.cancel()
+        val copy = uploadCopy()
+        val app = applicationContext
+        val item = uploads.enqueue(
+            kind = com.usesense.sdk.upload.UploadKind.FRONTAGE_PHOTO,
+            // Never sent raw: re-encoded from pixels at 1600 px (SPEC section 6).
+            prepare = { com.usesense.sdk.upload.ImagePrep.prepareImage(app, pending.uri, com.usesense.sdk.upload.ImagePrep.Target.FRONTAGE) },
+            send = { p ->
+                val response = client.uploadDocument(
+                    this,
+                    data = Base64.encodeToString(p.bytes, Base64.NO_WRAP),
+                    mimeType = p.mimeType,
+                    side = "single",
+                    documentType = "frontage",
+                    captureMethod = pending.method,
+                )
+                if (response.status == "failed") throw com.usesense.sdk.upload.UploadRetake(response.reason ?: "failed", addressCopy().t("door.retake.blur_failed"))
+                response
+            },
+            retakeOf = { e -> AddressUploads.visionRetake(e, addressCopy()) },
+        )
+        frontageItem = item
+        val preview = com.usesense.sdk.upload.ImagePrep.thumbnail(activity, pending.uri, 192)?.asImageBitmap()
+        form.upload = FormState.UploadCard(
+            item = item,
+            copy = copy,
+            preview = preview,
+            title = "Photo of the building",
+            kindNoun = UploadCopy.PHOTO,
+            retakeText = "Take it again",
+            onRetake = { launchFrontagePicker() },
+            onCancel = { item.cancel() },
+        )
+        form.secondaryAction = null
         lifecycleScope.launch {
-            var refusal: VisionCheck.Refusal? = null
-            val documentId = try {
-                // Null: not an image, or too large even re-encoded. Never sent raw.
-                val upload = withContext(Dispatchers.IO) { FrontagePhoto.prepareUpload(activity, pending.uri) }
-                if (upload == null) {
-                    null
-                } else {
-                    val response = withContext(Dispatchers.IO) {
-                        client.uploadDocument(
-                            data = Base64.encodeToString(upload.bytes, Base64.NO_WRAP),
-                            mimeType = upload.mimeType,
-                            side = "single",
-                            documentType = "frontage",
-                            captureMethod = pending.method,
-                        )
-                    }
-                    response.documentId.takeIf { response.status != "failed" }
-                }
-            } catch (e: CancellationException) {
-                // The runner is being recreated or closed. The photo stays held
-                // (and saved in the instance state) so the next instance uploads it.
-                throw e
-            } catch (e: Throwable) {
-                // Vision contract section 4: a refusal says why; the step is never failed by it.
-                refusal = VisionCheck.refusalOf(e)
-                null
+            var outcome = item.await()
+            // A failed send waits on the card for Try again (or a new photo); the step never does.
+            while (outcome is com.usesense.sdk.upload.UploadOutcome.Failed && frontageItem === item && formState === form) {
+                frontageUploading = false
+                item.state.first { it !is com.usesense.sdk.upload.UploadState.Failed }
+                outcome = item.await()
             }
-            // This photo's upload has returned: its file, and only its file, goes.
+            // This photo's upload has ended: its file, and only its file, goes.
             FrontagePhoto.delete(FrontagePhoto.captureFile(activity, pending.uri))
             if (pendingFrontage === pending) pendingFrontage = null
+            if (frontageItem !== item) return@launch
             frontageUploading = false
             // The step moved on while the photo was uploading.
             if (formState !== form) return@launch
-            if (documentId != null) {
-                frontageDocumentId = documentId
-                showFrontageRow("Photo added", "Tap to take it again.")
-            } else {
-                val why = refusal?.let { VisionCheck.text(it, com.usesense.sdk.address.AddressCopy(mergedCopy()?.capture)) }
-                showFrontageRow("Add a photo of the building", why?.let { "$it You can also continue without it." } ?: "That photo did not upload. You can continue without it, or try again.")
+            when (outcome) {
+                is com.usesense.sdk.upload.UploadOutcome.Success -> frontageDocumentId = outcome.value.documentId
+                com.usesense.sdk.upload.UploadOutcome.Cancelled -> {
+                    frontageItem = null
+                    form.upload = null
+                    showFrontageRow("Add a photo of the building", "Optional. Helps us recognise the place later.")
+                }
+                // A retake is drawn on the card (the reason, then Take it again).
+                else -> Unit
             }
         }
     }
@@ -774,6 +809,22 @@ internal class AddressFlowSession(
         state.errors.clear()
         state.notice = null
         state.isBusy = true
+
+        // A frontage photo still sending: wait up to FRONTAGE_SUBMIT_WAIT_MS for it, saying
+        // so ("Finishing your uploads"), then go on with or without it (as iOS and web).
+        val inFlight = frontageItem?.takeIf { it.state.value.inFlight }
+        if (inFlight != null && !frontageWaited) {
+            frontageWaited = true
+            state.waitingText = uploadCopy().t("waiting")
+            lifecycleScope.launch {
+                kotlinx.coroutines.withTimeoutOrNull(FRONTAGE_SUBMIT_WAIT_MS) { inFlight.state.first { !it.inFlight } }
+                state.waitingText = null
+                if (formState === state) submitLocation()
+            }
+            return
+        }
+        frontageWaited = false
+        frontageItem?.value?.documentId?.let { if (frontageDocumentId == null) frontageDocumentId = it }
 
         // A fix held for more than two minutes no longer says where the person
         // is now. Take it again, briefly, and submit when the burst answers
@@ -837,10 +888,6 @@ internal class AddressFlowSession(
     /** The burst tied to each photo, by its file path (DR-15). */
     private val doorBursts = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
 
-    /** Photos already stored, by local path: a retry does not upload them twice. */
-    private val doorDocumentIds = java.util.concurrent.ConcurrentHashMap<String, String>()
-    /** The vision check's answer for each stored photo, by file path (DR-16). */
-    private val doorVisions = java.util.concurrent.ConcurrentHashMap<String, DoorVision>()
     /** The vision check's answers for the scan's keyframes, in upload order (DR-16). */
     private val keyframeVisions = java.util.Collections.synchronizedList(ArrayList<DoorVision>())
     private var doorCameraAsked = false
@@ -915,15 +962,17 @@ internal class AddressFlowSession(
     private fun removeDoorChrome() {
         doorPreviewFixer?.cancel()
         doorPreviewFixer = null
+        doorState?.uploads?.clear()
+        doorState?.scan?.uploads?.clear()
         doorState?.photos?.forEach { FrontagePhoto.delete(it.file) }
         doorView?.let { root.removeView(it) }
         doorView = null
         doorState = null
         doorKey = null
         doorBursts.clear()
-        doorDocumentIds.clear()
-        doorVisions.clear()
         keyframeVisions.clear()
+        keyframeUploads = null
+        DoorScanKeyframes.listener = null
         doorCameraAsked = false
         doorScanPending?.discard()
         doorScanPending = null
@@ -1465,6 +1514,21 @@ internal class AddressFlowSession(
         if (doorState != null && doorKey == key) return
         removeDoorChrome()
         val state = DoorScreenState(action.minPhotos, action.maxPhotos)
+        state.uploadCopy = uploadCopy()
+        // Each photo uploads from its shutter (UPLOAD-v1), not one by one at "Use these photos".
+        state.uploads = DoorPhotoUploads(activity, uploads, lifecycleScope, com.usesense.sdk.upload.UploadKind.DOOR_PHOTO, ::addressCopy) { p ->
+            AddressUploads.storedOrRetake(
+                client.uploadDocument(
+                    this,
+                    data = Base64.encodeToString(p.bytes, Base64.NO_WRAP),
+                    mimeType = p.mimeType,
+                    side = "single",
+                    documentType = DoorPhotoCapture.DOCUMENT_TYPE,
+                    captureMethod = DoorPhotoCapture.CAPTURE_METHOD,
+                ),
+                addressCopy(),
+            )
+        }
         doorState = state
         doorKey = key
         val actions = DoorScreenActions(
@@ -1473,7 +1537,8 @@ internal class AddressFlowSession(
             review = { state.stage = DoorScreenState.Stage.REVIEW },
             another = { state.stage = DoorScreenState.Stage.CAMERA; startDoorPreviewBurst() },
             retakeAll = {
-                state.photos.forEach { doorBursts.remove(it.file.path); doorDocumentIds.remove(it.file.path); FrontagePhoto.delete(it.file) }
+                state.uploads?.clear()
+                state.photos.forEach { doorBursts.remove(it.file.path); FrontagePhoto.delete(it.file) }
                 state.photos.clear()
                 state.notice = null
                 state.stage = DoorScreenState.Stage.CAMERA
@@ -1485,6 +1550,7 @@ internal class AddressFlowSession(
                 render()
             },
             continueWithout = { continueDoorWithoutCamera(state) },
+            retakeOne = { i -> retakeDoorPhoto(state, i) },
         )
         val scanActions = DoorScanActions(
             startScan = { startScan() },
@@ -1588,6 +1654,7 @@ internal class AddressFlowSession(
             ?: return scanToPhotos(state, DoorScan.fallbackText(com.usesense.sdk.door.DoorScanResult.FALLBACK_UNAVAILABLE))
         scan.notice = null
         scan.stage = DoorScanScreenState.Stage.SCANNING
+        listenForKeyframes(scan)
         runCatching { scanDoor.launch(intent) }.onFailure {
             scanToPhotos(state, DoorScan.fallbackText(com.usesense.sdk.door.DoorScanResult.FALLBACK_UNAVAILABLE))
         }
@@ -1603,6 +1670,8 @@ internal class AddressFlowSession(
         }
         if (resultCode != Activity.RESULT_OK) {
             val reason = data?.getStringExtra(com.usesense.sdk.door.DoorScanResult.EXTRA_FALLBACK)
+            // Keyframes uploaded during a review the person left are not needed.
+            keyframeUploads?.clear()
             if (reason == null) {
                 // Back from the AR screen: the choice again.
                 scan.needsDownload = false
@@ -1626,6 +1695,7 @@ internal class AddressFlowSession(
     private fun scanClaim(): String = "run:${client.runId}"
 
     private fun scanToPhotos(state: DoorScreenState, notice: String?) {
+        keyframeUploads?.clear()
         doorScanPending?.discard()
         doorScanPending = null
         val scan = state.scan
@@ -1691,24 +1761,51 @@ internal class AddressFlowSession(
         }
     }
 
-    private suspend fun uploadKeyframe(file: java.io.File): String? = when (val up = FrontageUpload.of { storeKeyframe(file) }) {
-        is FrontageUpload.Stored -> up.documentId.also { up.vision?.let(keyframeVisions::add) }
-        is FrontageUpload.Refused -> throw KeyframeRefused(up.refusal)
-        FrontageUpload.Failed -> null
+    /** The scan's keyframe uploads, started at the AR screen's review (UPLOAD-v1). */
+    private var keyframeUploads: DoorPhotoUploads? = null
+
+    private fun newKeyframeUploads(): DoorPhotoUploads =
+        DoorPhotoUploads(activity, uploads, lifecycleScope, com.usesense.sdk.upload.UploadKind.DOOR_KEYFRAME, ::addressCopy) { p ->
+            AddressUploads.storedOrRetake(
+                client.uploadDocument(
+                    this,
+                    data = Base64.encodeToString(p.bytes, Base64.NO_WRAP),
+                    mimeType = p.mimeType,
+                    side = "single",
+                    documentType = DoorPhotoCapture.DOCUMENT_TYPE,
+                    captureMethod = DoorScan.KEYFRAME_CAPTURE_METHOD,
+                ),
+                addressCopy(),
+            )
+        }
+
+    /** Starts the keyframes' uploads as soon as the AR screen has them, while the person reviews. */
+    private fun listenForKeyframes(scan: DoorScanScreenState) {
+        keyframeUploads?.clear()
+        val ku = newKeyframeUploads()
+        keyframeUploads = ku
+        scan.uploads = ku
+        scan.uploadCopy = uploadCopy()
+        scan.keyframes = emptyList()
+        DoorScanKeyframes.listener = { files ->
+            lifecycleScope.launch(Dispatchers.Main) {
+                if (keyframeUploads !== ku) return@launch
+                val ordered = DoorScan.Finished.ROLES.mapNotNull { files[it] }
+                ordered.forEach { ku.start(it) }
+                scan.keyframes = ordered
+            }
+        }
     }
 
-    private suspend fun storeKeyframe(file: java.io.File): FrontageUpload.Stored? = run {
-        withContext(Dispatchers.IO) {
-            val upload = FrontagePhoto.prepareUpload(activity, Uri.fromFile(file), DoorPhotoCapture.MAX_EDGE, DoorPhotoCapture.JPEG_QUALITY)
-                ?: return@withContext null
-            val res = client.uploadDocument(
-                data = Base64.encodeToString(upload.bytes, Base64.NO_WRAP),
-                mimeType = upload.mimeType,
-                side = "single",
-                documentType = DoorPhotoCapture.DOCUMENT_TYPE,
-                captureMethod = DoorScan.KEYFRAME_CAPTURE_METHOD,
-            )
-            res.documentId.takeIf { res.status != "failed" && it.isNotEmpty() }?.let { FrontageUpload.Stored(it, DoorVision.decode(res.vision)) }
+    /** One keyframe's document id: the background upload's answer when it ran, else sent now. */
+    private suspend fun uploadKeyframe(file: java.io.File): String? {
+        val ku = keyframeUploads ?: newKeyframeUploads().also { keyframeUploads = it; doorState?.scan?.uploads = it }
+        doorState?.scan?.let { if (it.keyframes.none { f -> f.path == file.path }) it.keyframes = it.keyframes + file }
+        return when (val o = ku.start(file).await()) {
+            is com.usesense.sdk.upload.UploadOutcome.Success -> o.value.documentId.also { o.value.vision?.let(keyframeVisions::add) }
+            is com.usesense.sdk.upload.UploadOutcome.NeedsRetake ->
+                throw KeyframeRefused(AddressUploads.refusalFor(o.reason) ?: VisionCheck.Refusal.BLUR_FAILED)
+            else -> null
         }
     }
 
@@ -1870,6 +1967,8 @@ internal class AddressFlowSession(
                     val taken = System.currentTimeMillis()
                     state.photos.add(HeldPhoto(file, taken))
                     state.notice = null
+                    // Sent from the shutter (UPLOAD-v1): the person keeps shooting while it goes.
+                    state.uploads?.start(file)
                     startPhotoBurst(file)
                     if (!state.canTakeAnother()) state.stage = DoorScreenState.Stage.REVIEW
                 }
@@ -1902,17 +2001,20 @@ internal class AddressFlowSession(
     }
 
     /**
-     * Uploads each photo through the run's document route as a store-only
-     * `frontage` document (DR-17: 960 px, quality 80, no EXIF; captureMethod
-     * `camera`), deletes each local copy once it is stored, then advances the
+     * "Use these photos": every photo has been uploading since its shutter
+     * through the run's document route as a store-only `frontage` document
+     * (DR-17: 960 px, quality 80, no EXIF; captureMethod `camera`). This waits
+     * for the ones still sending ("Finishing your uploads"), then advances the
      * step with the document ids and bursts (DoorPhotoCapture.buildInputs).
-     * A photo already stored is not sent again on a retry.
+     * A refused photo is marked for its own retake; a failed one keeps its
+     * Try again. Nothing is lost and the step never fails here.
      */
     private fun sendDoorPhotos(state: DoorScreenState) {
         if (!state.canSubmit()) {
             if (state.photos.size < state.minPhotos) state.notice = "Take at least ${state.minPhotos} photos of the front."
             return
         }
+        val doorUploads = state.uploads ?: return
         state.stage = DoorScreenState.Stage.SENDING
         state.notice = null
         val held = state.photos.toList()
@@ -1920,67 +2022,38 @@ internal class AddressFlowSession(
             // Each photo's burst ends within BURST_WAIT_MS of its shutter.
             val deadline = android.os.SystemClock.elapsedRealtime() + DoorPhotoCapture.BURST_WAIT_MS + 1_000
             while (held.any { !doorBursts.containsKey(it.file.path) } && android.os.SystemClock.elapsedRealtime() < deadline) kotlinx.coroutines.delay(200)
-            val photos = ArrayList<DoorPhotoCapture.Photo>()
-            for (p in held) {
-                var documentId = doorDocumentIds[p.file.path]
-                if (documentId == null) {
-                    when (val up = uploadDoorPhoto(p)) {
-                        is FrontageUpload.Stored -> {
-                            documentId = up.documentId
-                            up.vision?.let { doorVisions[p.file.path] = it }
-                        }
-                        is FrontageUpload.Refused -> {
-                            if (doorState !== state) return@launch
-                            refusedDoorPhoto(state, p, up.refusal)
-                            return@launch
-                        }
-                        FrontageUpload.Failed -> {
-                            if (doorState !== state) return@launch
-                            state.notice = "A photo could not be sent. Check your connection and try again, or take it again."
-                            state.stage = DoorScreenState.Stage.REVIEW
-                            return@launch
-                        }
-                    }
-                    doorDocumentIds[p.file.path] = documentId
-                    // Stored: the local copy is no longer needed.
-                    FrontagePhoto.delete(p.file)
-                }
-                photos.add(DoorPhotoCapture.Photo(documentId, p.takenAtMs, doorBursts[p.file.path] ?: HaaBurst.encode(HaaBurst.newId(), emptyList())))
+            val outcomes = doorUploads.awaitAll(held.map { it.file })
+            if (doorState !== state) return@launch
+            val copy = uploadCopy()
+            val retake = outcomes.filterIsInstance<com.usesense.sdk.upload.UploadOutcome.NeedsRetake>().firstOrNull()
+            if (retake != null) {
+                state.notice = retake.message ?: copy.failed(UploadCopy.PHOTO)
+                state.stage = DoorScreenState.Stage.REVIEW
+                return@launch
+            }
+            if (outcomes.any { it !is com.usesense.sdk.upload.UploadOutcome.Success }) {
+                state.notice = copy.failed(UploadCopy.PHOTO)
+                state.stage = DoorScreenState.Stage.REVIEW
+                return@launch
+            }
+            val photos = held.mapIndexed { i, p ->
+                val stored = (outcomes[i] as com.usesense.sdk.upload.UploadOutcome.Success).value
+                DoorPhotoCapture.Photo(stored.documentId, p.takenAtMs, doorBursts[p.file.path] ?: HaaBurst.encode(HaaBurst.newId(), emptyList()))
             }
             advanceDoor(state, DoorPhotoCapture.buildInputs(photos))
         }
     }
 
-    /** One photo, downscaled and stored, with the vision check's answer; or why not. */
-    private suspend fun uploadDoorPhoto(p: HeldPhoto): FrontageUpload = FrontageUpload.of {
-        withContext(Dispatchers.IO) {
-            val upload = FrontagePhoto.prepareUpload(activity, Uri.fromFile(p.file), DoorPhotoCapture.MAX_EDGE, DoorPhotoCapture.JPEG_QUALITY)
-                ?: return@withContext null
-            val res = client.uploadDocument(
-                data = Base64.encodeToString(upload.bytes, Base64.NO_WRAP),
-                mimeType = upload.mimeType,
-                side = "single",
-                documentType = DoorPhotoCapture.DOCUMENT_TYPE,
-                captureMethod = DoorPhotoCapture.CAPTURE_METHOD,
-            )
-            res.documentId.takeIf { res.status != "failed" && it.isNotEmpty() }?.let { FrontageUpload.Stored(it, DoorVision.decode(res.vision)) }
-        }
-    }
-
-    /**
-     * The vision check refused a photo (vision contract section 4): an image
-     * it could not make private, or of the inside, is dropped and taken
-     * again; an outage keeps every photo for "Use these photos" later. Never
-     * a failure of the step.
-     */
-    private fun refusedDoorPhoto(state: DoorScreenState, p: HeldPhoto, refusal: VisionCheck.Refusal) {
-        state.notice = VisionCheck.text(refusal, addressCopy())
-        if (refusal.retake) {
-            state.photos.remove(p)
-            doorBursts.remove(p.file.path)
-            FrontagePhoto.delete(p.file)
-        }
-        state.stage = if (state.photos.isEmpty()) DoorScreenState.Stage.INTRO else DoorScreenState.Stage.REVIEW
+    /** Takes photo [index] again (the check refused it): only that photo goes; the others stay sent. */
+    private fun retakeDoorPhoto(state: DoorScreenState, index: Int) {
+        val p = state.photos.getOrNull(index) ?: return
+        state.uploads?.drop(p.file)
+        doorBursts.remove(p.file.path)
+        state.photos.remove(p)
+        FrontagePhoto.delete(p.file)
+        state.notice = null
+        state.stage = DoorScreenState.Stage.CAMERA
+        startDoorPreviewBurst()
     }
 
     /** The camera could not be used: the step goes on with no photo and says why. */
@@ -2044,8 +2117,9 @@ internal class AddressFlowSession(
             render()
             return
         }
-        val visions = state.photos.mapNotNull { doorVisions[it.file.path] }
-        state.photos.forEach { doorBursts.remove(it.file.path); doorDocumentIds.remove(it.file.path); doorVisions.remove(it.file.path) }
+        val visions = state.photos.mapNotNull { state.uploads?.item(it.file)?.value?.vision }
+        state.photos.forEach { doorBursts.remove(it.file.path); FrontagePhoto.delete(it.file) }
+        state.uploads?.clear()
         state.photos.clear()
         state.resultText = DoorPhotoCapture.reviewText(outcome)
         state.seen = VisionCheck.seenLines(visions, addressCopy())
@@ -2092,6 +2166,9 @@ internal class AddressFlowSession(
 
         /** How long Continue waits for a stale fix to be taken again. */
         private const val SUBMIT_REFRESH_WAIT_MS = 10_000L
+
+        /** How long Continue waits for a frontage photo still uploading (as iOS and web). */
+        private const val FRONTAGE_SUBMIT_WAIT_MS = 10_000L
     }
 }
 
