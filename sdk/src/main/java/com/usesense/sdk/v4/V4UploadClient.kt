@@ -44,6 +44,37 @@ internal object V4UploadClient {
         connectionFactory: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
         onSignalsUploaded: () -> Unit = {},
     ): V4Verdict {
+        uploadSignals(
+            request, mp4, frameHashes, terminalHashHex, signatureB64, publicKeySpkiB64, assuranceLevel, stats,
+            timeouts = timeouts, connectionFactory = connectionFactory,
+        )
+        onSignalsUploaded()
+        return fetchResult(request, timeouts, connectionFactory)
+    }
+
+    /**
+     * The capture and its chain metadata to /signals (UPLOAD-v1: one send of
+     * an upload item). The body is streamed in [CHUNK] pieces with a fixed
+     * length, so [onProgress] counts bytes handed to the socket; [idempotencyKey]
+     * stays the same across retries of one capture; [onConnection] lets the
+     * caller cancel the send (disconnect).
+     */
+    @Throws(IOException::class)
+    fun uploadSignals(
+        request: V4VerificationRequest,
+        mp4: ByteArray,
+        frameHashes: List<String>,
+        terminalHashHex: String,
+        signatureB64: String,
+        publicKeySpkiB64: String,
+        assuranceLevel: String,
+        stats: ZoomMotionStats,
+        timeouts: V4TransportTimeouts = V4TransportTimeouts(),
+        connectionFactory: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
+        idempotencyKey: String = UUID.randomUUID().toString(),
+        onProgress: (sent: Long, total: Long) -> Unit = { _, _ -> },
+        onConnection: (HttpURLConnection) -> Unit = {},
+    ) {
         val boundary = "UseSenseV4Boundary${UUID.randomUUID()}"
         val metadata = JSONObject().apply {
             put("session_id", request.sessionId)
@@ -70,23 +101,35 @@ internal object V4UploadClient {
         )
 
         val body = buildMultipart(boundary, mp4, metadata.toString().toByteArray(Charsets.UTF_8))
+        val total = body.size.toLong()
         val uploadConn = connectionFactory(signalsUrl).apply {
             requestMethod = "POST"
             doOutput = true
             connectTimeout = timeouts.connectMs
             readTimeout = timeouts.readMs
+            setFixedLengthStreamingMode(body.size)
             setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
             setRequestProperty("x-usesense-sdk-version", "v4")
             setRequestProperty("x-session-token", request.sessionToken)
             setRequestProperty("x-nonce", request.nonce)
             setRequestProperty("x-environment", request.environment)
-            setRequestProperty("x-idempotency-key", UUID.randomUUID().toString())
+            setRequestProperty("x-idempotency-key", idempotencyKey)
         }
+        onConnection(uploadConn)
         bounded(uploadConn, V4NetworkException.Phase.SIGNALS_CONNECT, timeouts.connectMs) {
             uploadConn.connect()
         }
         bounded(uploadConn, V4NetworkException.Phase.SIGNALS_UPLOAD, timeouts.uploadMs) {
-            uploadConn.outputStream.use { it.write(body) }
+            onProgress(0, total)
+            uploadConn.outputStream.use { out ->
+                var off = 0
+                while (off < body.size) {
+                    val n = minOf(CHUNK, body.size - off)
+                    out.write(body, off, n)
+                    off += n
+                    onProgress(off.toLong(), total)
+                }
+            }
         }
         val uploadStatus = bounded(uploadConn, V4NetworkException.Phase.SIGNALS_RESPONSE, timeouts.readMs) {
             uploadConn.responseCode
@@ -105,8 +148,15 @@ internal object V4UploadClient {
             uploadConn.inputStream.close()
         }
         uploadConn.disconnect()
-        onSignalsUploaded()
+    }
 
+    /** The opaque verdict from /result, once /signals has stored the capture. */
+    @Throws(IOException::class)
+    fun fetchResult(
+        request: V4VerificationRequest,
+        timeouts: V4TransportTimeouts = V4TransportTimeouts(),
+        connectionFactory: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
+    ): V4Verdict {
         val resultUrl = URL(
             "${request.apiBaseUrl.trimEnd('/')}/sessions/${request.sessionId}/result" +
             "?env=${request.environment}&nonce=${request.nonce}"
@@ -180,6 +230,9 @@ internal object V4UploadClient {
 
         return out.toByteArray()
     }
+
+    /** Bytes per write of the /signals body: small enough for a smooth bar. */
+    private const val CHUNK = 64 * 1024
 
     private val executor = Executors.newCachedThreadPool { runnable ->
         Thread(runnable, "usesense-v4-http").apply { isDaemon = true }
