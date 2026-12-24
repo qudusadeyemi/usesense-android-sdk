@@ -55,6 +55,10 @@ class UploadHelpersTest {
         assertEquals(UploadErrorClass.Fatal, UploadErrors.classify(status(422)))
         assertEquals(UploadErrorClass.Fatal, UploadErrors.classify(UploadRetake("blur", null)))
         assertTrue(UploadErrors.classify(UploadTimeoutException(idle = true)) is UploadErrorClass.Retry)
+        assertEquals("the budget ending is never re-sent on its own", UploadErrorClass.Fatal, UploadErrors.classify(UploadTimeoutException(idle = false)))
+        assertTrue(UploadErrors.isInProgress(FlowError(FlowError.Code.UNKNOWN, "x", "upload_in_progress").apply { httpStatus = 409 }))
+        assertFalse(UploadErrors.isInProgress(FlowError(FlowError.Code.UNKNOWN, "x", "not_awaiting").apply { httpStatus = 409 }))
+        assertEquals(listOf(2_000L, 4_000L, 8_000L, 8_000L), (1..4).map { UploadPolicy.DEFAULT.inProgressDelay(it) })
     }
 
     // ── Progress mapping ──────────────────────────────────────────────────

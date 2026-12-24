@@ -278,4 +278,154 @@ class UploadQueueTest {
         assertTrue(sink.events.contains("progress:100/200"))
         assertEquals("completed:frontage_photo", sink.events.last())
     }
+
+    // ── Server idempotency contract (documents honour Idempotency-Key) ──────
+
+    @Test
+    fun `Try again after a failure sends the same bytes with the same key`() = runTest {
+        val q = queue()
+        val keys = mutableListOf<String>()
+        var sends = 0
+        val item = q.enqueue(UploadKind.DOCUMENT, prepare = { "x" }, send = {
+            sends++
+            keys += idempotencyKey
+            if (sends <= 4) throw http(500) else "ok"
+        })
+        advanceUntilIdle()
+        assertTrue(item.state.value is UploadState.Failed)
+        item.retry()
+        advanceUntilIdle()
+        assertEquals(UploadState.Done, item.state.value)
+        assertEquals(5, keys.size)
+        assertEquals("one key for automatic retries and Try again", setOf(item.idempotencyKey), keys.toSet())
+    }
+
+    @Test
+    fun `while checking nothing is re-sent and Try again is not offered, the budget ends it with Try again`() = runTest {
+        val q = queue()
+        var sends = 0
+        val item = q.enqueue(UploadKind.DOCUMENT, prepare = { "x" }, send = {
+            sends++
+            progress(100, 100) // the body is out: checking
+            awaitCancellation() // the answer never comes
+        })
+        runCurrent()
+        testScheduler.advanceTimeBy(40_000)
+        assertEquals(UploadState.Checking, item.state.value)
+        assertEquals("the slow hint, Keep waiting only", UploadHint.VERY_SLOW, item.hint.value)
+        item.retryNow() // ignored while checking
+        testScheduler.advanceTimeBy(1_000)
+        assertEquals(UploadState.Checking, item.state.value)
+        advanceUntilIdle()
+        val failed = item.state.value as UploadState.Failed
+        assertTrue("Try again offered once the budget ends", failed.retryable)
+        assertEquals("never re-sent on its own", 1, sends)
+        assertTrue(testScheduler.currentTime in 120_000L..121_000L)
+    }
+
+    @Test
+    fun `a 409 upload_in_progress waits 2 then 4 seconds and re-sends with the same key`() = runTest {
+        val q = queue()
+        val sentAt = mutableListOf<Long>()
+        val keys = mutableSetOf<String>()
+        val item = q.enqueue(UploadKind.DOCUMENT, prepare = { "x" }, send = {
+            sentAt += testScheduler.currentTime
+            keys += idempotencyKey
+            if (sentAt.size <= 2) {
+                throw FlowError(FlowError.Code.UNKNOWN, "busy", "upload_in_progress").apply { httpStatus = 409; retryAfterMs = 2_000 }
+            }
+            "ok"
+        })
+        advanceUntilIdle()
+        assertEquals(UploadState.Done, item.state.value)
+        assertEquals(listOf(0L, 2_000L, 6_000L), sentAt)
+        assertEquals(setOf(item.idempotencyKey), keys)
+    }
+
+    @Test
+    fun `a 409 upload_in_progress is never a failure while the budget lasts`() = runTest {
+        val q = queue()
+        var sends = 0
+        val item = q.enqueue(UploadKind.DOCUMENT, prepare = { "x" }, send = {
+            sends++
+            throw FlowError(FlowError.Code.UNKNOWN, "busy", "upload_in_progress").apply { httpStatus = 409 }
+        })
+        advanceUntilIdle()
+        // 2 + 4 + 8 + 8 ... seconds until the 120 s budget: then Try again.
+        assertTrue(sends > 10)
+        assertTrue((item.state.value as UploadState.Failed).retryable)
+        assertTrue(testScheduler.currentTime <= 120_000L)
+    }
+
+    @Test
+    fun `the budget is per item, across attempts and waits`() = runTest {
+        val q = queue()
+        var sends = 0
+        val item = q.enqueue(UploadKind.DOCUMENT, prepare = { "x" }, send = {
+            sends++
+            repeat(50) { i ->
+                progress(i.toLong(), 100)
+                delay(1_000)
+            }
+            throw http(500)
+        })
+        advanceUntilIdle()
+        // 0..50 s, wait 1 s, 51..101 s, wait 2 s, then the third send hits 120 s.
+        assertEquals(3, sends)
+        assertTrue((item.state.value as UploadState.Failed).retryable)
+        assertTrue(testScheduler.currentTime in 120_000L..121_000L)
+    }
+
+    @Test
+    fun `offline time is not counted against the budget`() = runTest {
+        val net = ManualUploadConnectivity(initial = false)
+        val q = queue(connectivity = net)
+        val item = q.enqueue(UploadKind.DOOR_PHOTO, prepare = { "x" }, send = { progress(1, 1); delay(100_000); "ok" })
+        runCurrent()
+        testScheduler.advanceTimeBy(600_000)
+        assertEquals(UploadState.Paused, item.state.value)
+        net.set(true)
+        advanceUntilIdle()
+        assertEquals("100 s checking fits in the 120 s budget", UploadState.Done, item.state.value)
+    }
+
+    @Test
+    fun `video gets max(300 s, bytes at 16 KB per s) and a 60 s idle`() {
+        val small = UploadPolicy.forVideo(1_000_000)
+        assertEquals(300_000L, small.totalTimeoutMs)
+        assertEquals(60_000L, small.idleTimeoutMs)
+        assertEquals(640_000L, UploadPolicy.forVideo(10L * 1024 * 1024).totalTimeoutMs)
+    }
+
+    @Test
+    fun `a video item checking for 200 s is not cut`() = runTest {
+        val q = queue()
+        val item = q.enqueue(
+            UploadKind.VIDEO,
+            prepare = { "x" },
+            send = { progress(10, 10); delay(200_000); "ok" },
+            itemPolicy = UploadPolicy.forVideo(1_000),
+        )
+        advanceUntilIdle()
+        assertEquals(UploadState.Done, item.state.value)
+    }
+
+    @Test
+    fun `a throwing host listener never breaks the upload`() = runTest {
+        val throwing = object : UploadEventSink {
+            override fun started(itemId: String, kind: UploadKind, total: Long) = error("host bug")
+            override fun progress(itemId: String, kind: UploadKind, sent: Long, total: Long) = error("host bug")
+            override fun completed(itemId: String, kind: UploadKind, total: Long) = error("host bug")
+            override fun failed(itemId: String, kind: UploadKind, reason: String, retryable: Boolean) = error("host bug")
+        }
+        val q = queue(sink = throwing)
+        val item = q.enqueue(UploadKind.DOCUMENT, prepare = { "x" }, send = { progress(5, 10); progress(10, 10); "ok" })
+        advanceUntilIdle()
+        assertEquals(UploadState.Done, item.state.value)
+
+        val emitter = EmitterSink { _, _ -> throw IllegalStateException("host listener") }
+        emitter.started("i", UploadKind.DOCUMENT, 10)
+        emitter.progress("i", UploadKind.DOCUMENT, 5, 10)
+        emitter.failed("i", UploadKind.DOCUMENT, "x", true)
+    }
 }

@@ -80,4 +80,32 @@ class UploadTransportTest {
             assertEquals(UploadErrorClass.Fatal, UploadErrors.classify(e))
         }
     }
+
+    @Test
+    fun `a 409 upload_in_progress carries its code and Retry-After`() {
+        server.enqueue(MockResponse().setResponseCode(409).setHeader("Retry-After", "2").setBody("""{"error":"busy","code":"upload_in_progress"}"""))
+        try {
+            client().uploadDocument(UploadCall.standalone(), "QUJD", "image/jpeg", "front", null, null)
+            fail("expected a FlowError")
+        } catch (e: FlowError) {
+            assertTrue(UploadErrors.isInProgress(e))
+            assertEquals(2_000L, e.retryAfterMs)
+        }
+    }
+
+    @Test
+    fun `no OkHttp read or call timeout ends an upload while the server checks`() {
+        // A client whose own timeouts are 1 s; the answer takes 2 s. The queue owns timing.
+        val quick = okhttp3.OkHttpClient.Builder()
+            .readTimeout(1, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(1, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody("""{"document_id":"doc_slow","status":"completed"}""")
+                .setHeadersDelay(2, java.util.concurrent.TimeUnit.SECONDS),
+        )
+        val c = FlowsClient("fr_1", "tok", server.url("/").toString().trimEnd('/'), quick)
+        val res = c.uploadDocument(UploadCall.standalone(), "QUJD", "image/jpeg", "front", null, null)
+        assertEquals("doc_slow", res.documentId)
+    }
 }

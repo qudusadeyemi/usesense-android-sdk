@@ -126,12 +126,14 @@ class FlowsActivityVisionTest {
         )
         val a = launch()
         val s = withPhotos(a, 2)
-        val second = s.photos[1]
+        val held = s.photos.toList()
         send(a, s)
         waitFor("the retake") { s.notice != null && s.stage != DoorScreenState.Stage.SENDING }
         assertEquals(copy.t("door.retake.blur_failed"), s.notice)
         assertEquals("the refused photo is dropped, the stored one kept", 1, s.photos.size)
-        assertFalse(second.file.exists())
+        // Two photos send at once, so either may be the one the server refused.
+        val dropped = held.single { it !in s.photos }
+        assertFalse(dropped.file.exists())
         assertEquals(DoorScreenState.Stage.REVIEW, s.stage)
         assertTrue(requests.none { it.second.contains("/advance") })
         assertEquals(emptyList<String>(), events.toList())
