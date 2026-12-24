@@ -3,7 +3,6 @@ package com.usesense.sdk.upload
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
-import android.net.NetworkCapabilities
 import com.usesense.sdk.InternalUseSenseApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -56,9 +55,10 @@ internal class AndroidUploadConnectivity(context: Context) : UploadConnectivity 
 
     init {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        state.value = runCatching {
-            cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
-        }.getOrDefault(true)
+        // Offline means no default network at all. Capabilities are not read:
+        // a network that cannot reach the internet fails the send, and the
+        // queue retries it, which costs less than holding every upload.
+        state.value = runCatching { cm.activeNetwork != null }.getOrDefault(true)
         cm.registerDefaultNetworkCallback(
             object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
@@ -67,10 +67,6 @@ internal class AndroidUploadConnectivity(context: Context) : UploadConnectivity 
 
                 override fun onLost(network: Network) {
                     state.value = false
-                }
-
-                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                    state.value = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 }
             },
         )

@@ -121,11 +121,11 @@ internal class AddressCopy(private val overrides: CaptureCopy?) {
             "address.visit.change.already_booked" to "The agent already has this visit, so the times cannot change now. You can still cancel it.",
             "address.visit.change.finished" to "This visit has already finished.",
 
-            // ── The address vision check on door and frontage photos (vision contract section 4) ──
-            "door.retake.blur_failed" to "This photo could not be made private, so it was not kept. Please take it again.",
-            "door.retake.interior" to "This photo shows the inside of a building. Please take a photo of the outside, from the street.",
-            "door.vision_unavailable" to "We could not check your photo just now. Nothing is wrong with it. Please try again in a few minutes.",
-            "door.retake.shop_front" to "We need a photo that shows the shop front. Please take one from the street, with the shop and any sign in view.",
+            // ── The address vision check on door and frontage photos (vision contract section 4; one wording on iOS and Android, UPLOAD-v1) ──
+            "door.retake.blur_failed" to "We couldn't check that photo. Please take it again.",
+            "door.retake.interior" to "That photo looks like it was taken inside. Take it from outside, showing the front of the building.",
+            "door.vision_unavailable" to "We can't check photos right now. Please try again in a few minutes.",
+            "door.retake.shop_front" to "We need a photo of the shop front. Please take it again from outside the shop.",
             "door.vision.saw" to "The check saw {what}.",
             "door.vision.class.dwelling_front" to "the front of a home",
             "door.vision.class.shop_front" to "a shop front",

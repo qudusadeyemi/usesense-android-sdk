@@ -511,9 +511,18 @@ internal class AddressDoorActivity : ComponentActivity() {
             val copy = state.uploadCopy
             val retake = outcomes.filterIsInstance<com.usesense.sdk.upload.UploadOutcome.NeedsRetake>().firstOrNull()
             if (retake != null) {
-                // Only the refused photo is taken again; the tray marks it. Never a failure.
+                // A refused photo is dropped (never kept, DR-16) and the reason said; the
+                // stored ones stay sent. Only the refused photos are taken again.
+                held.forEachIndexed { i, p ->
+                    if (outcomes[i] is com.usesense.sdk.upload.UploadOutcome.NeedsRetake) {
+                        state.uploads?.drop(p.file)
+                        bursts.remove(p.file.path)
+                        state.photos.remove(p)
+                        FrontagePhoto.delete(p.file)
+                    }
+                }
                 state.notice = retake.message ?: copy.failed(com.usesense.sdk.flows.UploadCopy.PHOTO)
-                state.stage = DoorScreenState.Stage.REVIEW
+                state.stage = if (state.photos.isEmpty()) DoorScreenState.Stage.INTRO else DoorScreenState.Stage.REVIEW
                 return@launch
             }
             if (outcomes.any { it !is com.usesense.sdk.upload.UploadOutcome.Success }) {
@@ -521,6 +530,8 @@ internal class AddressDoorActivity : ComponentActivity() {
                 state.stage = DoorScreenState.Stage.REVIEW
                 return@launch
             }
+            // Every photo is stored: the local copies go now (the tray keeps its thumbnails).
+            held.forEach { FrontagePhoto.delete(it.file) }
             val photos = held.mapIndexed { i, p ->
                 val stored = (outcomes[i] as com.usesense.sdk.upload.UploadOutcome.Success).value
                 DoorPhotoCapture.Photo(stored.documentId, p.takenAtMs, bursts[p.file.path] ?: HaaBurst.encode(HaaBurst.newId(), emptyList()))

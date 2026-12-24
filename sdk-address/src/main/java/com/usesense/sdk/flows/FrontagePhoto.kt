@@ -59,12 +59,19 @@ internal object FrontagePhoto {
     /** Matches the path in res/xml/usesense_file_paths.xml. */
     private fun captureDir(context: Context): File = File(context.cacheDir, "usesense/captures")
 
+    private val captureSeq = java.util.concurrent.atomic.AtomicLong()
+
     /** A new, empty file for the camera app to write the photo into. */
     @JvmStatic
     @JvmOverloads
     fun newCaptureFile(context: Context, prefix: String = "frontage"): File {
         val dir = captureDir(context).apply { mkdirs() }
-        return File(dir, "$prefix-${System.currentTimeMillis()}.jpg").apply { createNewFile() }
+        // Unique even for two shutters in one millisecond: photos are keyed by path (UPLOAD-v1).
+        var file: File
+        do {
+            file = File(dir, "$prefix-${System.currentTimeMillis()}-${captureSeq.incrementAndGet()}.jpg")
+        } while (!file.createNewFile() && file.exists())
+        return file
     }
 
     /** The content URI a camera app can write [file] through. */
