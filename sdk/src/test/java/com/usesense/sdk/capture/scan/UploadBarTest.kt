@@ -77,4 +77,28 @@ class UploadBarTest {
         assertEquals(0, UploadBar.accessiblePercent(0.04f))
         assertEquals(100, UploadBar.accessiblePercent(1f))
     }
+
+    @Test fun `real bytes drive sending onto 0 to 0_85, then checking eases under 0_97 (UPLOAD-v1)`() {
+        val bar = UploadBar()
+        bar.sending(0)
+        bar.bytes(0, 1_000)
+        assertEquals(0.04f, bar.value(100), 1e-4f)
+        bar.bytes(500, 1_000)
+        assertEquals(0.425f, bar.value(200), 1e-3f)
+        bar.bytes(1_000, 1_000)
+        assertEquals(0.85f, bar.value(300), 1e-3f)
+        bar.checking(300)
+        val later = bar.value(4_300)
+        assertTrue(later > 0.85f && later < 0.97f)
+        assertTrue(bar.value(600_000) < 0.97f)
+    }
+
+    @Test fun `bytes never move the bar back`() {
+        val bar = UploadBar()
+        bar.sending(0)
+        bar.bytes(800, 1_000)
+        val high = bar.value(10)
+        bar.bytes(100, 1_000)
+        assertTrue(bar.value(20) >= high)
+    }
 }

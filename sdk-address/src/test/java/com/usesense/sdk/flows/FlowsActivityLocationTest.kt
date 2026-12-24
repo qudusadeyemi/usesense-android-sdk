@@ -228,7 +228,9 @@ class FlowsActivityLocationTest {
         assertEquals("camera", upload.getString("captureMethod"))
         assertEquals("single", upload.getString("side"))
         assertEquals("image/jpeg", upload.getString("mimeType"))
-        assertEquals("Photo added", second.form()!!.secondaryAction!!.title)
+        // UPLOAD-v1: the inline card shows the photo, finished, in place of the row.
+        val card = second.form()!!.upload!!
+        assertEquals(com.usesense.sdk.upload.UploadState.Done, card.item!!.state.value)
         assertFalse("its file is removed once uploaded", file.exists())
         assertNull(second.read<Any?>("pendingFrontage"))
     }

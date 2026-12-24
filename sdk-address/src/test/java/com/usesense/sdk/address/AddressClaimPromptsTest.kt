@@ -387,7 +387,9 @@ class AddressClaimPromptsTest {
         documentAnswer = MockResponse().setResponseCode(200).setBody("""{"document_id":"doc_1","status":"failed","reason":"unreadable","charged":false}""")
         val a = launch("requested_step", "&k=document&r=r1")
         waitFor("the evidence screen") { a.state().claimPrompt != null && !a.state().loading }
-        val file = java.io.File(app.cacheDir, "bill.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        // A real (synthetic) image: the SDK re-encodes photos before sending (UPLOAD-v1).
+        val file = java.io.File(app.cacheDir, "bill.jpg")
+        file.outputStream().use { android.graphics.Bitmap.createBitmap(320, 240, android.graphics.Bitmap.Config.ARGB_8888).compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it) }
         val d = DocumentUploadState().apply { agreed = true }
         a.state().document = d
         a.call("uploadClaimDocument", android.net.Uri.fromFile(file), "camera")
