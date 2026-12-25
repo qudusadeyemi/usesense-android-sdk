@@ -93,6 +93,8 @@ internal object AddressObservation {
         // Dec 2026 field test: setup happens at the place, often already
         // inside the night; its readings are the first evidence, setup test or not.
         scheduler.enqueueBurst(window.windowId, if (setupTest) "setup_test" else "foreground")
+        // Setup is in front of the person: the one start Android always allows.
+        ObservationKeepAlive.sync(context, now)
     }
 
     /**
@@ -195,6 +197,7 @@ internal object AddressObservation {
         // its slot reminders are set again.
         if (reason == "route_check_in") scheduleSlotReminders(context, windowId)
         if (uploadAfter && runCatching { queue(context).hasWork(windowId) }.getOrDefault(false)) scheduler.enqueueUpload(windowId, 0L)
+        ObservationKeepAlive.sync(context, clock())
         Log.i(TAG, "observation stopped ($reason)")
     }
 
@@ -247,6 +250,8 @@ internal object AddressObservation {
             // A launch heartbeat for each window still observed (contract section 5).
             if (w.collecting && w.isPassive && token != null) scheduler.enqueueHeartbeat(w.windowId, reason)
         }
+        // Boot and an app update may start it from the background; a cold start in front too.
+        ObservationKeepAlive.sync(context, now)
     }
 
     /**
@@ -290,7 +295,8 @@ internal object AddressObservation {
         if (enter || ObservationGate.inPeriod(w, now)) {
             schedulerFactory(context).enqueueBurst(windowId, if (enter) "geofence_enter" else "geofence_exit")
         }
-        register(context, w, now)
+        register(context, w, now)        // A geofence event may start a foreground service.
+        ObservationKeepAlive.sync(context, now)
     }
 
     fun onLocations(context: Context, fixes: List<ObsFix>) {
@@ -377,6 +383,8 @@ internal object AddressObservation {
             if (ObservationGate.periodicAllowed(w, now)) scheduler.enqueueBurst(w.windowId, "periodic")
             scheduler.enqueueHeartbeat(w.windowId, "periodic")
         }
+        // A high-priority FCM message may start a foreground service: the service is back if it was stopped.
+        ObservationKeepAlive.sync(context, now)
     }
 
     suspend fun onPeriodic(context: Context, windowId: String) {
