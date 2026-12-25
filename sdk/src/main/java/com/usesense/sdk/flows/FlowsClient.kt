@@ -57,9 +57,16 @@ class FlowsClient(
     }
 
     /** Round-trip a request; map transport / server faults onto FlowError. */
-    private fun send(request: Request): JSONObject {
+    private fun send(request: Request): JSONObject = read { httpClient.newCall(request).execute() }
+
+    /**
+     * Runs [execute] and reads the answer: a FlowError for a transport fault
+     * (no status) or a refusal (with [FlowError.httpStatus] and a 429's
+     * Retry-After), so the upload queue can tell retryable from not.
+     */
+    private fun read(execute: () -> Response): JSONObject {
         val response: Response = try {
-            httpClient.newCall(request).execute()
+            execute()
         } catch (e: IOException) {
             throw FlowError(FlowError.Code.NETWORK_UNAVAILABLE, e.message ?: "Network unavailable")
         }
@@ -86,7 +93,10 @@ class FlowsClient(
                 }
                 out
             } else emptyMap()
-            throw translate(res.code, code, message, details)
+            throw translate(res.code, code, message, details).apply {
+                httpStatus = res.code
+                if (res.code == 429 || res.code == 409) retryAfterMs = com.usesense.sdk.upload.UploadErrors.parseRetryAfter(res.header("Retry-After"))
+            }
         }
     }
 
@@ -223,7 +233,37 @@ class FlowsClient(
             documentType?.let { put("documentType", it) }
             captureMethod?.let { put("captureMethod", it) }
         }
-        val res = send(request("POST", "/documents", body))
+        return decodeDocument(send(request("POST", "/documents", body)))
+    }
+
+    /**
+     * [uploadDocument] through the upload queue (UPLOAD-v1): the same JSON
+     * body (wire format unchanged), with real byte progress and the item's
+     * `Idempotency-Key`. The route ignores the key today, so the queue
+     * retries it only when no response came back, or on a 5xx or 429.
+     */
+    @com.usesense.sdk.InternalUseSenseApi
+    fun uploadDocument(
+        call: com.usesense.sdk.upload.UploadCall,
+        data: String,
+        mimeType: String,
+        side: String,
+        documentType: String?,
+        captureMethod: String?,
+    ): UploadDocumentResponse {
+        val body = JSONObject().apply {
+            put("data", data)
+            put("mimeType", mimeType)
+            put("side", side)
+            documentType?.let { put("documentType", it) }
+            captureMethod?.let { put("captureMethod", it) }
+        }
+        val base = request("POST", "/documents", body)
+        val counted = base.newBuilder().post(call.body(base.body!!)).build()
+        return decodeDocument(read { call.execute(httpClient, counted) })
+    }
+
+    private fun decodeDocument(res: JSONObject): UploadDocumentResponse {
         return UploadDocumentResponse(
             documentId = res.getString("document_id"),
             status = res.getString("status"),
@@ -277,6 +317,7 @@ class FlowsClient(
             if (res.isSuccessful) return
             val envelope = runCatching { JSONObject(res.body?.string().orEmpty()) }.getOrNull()
             throw translate(res.code, envelope?.optString("code", null), envelope?.optString("error", null) ?: "Request failed with status ${res.code}")
+                .apply { httpStatus = res.code }
         }
     }
 

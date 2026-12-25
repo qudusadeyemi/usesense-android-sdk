@@ -416,7 +416,8 @@ class FlowsActivityHaaTest {
         assertEquals(setOf("capability", "photos"), inputs.keys().asSequence().toSet())
         assertEquals("photo", inputs.getString("capability"))
         val photos = inputs.getJSONArray("photos")
-        assertEquals(listOf("doc_1", "doc_2"), (0 until photos.length()).map { photos.getJSONObject(it).getString("document_id") })
+        // Two photos send at once (UPLOAD-v1), so which one the server numbered first can vary.
+        assertEquals(setOf("doc_1", "doc_2"), (0 until photos.length()).map { photos.getJSONObject(it).getString("document_id") }.toSet())
         assertEquals("2025-11-24T16:00:05.000Z", photos.getJSONObject(1).getString("captured_at"))
         assertEquals("burst_1", photos.getJSONObject(0).getJSONObject("burst").getString("burst_id"))
         assertEquals(1, photos.getJSONObject(0).getJSONObject("burst").getJSONArray("readings").length())

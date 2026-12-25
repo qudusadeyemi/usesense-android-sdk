@@ -135,6 +135,11 @@ internal fun HaaScreen(
                     )
                 }
                 Spacer(Modifier.height(14.dp))
+                if (busy && primaryText == null) {
+                    // No button to carry the busy state: the shared loader (appearance.loader.style).
+                    com.usesense.sdk.ui.compose.components.USLoader(size = 32.dp)
+                    Spacer(Modifier.height(14.dp))
+                }
                 content()
                 Spacer(Modifier.height(8.dp))
             }

@@ -27,9 +27,17 @@ internal class AddressClient(
         .header("User-Agent", "UseSense-Android-SDK/${DeviceSignalCollector.SDK_VERSION}")
         .apply { if (token != null) header("Authorization", "Bearer $token") }
 
-    private fun send(request: Request): JSONObject? {
+    private fun send(request: Request): JSONObject? = read { httpClient.newCall(request).execute() }
+
+    /** As [send], through an upload item's call (byte progress, Idempotency-Key, cancellable). */
+    private fun send(call: com.usesense.sdk.upload.UploadCall, request: Request): JSONObject? {
+        val counted = request.newBuilder().method(request.method, request.body?.let(call::body)).build()
+        return read { call.execute(httpClient, counted) }
+    }
+
+    private fun read(execute: () -> okhttp3.Response): JSONObject? {
         val res = try {
-            httpClient.newCall(request).execute()
+            execute()
         } catch (e: IOException) {
             throw FlowError(FlowError.Code.NETWORK_UNAVAILABLE, e.message ?: "Network unavailable")
         }
@@ -39,13 +47,16 @@ internal class AddressClient(
             if (it.isSuccessful) return body
             val code = body?.optString("code", null)
             val message = body?.optString("error", null) ?: "Request failed with status ${it.code}"
-            throw when {
+            val error = when {
                 // 410: an exchange code used or lapsed (API-20), or a window that has ended (16.8).
                 it.code == 410 -> FlowError(FlowError.Code.TOKEN_EXPIRED, message, code ?: "gone")
                 // 400 invalid_request names its `field` (the visit booking's availability or contact_phone).
                 code == "invalid_request" -> FlowError(FlowError.Code.INVALID_INPUT, message, code, fieldErrors(code, body))
                 else -> FlowsClient.translate(it.code, code, message, fieldErrors(code, body))
             }
+            error.httpStatus = it.code
+            if (it.code == 429) error.retryAfterMs = com.usesense.sdk.upload.UploadErrors.parseRetryAfter(it.header("Retry-After"))
+            throw error
         }
     }
 
@@ -197,7 +208,11 @@ internal class AddressClient(
      * vision contract section 4). 422 `not_checked:frontage_blur` or
      * `interior_image` and 503 `vision_unavailable` throw with that code.
      */
-    fun frontageUploadWithVision(token: AddressToken, bytes: ByteArray, mimeType: String, captureMethod: String): com.usesense.sdk.flows.FrontageUpload.Stored {
+    fun frontageUploadWithVision(token: AddressToken, bytes: ByteArray, mimeType: String, captureMethod: String): com.usesense.sdk.flows.FrontageUpload.Stored =
+        frontageUploadWithVision(null, token, bytes, mimeType, captureMethod)
+
+    /** [frontageUploadWithVision] as one send of an upload item ([call]); the wire format is unchanged. */
+    fun frontageUploadWithVision(call: com.usesense.sdk.upload.UploadCall?, token: AddressToken, bytes: ByteArray, mimeType: String, captureMethod: String): com.usesense.sdk.flows.FrontageUpload.Stored {
         val window = token.windowId ?: throw FlowError(FlowError.Code.UNKNOWN, "No window")
         if (bytes.isEmpty() || bytes.size > MAX_FRONTAGE_BYTES) throw FlowError(FlowError.Code.INVALID_INPUT, "Image too large", "invalid_request")
         val body = okhttp3.MultipartBody.Builder()
@@ -205,7 +220,8 @@ internal class AddressClient(
             .addFormDataPart("captureMethod", captureMethod)
             .addFormDataPart("file", "frontage.jpg", bytes.toRequestBody(mimeType.toMediaType()))
             .build()
-        val res = send(builder("/v1/address/windows/${enc(window)}/frontage-uploads", token.token).post(body).build())
+        val req = builder("/v1/address/windows/${enc(window)}/frontage-uploads", token.token).post(body).build()
+        val res = if (call != null) send(call, req) else send(req)
         val id = res?.optString("document_id", "")?.takeIf { it.isNotEmpty() }
             ?: throw FlowError(FlowError.Code.UNKNOWN, "No document id")
         return com.usesense.sdk.flows.FrontageUpload.Stored(id, com.usesense.sdk.flows.DoorVision.decode(res.optJSONObject("vision")))
@@ -262,7 +278,11 @@ internal class AddressClient(
      * `{document_id, status: "received"}`, or 200 `{status: "failed", reason}`
      * for a retake. The length is known, so Content-Length is sent.
      */
-    fun uploadClaimDocument(token: AddressToken, bytes: ByteArray, mimeType: String, captureMethod: String, consent: ClaimDocument.Consent): JSONObject {
+    fun uploadClaimDocument(token: AddressToken, bytes: ByteArray, mimeType: String, captureMethod: String, consent: ClaimDocument.Consent): JSONObject =
+        uploadClaimDocument(null, token, bytes, mimeType, captureMethod, consent)
+
+    /** [uploadClaimDocument] as one send of an upload item ([call]); the wire format is unchanged. */
+    fun uploadClaimDocument(call: com.usesense.sdk.upload.UploadCall?, token: AddressToken, bytes: ByteArray, mimeType: String, captureMethod: String, consent: ClaimDocument.Consent): JSONObject {
         if (bytes.isEmpty() || bytes.size > ClaimDocument.MAX_BYTES) throw FlowError(FlowError.Code.INVALID_INPUT, "File too large", "payload_too_large")
         val body = okhttp3.MultipartBody.Builder()
             .setType(okhttp3.MultipartBody.FORM)
@@ -273,7 +293,8 @@ internal class AddressClient(
             .addFormDataPart("consent_screen_id", consent.screenId)
             .addFormDataPart("file", ClaimDocument.fileName(mimeType), bytes.toRequestBody(mimeType.toMediaType()))
             .build()
-        return send(builder(claimPath(token, "/documents"), token.token).post(body).build()) ?: JSONObject()
+        val req = builder(claimPath(token, "/documents"), token.token).post(body).build()
+        return (if (call != null) send(call, req) else send(req)) ?: JSONObject()
     }
 
     /**

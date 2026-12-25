@@ -17,6 +17,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -89,6 +92,13 @@ internal class DocumentUploadState {
     /** A photo waiting for "Use this photo" or "Retake". */
     var preview by mutableStateOf<Pair<android.graphics.Bitmap, Uri>?>(null)
     var previewMethod: String = "camera"
+
+    /** The document uploading (UPLOAD-v1): the inline card replaces this screen while set. */
+    var upload by mutableStateOf<com.usesense.sdk.upload.UploadItem<*>?>(null)
+    var uploadPreview by mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null)
+    var uploadName by mutableStateOf<String?>(null)
+    var uploadSize by mutableStateOf<Long?>(null)
+    var uploadIsPdf by mutableStateOf(false)
 }
 
 /** The other check a link opened, in short: whose address and who asked (R12). Null parts were not sent. */
@@ -753,27 +763,71 @@ internal class AddressProgressActivity : ComponentActivity() {
         d.preview = bitmap to uri
     }
 
+    /** This screen's uploads (UPLOAD-v1): retried, paused offline, one Idempotency-Key per document. */
+    private val uploads: com.usesense.sdk.upload.UploadQueue by lazy {
+        com.usesense.sdk.upload.UploadQueue(lifecycleScope, connectivity = com.usesense.sdk.upload.UploadConnectivity.of(applicationContext))
+    }
+
+    /**
+     * Sends the proof of address through the upload queue with the inline
+     * card: a photo re-encoded at 2000 px, a PDF as it is (12 MB cap). A
+     * network or 5xx failure keeps the card with Try again; an unreadable
+     * document asks for another; a refusal ends the screen as before.
+     */
     private fun uploadClaimDocument(uri: Uri, method: String) {
         val d = state.document ?: return
         val token = store.claimToken() ?: return claimRefused(FlowError(FlowError.Code.TOKEN_EXPIRED, "No token", "token_expired"))
         d.preview = null
-        d.busy = true
         d.error = null
+        val app = applicationContext
+        val mime = ClaimDocument.acceptedType(contentResolver.getType(uri)) ?: ClaimDocument.typeFromName(uri.lastPathSegment)
+        if (mime == null) {
+            d.error = copy.t("address.document.wrong_type")
+            return
+        }
+        val (name, size) = com.usesense.sdk.upload.ImagePrep.describe(app, uri)
+        val isPdf = mime == "application/pdf"
+        val consent = ClaimDocument.Consent(locale = com.usesense.sdk.flows.ConsentLocale.tag())
+        val item = uploads.enqueue(
+            kind = com.usesense.sdk.upload.UploadKind.PROOF_OF_ADDRESS,
+            prepare = {
+                com.usesense.sdk.upload.ImagePrep.prepareDocument(
+                    app, uri, mime, name, com.usesense.sdk.upload.ImagePrep.Target.PROOF_OF_ADDRESS, keepPdf = true,
+                )
+            },
+            send = { p ->
+                val body = AddressClient(token.apiBaseUrl).uploadClaimDocument(this, token, p.bytes, p.mimeType, method, consent)
+                val outcome = ClaimDocument.outcomeOf(body)
+                if (outcome is ClaimDocument.Outcome.Retake) {
+                    throw com.usesense.sdk.upload.UploadRetake(outcome.reason ?: "failed", copy.t("address.document.retake"))
+                }
+                outcome
+            },
+        )
+        d.upload = item
+        d.uploadName = name
+        d.uploadSize = size
+        d.uploadIsPdf = isPdf
+        d.uploadPreview = if (isPdf) null else com.usesense.sdk.upload.ImagePrep.thumbnail(app, uri, 256)?.asImageBitmap()
+        d.busy = true
         lifecycleScope.launch {
-            val outcome = try {
-                val mime = ClaimDocument.acceptedType(contentResolver.getType(uri)) ?: ClaimDocument.typeFromName(uri.lastPathSegment)
-                    ?: throw FlowError(FlowError.Code.INVALID_INPUT, "type", "unsupported_media_type")
-                val bytes = withContext(Dispatchers.IO) { contentResolver.openInputStream(uri)?.use { it.readBytes() } }
-                    ?: throw FlowError(FlowError.Code.UNKNOWN, "unreadable")
-                val consent = ClaimDocument.Consent(locale = com.usesense.sdk.flows.ConsentLocale.tag())
-                ClaimDocument.outcomeOf(withContext(Dispatchers.IO) { AddressClient(token.apiBaseUrl).uploadClaimDocument(token, bytes, mime, method, consent) })
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                ClaimDocument.outcomeOf(e)
+            var outcome = item.await()
+            // A send that failed for the network or the server waits on the card for Try again.
+            while (outcome is com.usesense.sdk.upload.UploadOutcome.Failed && outcome.retryable && state.document === d && d.upload === item) {
+                item.state.first { it !is com.usesense.sdk.upload.UploadState.Failed }
+                outcome = item.await()
             }
+            if (state.document !== d || d.upload !== item) return@launch
             d.busy = false
-            when (outcome) {
+            val result: ClaimDocument.Outcome? = when (outcome) {
+                is com.usesense.sdk.upload.UploadOutcome.Success -> outcome.value
+                is com.usesense.sdk.upload.UploadOutcome.Failed -> ClaimDocument.outcomeOf(outcome.error)
+                is com.usesense.sdk.upload.UploadOutcome.NeedsRetake -> ClaimDocument.Outcome.Retake(outcome.reason)
+                com.usesense.sdk.upload.UploadOutcome.Cancelled -> null
+            }
+            d.upload = null
+            when (result) {
+                null -> Unit
                 ClaimDocument.Outcome.Received -> {
                     state.document = null
                     state.claimMessage = copy.t("address.document.received")
@@ -783,17 +837,34 @@ internal class AddressProgressActivity : ComponentActivity() {
                 is ClaimDocument.Outcome.Retake -> d.error = copy.t("address.document.retake")
                 is ClaimDocument.Outcome.Refused -> {
                     state.document = null
-                    state.claimMessage = copy.t(outcome.key, "operator" to state.claimPrompt?.operator)
+                    state.claimMessage = copy.t(result.key, "operator" to state.claimPrompt?.operator)
                     state.claimMessageGood = false
                     state.claimDone = true
                 }
-                is ClaimDocument.Outcome.Failed -> d.error = copy.t(outcome.key)
+                is ClaimDocument.Outcome.Failed -> d.error = copy.t(result.key)
             }
         }
     }
 
     @Composable
     private fun DocumentScreen(d: DocumentUploadState) {
+        val up = d.upload
+        if (up != null) {
+            val uploadCopy = remember { com.usesense.sdk.flows.UploadCopy.current() }
+            com.usesense.sdk.ui.compose.components.UploadCardScreen(
+                title = copy.t("address.document.title"),
+                item = up,
+                copy = uploadCopy,
+                preview = d.uploadPreview,
+                fileName = d.uploadName,
+                isPdf = d.uploadIsPdf,
+                sizeBytes = d.uploadSize,
+                kindNoun = com.usesense.sdk.flows.UploadCopy.DOCUMENT,
+                checkingHint = uploadCopy.t(if (d.uploadIsPdf) "checkingHintLong" else "checkingHint"),
+                onCancel = { up.cancel() },
+            )
+            return
+        }
         val p = d.preview
         if (p != null) {
             com.usesense.sdk.ui.compose.screens.DocumentConfirmScreen(

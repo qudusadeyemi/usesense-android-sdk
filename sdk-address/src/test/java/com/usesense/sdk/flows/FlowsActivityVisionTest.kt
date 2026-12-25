@@ -126,12 +126,14 @@ class FlowsActivityVisionTest {
         )
         val a = launch()
         val s = withPhotos(a, 2)
-        val second = s.photos[1]
+        val held = s.photos.toList()
         send(a, s)
         waitFor("the retake") { s.notice != null && s.stage != DoorScreenState.Stage.SENDING }
         assertEquals(copy.t("door.retake.blur_failed"), s.notice)
         assertEquals("the refused photo is dropped, the stored one kept", 1, s.photos.size)
-        assertFalse(second.file.exists())
+        // Two photos send at once, so either may be the one the server refused.
+        val dropped = held.single { it !in s.photos }
+        assertFalse(dropped.file.exists())
         assertEquals(DoorScreenState.Stage.REVIEW, s.stage)
         assertTrue(requests.none { it.second.contains("/advance") })
         assertEquals(emptyList<String>(), events.toList())
@@ -150,7 +152,9 @@ class FlowsActivityVisionTest {
     }
 
     @Test
-    fun `a vision outage keeps every photo to try again later and never fails the step`() {
+    fun `a vision outage is sent again by the upload queue and never fails the step`() {
+        // UPLOAD-v1: a 503 is retried (1 s, then 2 s, then 4 s) with the same
+        // Idempotency-Key, so a short outage ends in the result, not a notice.
         documents = listOf(
             MockResponse().setResponseCode(503).setBody("""{"error":"later","code":"vision_unavailable","message_key":"door.vision_unavailable"}"""),
             ok("""{"document_id":"doc_2","status":"completed","vision":{"class":"gate","confidence":0.7,"blurred":true,"faces":0,"plates":1}}"""),
@@ -158,15 +162,10 @@ class FlowsActivityVisionTest {
         val a = launch()
         val s = withPhotos(a, 1)
         send(a, s)
-        waitFor("the outage") { s.notice != null && s.stage != DoorScreenState.Stage.SENDING }
-        assertEquals(copy.t("door.vision_unavailable"), s.notice)
-        assertEquals(1, s.photos.size)
-        assertTrue(s.photos[0].file.exists())
-        assertEquals(DoorScreenState.Stage.REVIEW, s.stage)
-        assertEquals("not a failure", emptyList<String>(), events.toList())
-
-        send(a, s)
         waitFor("the result") { s.stage == DoorScreenState.Stage.RESULT }
+        assertEquals("not a failure", emptyList<String>(), events.toList())
+        val sends = requests.filter { it.second.substringBefore('?').endsWith("/documents") }
+        assertEquals("sent twice, the second after the outage", 2, sends.size)
         assertTrue(s.seen.contains("The check saw a gate."))
         assertTrue(s.seen.contains("Faces and number plates were blurred."))
     }
