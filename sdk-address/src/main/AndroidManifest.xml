@@ -63,8 +63,7 @@
              WorkManager's own RescheduleReceiver relies on). All three are
              inert in an app that does not observe: nothing starts the setup
              screen, no PendingIntent targets the receiver, and the boot
-             receiver returns at once when no window is kept. No service is
-             declared: the module never runs a foreground service (SDK-17). -->
+             receiver returns at once when no window is kept. -->
         <activity
             android:name="com.usesense.sdk.address.ObservationSetupActivity"
             android:exported="false"
@@ -74,6 +73,18 @@
         <receiver
             android:name="com.usesense.sdk.address.ObservationReceiver"
             android:exported="false" />
+
+        <!-- Keeps the app running while a passive check collects (Dec 2026,
+             replacing SDK-17's "no foreground service"). Started only when
+             the host declares FOREGROUND_SERVICE and
+             FOREGROUND_SERVICE_LOCATION itself and background location is
+             granted; the module declares neither permission, so an app that
+             does not opt in carries no foreground service type to declare
+             on Play. Not exported. -->
+        <service
+            android:name="com.usesense.sdk.address.ObservationKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
 
         <receiver
             android:name="com.usesense.sdk.address.ObservationBootReceiver"

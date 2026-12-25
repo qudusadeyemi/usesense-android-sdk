@@ -72,6 +72,9 @@ declaration). An app that uses observation opts in by declaring them in its own 
 <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 <!-- Optional: register the geofence and wake-ups again after a reboot -->
 <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+<!-- Recommended: keeps the check running overnight (a silent notification while it collects) -->
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
 <!-- Optional: nearby access points (BSSID and signal only, never names) and a scan at most every 30 minutes -->
 <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
 <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
@@ -84,6 +87,7 @@ declaration). An app that uses observation opts in by declaring them in its own 
 | `POST_NOTIFICATIONS` | Reminders and health messages (Android 13 and later). Optional for the person | No notifications on Android 13 and later |
 | `RECEIVE_BOOT_COMPLETED` | Registering again right after a reboot | The 15-minute job registers again at its next run (WorkManager declares this permission itself, so most apps already have it) |
 | `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE` | Nearby access points, hashed on the phone | No `radio_wifi_v1`; no Wi-Fi in the readings |
+| `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_LOCATION` | A location foreground service while a passive check collects, so Doze, app standby and battery savers do not delay or drop the night's readings. It shows a silent, low-importance notification ("Checking your address") and takes a reading every 30 minutes inside the daily period. It stops when the check ends. On Play, declare the `location` foreground service type and explain that the app checks the person's home address over a few nights | Readings depend on fused updates, the 15-minute job and the wake push, which Doze and battery savers can delay |
 
 The runner announces each capability only when the module is registered and your manifest declares what it needs: `residency_observation_v1` needs
 both `ACCESS_FINE_LOCATION` and `ACCESS_BACKGROUND_LOCATION`, `activity_v1` needs `ACTIVITY_RECOGNITION`, and
