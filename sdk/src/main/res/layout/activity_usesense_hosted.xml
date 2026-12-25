@@ -61,6 +61,15 @@
                 android:orientation="vertical"
                 android:visibility="visible">
 
+                <!-- "Getting ready" art above the loader (shown only on that wait); GONE when space is tight. -->
+                <com.usesense.sdk.ui.illustration.UseSenseIllustrationView
+                    android:id="@+id/loadingArt"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="20dp"
+                    android:importantForAccessibility="no"
+                    android:visibility="gone" />
+
                 <com.usesense.sdk.ui.theme.CaptureLoaderView
                     android:id="@+id/hostedLoadingSpinner"
                     android:layout_width="48dp"
@@ -103,6 +112,15 @@
                     android:gravity="center"
                     android:paddingHorizontal="32dp"
                     android:paddingVertical="24dp">
+
+                    <!-- Decorative illustration (com.usesense.sdk.ui.illustration); GONE when space is tight. -->
+                    <com.usesense.sdk.ui.illustration.UseSenseIllustrationView
+                        android:id="@+id/errorArt"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="12dp"
+                        android:importantForAccessibility="no"
+                        android:visibility="gone" />
 
                     <FrameLayout
                         android:id="@+id/errorIconCircle"
@@ -195,6 +213,15 @@
                     android:orientation="vertical"
                     android:padding="24dp"
                     android:gravity="center_horizontal">
+
+                    <!-- Decorative illustration (com.usesense.sdk.ui.illustration); GONE when space is tight. -->
+                    <com.usesense.sdk.ui.illustration.UseSenseIllustrationView
+                        android:id="@+id/introArt"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="12dp"
+                        android:importantForAccessibility="no"
+                        android:visibility="gone" />
 
                     <TextView
                         android:id="@+id/introHeadline"
@@ -426,6 +453,15 @@
                 android:orientation="vertical"
                 android:padding="24dp"
                 android:visibility="gone">
+
+                <!-- Decorative illustration (com.usesense.sdk.ui.illustration); GONE when space is tight. -->
+                <com.usesense.sdk.ui.illustration.UseSenseIllustrationView
+                    android:id="@+id/permissionArt"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="12dp"
+                    android:importantForAccessibility="no"
+                    android:visibility="gone" />
 
                 <ImageView
                     android:id="@+id/hostedPermissionIcon"
@@ -824,6 +860,15 @@
                             android:paddingBottom="24dp"
                             android:visibility="gone">
 
+                            <!-- Decorative illustration (com.usesense.sdk.ui.illustration); GONE when space is tight. -->
+                            <com.usesense.sdk.ui.illustration.UseSenseIllustrationView
+                                android:id="@+id/hostedActionSheetArt"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginBottom="12dp"
+                                android:importantForAccessibility="no"
+                                android:visibility="gone" />
+
                             <com.usesense.sdk.ui.StrokeIconView
                                 android:id="@+id/hostedActionSheetIcon"
                 android:tag="tile"
@@ -1083,6 +1128,15 @@
                     android:gravity="center_horizontal">
 
                     <!-- Result icon (96dp circle with coloured background) -->
+                    <!-- Decorative illustration (com.usesense.sdk.ui.illustration); GONE when space is tight. -->
+                    <com.usesense.sdk.ui.illustration.UseSenseIllustrationView
+                        android:id="@+id/resultArt"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="12dp"
+                        android:importantForAccessibility="no"
+                        android:visibility="gone" />
+
                     <FrameLayout
                         android:id="@+id/resultIconCircle"
                         android:layout_width="96dp"
@@ -1250,6 +1304,15 @@
                 android:layout_width="wrap_content"
                 android:layout_height="96dp"
                 android:adjustViewBounds="true"
+                android:importantForAccessibility="no"
+                android:visibility="gone" />
+
+            <!-- Decorative illustration (com.usesense.sdk.ui.illustration); GONE when space is tight. -->
+            <com.usesense.sdk.ui.illustration.UseSenseIllustrationView
+                android:id="@+id/hostedPageArt"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="4dp"
                 android:importantForAccessibility="no"
                 android:visibility="gone" />
 

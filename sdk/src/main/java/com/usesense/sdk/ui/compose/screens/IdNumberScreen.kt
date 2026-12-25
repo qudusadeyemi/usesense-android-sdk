@@ -40,6 +40,10 @@ import com.usesense.sdk.ui.compose.components.USButtonSize
 import com.usesense.sdk.ui.compose.components.USButtonVariant
 import com.usesense.sdk.ui.compose.components.USScreenScaffold
 import com.usesense.sdk.ui.compose.components.USTextField
+import com.usesense.sdk.ui.illustration.UseSenseIllustration
+import com.usesense.sdk.ui.illustration.UseSenseIllustrations
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 
 data class IdTypeOption(
     val value: String,
@@ -95,29 +99,33 @@ fun IdNumberScreen(
                 )
             },
         ) {
-            Spacer(Modifier.height(4.dp))
-            Text(title, style = USType.h2.copy(fontSize = 24.sp), color = colors.foreground)
-            Spacer(Modifier.height(6.dp))
-            Text(body, style = USType.body, color = colors.mutedForeground)
-            Spacer(Modifier.height(24.dp))
-            idTypes.forEachIndexed { i, opt ->
-                if (i > 0) Spacer(Modifier.height(8.dp))
-                IdTypeRow(opt, opt.value == chosen, brand, colors) { chosen = opt.value; value = "" }
-            }
-            if (selected != null) {
-                Spacer(Modifier.height(20.dp))
-                USTextField(
-                    value = value,
-                    onValueChange = { raw ->
-                        var next = if (selected.numeric) raw.filter { it.isDigit() } else raw
-                        val max = selected.maxLength
-                        if (max != null && next.length > max) next = next.take(max)
-                        value = next
-                    },
-                    label = "Enter your ${selected.label}",
-                    placeholder = selected.hint ?: "",
-                    keyboardType = if (selected.numeric) KeyboardType.Number else KeyboardType.Text,
-                )
+            // Scrolls, so the illustration never pushes the field under the pinned button.
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                Spacer(Modifier.height(4.dp))
+                UseSenseIllustration(UseSenseIllustrations.ID_NUMBER)
+                Text(title, style = USType.h2.copy(fontSize = 24.sp), color = colors.foreground)
+                Spacer(Modifier.height(6.dp))
+                Text(body, style = USType.body, color = colors.mutedForeground)
+                Spacer(Modifier.height(24.dp))
+                idTypes.forEachIndexed { i, opt ->
+                    if (i > 0) Spacer(Modifier.height(8.dp))
+                    IdTypeRow(opt, opt.value == chosen, brand, colors) { chosen = opt.value; value = "" }
+                }
+                if (selected != null) {
+                    Spacer(Modifier.height(20.dp))
+                    USTextField(
+                        value = value,
+                        onValueChange = { raw ->
+                            var next = if (selected.numeric) raw.filter { it.isDigit() } else raw
+                            val max = selected.maxLength
+                            if (max != null && next.length > max) next = next.take(max)
+                            value = next
+                        },
+                        label = "Enter your ${selected.label}",
+                        placeholder = selected.hint ?: "",
+                        keyboardType = if (selected.numeric) KeyboardType.Number else KeyboardType.Text,
+                    )
+                }
             }
         }
     }

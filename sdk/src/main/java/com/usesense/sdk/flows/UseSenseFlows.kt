@@ -23,8 +23,10 @@ import android.content.Intent
  *   )
  */
 object UseSenseFlows {
-    @Volatile internal var pendingOptions: RunFlowOptions? = null
-    @Volatile internal var pendingCallback: FlowsCallback? = null
+    @com.usesense.sdk.InternalUseSenseApi
+    @Volatile var pendingOptions: RunFlowOptions? = null
+    @com.usesense.sdk.InternalUseSenseApi
+    @Volatile var pendingCallback: FlowsCallback? = null
 
     /**
      * Launch a Flow Run inside the host app. Presents a full-screen activity

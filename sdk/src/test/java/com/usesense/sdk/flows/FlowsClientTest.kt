@@ -161,7 +161,7 @@ class FlowsClientTest {
         )
         val seen = mutableListOf<Request>()
         val client = FlowsClient("fr_1", "t", "https://api.usesense.ai", mockClient(200, session) { seen.add(it) })
-        client.initSessionFor("residency_digital", null, CheckInCapture.FACE_PURPOSE)
+        client.initSessionFor("residency_digital", null, "check_in")
         client.initSession("face_liveness_enrollment")
         fun bodyOf(r: Request) = JSONObject(okio.Buffer().also { r.body!!.writeTo(it) }.readUtf8())
         assertEquals("/v1/sdk/flow-runs/fr_1/init-session", seen[0].url.encodedPath)
@@ -275,7 +275,7 @@ class FlowsClientTest {
         val seen = mutableListOf<Request>()
         val http = mockClient(200, runView(), captured = { seen.add(it) })
         val client = FlowsClient("fr_1", "t", "https://api.usesense.ai", http)
-        client.capabilities = LocationCapture.runnerCapabilities(locationSupported = true)
+        client.capabilities = listOf("device_signals_v1", "location_v1")
 
         client.get()
         client.advance(JSONObject())
@@ -284,11 +284,6 @@ class FlowsClientTest {
         val sink = okio.Buffer().also { seen[1].body!!.writeTo(it) }
         val declared = JSONObject(sink.readUtf8()).getJSONObject("client").getJSONArray("capabilities")
         assertEquals(listOf("device_signals_v1", "location_v1"), (0 until declared.length()).map(declared::getString))
-    }
-
-    @Test
-    fun `the runner does not declare location_v1 for an app without the permissions`() {
-        assertEquals(listOf("device_signals_v1"), LocationCapture.runnerCapabilities(locationSupported = false))
     }
 
     @Test

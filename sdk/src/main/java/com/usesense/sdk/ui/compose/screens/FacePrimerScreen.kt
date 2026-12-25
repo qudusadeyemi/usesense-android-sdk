@@ -38,6 +38,11 @@ import com.usesense.sdk.ui.compose.components.USButton
 import com.usesense.sdk.ui.compose.components.USButtonSize
 import com.usesense.sdk.ui.compose.components.USButtonVariant
 import com.usesense.sdk.ui.compose.components.USScreenScaffold
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.usesense.sdk.ui.illustration.UseSenseIllustration
+import com.usesense.sdk.ui.illustration.UseSenseIllustrations
+import com.usesense.sdk.ui.illustration.rememberUseSenseIllustrationHeight
 
 /**
  * Pre-capture primer for the face/liveness step, matching the hosted run page's
@@ -96,28 +101,36 @@ fun FacePrimerScreen(
                 }
             },
         ) {
-            Spacer(Modifier.height(4.dp))
-            Box(
-                Modifier
-                    .size(56.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(brand.copy(alpha = 0.08f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Filled.CenterFocusStrong, null, tint = brand, modifier = Modifier.size(28.dp))
+            // Scrolls, so the illustration never pushes the points under the pinned button.
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                Spacer(Modifier.height(4.dp))
+                if (rememberUseSenseIllustrationHeight() > 0) {
+                    // The illustration takes the icon tile's place (it falls back to the tile when space is tight).
+                    UseSenseIllustration(UseSenseIllustrations.FACE_INTRO, bottomGap = 8.dp)
+                } else {
+                    Box(
+                        Modifier
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(brand.copy(alpha = 0.08f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Filled.CenterFocusStrong, null, tint = brand, modifier = Modifier.size(28.dp))
+                    }
+                    Spacer(Modifier.height(20.dp))
+                }
+                Text(title, style = UseSenseTypeRamp.h2.copy(fontSize = 24.sp), color = colors.foreground)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    body,
+                    style = UseSenseTypeRamp.body,
+                    color = colors.mutedForeground,
+                )
+                Spacer(Modifier.height(28.dp))
+                PrimerPoint(Icons.Filled.Visibility, "Face forward and make sure your eyes are clearly visible.", colors)
+                Spacer(Modifier.height(16.dp))
+                PrimerPoint(Icons.Filled.Face, "Remove anything that covers your face. Eyeglasses are okay.", colors)
             }
-            Spacer(Modifier.height(20.dp))
-            Text(title, style = UseSenseTypeRamp.h2.copy(fontSize = 24.sp), color = colors.foreground)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                body,
-                style = UseSenseTypeRamp.body,
-                color = colors.mutedForeground,
-            )
-            Spacer(Modifier.height(28.dp))
-            PrimerPoint(Icons.Filled.Visibility, "Face forward and make sure your eyes are clearly visible.", colors)
-            Spacer(Modifier.height(16.dp))
-            PrimerPoint(Icons.Filled.Face, "Remove anything that covers your face. Eyeglasses are okay.", colors)
         }
     }
 }

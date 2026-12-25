@@ -19,6 +19,12 @@ enum class EventType {
     DECISION_RECEIVED,
     IMAGE_QUALITY_CHECK,
     ERROR,
+
+    /**
+     * An upload item could not be sent (UPLOAD-v1): `{item_id, kind, reason,
+     * retryable}`. Last so the existing values keep their ordinals.
+     */
+    UPLOAD_FAILED,
 }
 
 data class UseSenseEvent(

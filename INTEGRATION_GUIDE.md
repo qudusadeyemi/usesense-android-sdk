@@ -214,6 +214,43 @@ The device only learns that the signals arrived (202): the score, verdict and fl
 
 On Android the camera inventory carries no driver names, so `finish` cannot show Sense a virtual camera driver the way a browser's camera labels can; it is sent for completeness and parity with the web and iOS SDKs.
 
+## Human at Address (optional module)
+
+Address verification (the location, address, check-in, door and agent visit steps of a Flow, background observation,
+and the address progress screen, reminders and deep links) ships as a separate artifact, `ai.usesense:sdk-address`,
+at the same version as the SDK. Add it only if your Flows verify addresses; an app without it carries none of its code,
+permissions, manifest entries or dependencies (Google Play services location, WorkManager).
+
+```kotlin
+dependencies {
+    implementation("ai.usesense:sdk:<version>")
+    implementation("ai.usesense:sdk-address:<version>")
+    // Optional, for the door scan on ARCore phones (depends on sdk-address):
+    // implementation("ai.usesense:sdk-ar:<version>")
+}
+```
+
+Register it once at app start. `AddressCheck.configure(context)` registers it and restores background observation
+after a cold start or a reboot, so it is the usual call; `AddressCheck.register()` registers only.
+
+```kotlin
+class App : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        AddressCheck.configure(this)
+    }
+}
+```
+
+Registered, the Flow runner announces the address capabilities (`address_capture_v1`, `agent_visit_v1`, and
+`location_v1`, `check_in_v1`, `door_photo_v1`, `door_scan_v1` and the observation ones when your manifest and the phone
+allow them) and shows those steps. Not registered, it announces none of them and the server sends its fallback: a
+plain form for an address step, so a typed address still works.
+
+The public entry is `AddressCheck` (`configure`, `register`, `open`, `handle`, `handleNotification`, `status`, `stop`,
+`clear`), the same name as on iOS. The permissions and Play Console material are in the README ("Location",
+"Address steps") and [docs/address-observation.md](docs/address-observation.md).
+
 ## Android-Specific Considerations
 
 ### Activity Lifecycle
@@ -253,7 +290,8 @@ If the system kills your process while the Sense camera Activity is in the foreg
 
 ### Background Restrictions
 
-The SDK uploads frames in the foreground. It does not use background services or WorkManager. If the user switches apps mid-session, the session will timeout.
+The SDK uploads frames in the foreground. It does not use background services or WorkManager (only the optional
+address module uses WorkManager, for background observation). If the user switches apps mid-session, the session will timeout.
 
 ### Emulator Support
 

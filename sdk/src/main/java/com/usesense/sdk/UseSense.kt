@@ -28,7 +28,8 @@ object UseSense {
     val isInitialized: Boolean get() = config != null
 
     /** The `initialize` config, for surfaces launched outside it (a Flow's capture). */
-    internal val currentConfig: UseSenseConfig? get() = config
+    @com.usesense.sdk.InternalUseSenseApi
+    val currentConfig: UseSenseConfig? get() = config
 
     /**
      * Configure the SDK. [UseSenseConfig.apiKey] may be blank when the app

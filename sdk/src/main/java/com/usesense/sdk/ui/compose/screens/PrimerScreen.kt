@@ -34,6 +34,11 @@ import com.usesense.sdk.ui.compose.components.USButton
 import com.usesense.sdk.ui.compose.components.USButtonSize
 import com.usesense.sdk.ui.compose.components.USButtonVariant
 import com.usesense.sdk.ui.compose.components.USScreenScaffold
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.usesense.sdk.ui.illustration.UseSenseIllustration
+import com.usesense.sdk.ui.illustration.UseSenseIllustrations
+import com.usesense.sdk.ui.illustration.rememberUseSenseIllustrationHeight
 
 data class PrimerPoint(val icon: ImageVector, val text: String)
 
@@ -58,6 +63,8 @@ fun PrimerScreen(
     brandColor: Color? = null,
     displayName: String? = null,
     logoUrl: String? = null,
+    /** A core illustration name (UseSenseIllustrations) shown in place of the icon tile; null keeps the tile. */
+    illustration: String? = null,
 ) {
     UseSenseTheme {
         val colors = UseSenseTheme.colors
@@ -93,37 +100,44 @@ fun PrimerScreen(
                 }
             },
         ) {
-            Spacer(Modifier.height(4.dp))
-            Box(
-                Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(brand.copy(alpha = 0.08f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(icon, null, tint = brand, modifier = Modifier.size(28.dp))
-            }
-            Spacer(Modifier.height(20.dp))
-            Text(title, style = UseSenseTypeRamp.h2.copy(fontSize = 24.sp), color = colors.foreground)
-            if (subtitle != null) {
-                Spacer(Modifier.height(6.dp))
-                Text(subtitle, style = UseSenseTypeRamp.body, color = colors.mutedForeground)
-            }
-            if (points.isNotEmpty()) {
-                Spacer(Modifier.height(28.dp))
-                points.forEachIndexed { i, p ->
-                    if (i > 0) Spacer(Modifier.height(16.dp))
-                    Row(verticalAlignment = Alignment.Top) {
-                        Box(
-                            Modifier.size(32.dp).clip(CircleShape).background(colors.secondary),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(p.icon, null, tint = colors.mutedForeground, modifier = Modifier.size(16.dp))
+            // Scrolls, so the illustration never pushes the points under the pinned button.
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                Spacer(Modifier.height(4.dp))
+                if (UseSenseIllustrations.core(illustration) != null && rememberUseSenseIllustrationHeight() > 0) {
+                    UseSenseIllustration(illustration!!, bottomGap = 8.dp)
+                } else {
+                    Box(
+                        Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(brand.copy(alpha = 0.08f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(icon, null, tint = brand, modifier = Modifier.size(28.dp))
+                    }
+                    Spacer(Modifier.height(20.dp))
+                }
+                Text(title, style = UseSenseTypeRamp.h2.copy(fontSize = 24.sp), color = colors.foreground)
+                if (subtitle != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(subtitle, style = UseSenseTypeRamp.body, color = colors.mutedForeground)
+                }
+                if (points.isNotEmpty()) {
+                    Spacer(Modifier.height(28.dp))
+                    points.forEachIndexed { i, p ->
+                        if (i > 0) Spacer(Modifier.height(16.dp))
+                        Row(verticalAlignment = Alignment.Top) {
+                            Box(
+                                Modifier.size(32.dp).clip(CircleShape).background(colors.secondary),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(p.icon, null, tint = colors.mutedForeground, modifier = Modifier.size(16.dp))
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                p.text,
+                                style = UseSenseTypeRamp.body.copy(fontSize = 14.sp),
+                                color = colors.foreground,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
                         }
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            p.text,
-                            style = UseSenseTypeRamp.body.copy(fontSize = 14.sp),
-                            color = colors.foreground,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
                     }
                 }
             }

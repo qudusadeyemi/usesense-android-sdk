@@ -8,7 +8,8 @@ import org.json.JSONObject
  * `client.capabilities` in a run, and the [HEADER] on reads without a body
  * (the run view, the progress read out of a run).
  */
-internal data class ClientDevice(val manufacturer: String, val model: String) {
+@com.usesense.sdk.InternalUseSenseApi
+data class ClientDevice(val manufacturer: String, val model: String) {
     fun json(): JSONObject = JSONObject().put("manufacturer", manufacturer).put("model", model)
 
     /**

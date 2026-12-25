@@ -68,8 +68,8 @@ jobs:
         run: sed -i "s/sdkVersion=.*/sdkVersion=${{ steps.version.outputs.version }}/" gradle.properties
 
       - name: Build SDK
-        # sdk-ar (the optional door scan module) is released with the SDK, same version.
-        run: ./gradlew :sdk:assembleRelease :sdk-ar:assembleRelease
+        # sdk-address (Human at Address) and sdk-ar (the door scan) are released with the SDK, same version.
+        run: ./gradlew :sdk:assembleRelease :sdk-address:assembleRelease :sdk-ar:assembleRelease
 
       - name: Build sources JAR
         # `releaseSourcesJar` is the AGP-generated task activated by
@@ -88,7 +88,7 @@ jobs:
         run: ./gradlew :sdk:dokkaHtml
 
       - name: Run tests
-        run: ./gradlew :sdk:test :sdk-ar:test
+        run: ./gradlew :sdk:test :sdk-address:test :sdk-ar:test
 
       - name: Run lint
         run: ./gradlew :sdk:lintRelease
@@ -119,7 +119,7 @@ jobs:
         # vanniktech's AndroidSingleVariantLibrary creates it under that
         # conventional name. The coordinate published is still
         # ai.usesense:sdk:<version>.
-        run: ./gradlew :sdk:publishMavenPublicationToGitHubPackagesRepository :sdk-ar:publishMavenPublicationToGitHubPackagesRepository
+        run: ./gradlew :sdk:publishMavenPublicationToGitHubPackagesRepository :sdk-address:publishMavenPublicationToGitHubPackagesRepository :sdk-ar:publishMavenPublicationToGitHubPackagesRepository
         env:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -156,7 +156,7 @@ jobs:
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.SONATYPE_PASSWORD }}
           ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_KEY }}
           ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_PASSWORD }}
-        run: ./gradlew :sdk:publishAndReleaseToMavenCentral :sdk-ar:publishAndReleaseToMavenCentral --no-configuration-cache
+        run: ./gradlew :sdk:publishAndReleaseToMavenCentral :sdk-address:publishAndReleaseToMavenCentral :sdk-ar:publishAndReleaseToMavenCentral --no-configuration-cache
 
       - name: Rename AAR for release attachment
         id: find_aar

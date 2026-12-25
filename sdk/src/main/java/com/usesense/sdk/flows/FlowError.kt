@@ -39,5 +39,16 @@ class FlowError(
         UNKNOWN("unknown");
     }
 
+    /**
+     * The HTTP status the server answered with, or null when no response came
+     * back (the upload queue retries only on no response, 5xx and 429).
+     */
+    @com.usesense.sdk.InternalUseSenseApi
+    var httpStatus: Int? = null
+
+    /** A 429's Retry-After, in milliseconds, when the server sent one. */
+    @com.usesense.sdk.InternalUseSenseApi
+    var retryAfterMs: Long? = null
+
     override fun toString(): String = "FlowError(${code.wire}): $message"
 }

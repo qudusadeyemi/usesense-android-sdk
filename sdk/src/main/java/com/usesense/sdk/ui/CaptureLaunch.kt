@@ -310,3 +310,21 @@ internal object CaptureLaunches {
     internal fun allForTest(): List<CaptureLaunch> = launches.values.toList()
     internal fun clearForTest() = launches.clear()
 }
+
+/**
+ * The capture launches in flight, as the optional modules' tests see them
+ * (sdk-address starts a face capture for a check-in outside a Flow).
+ */
+@com.usesense.sdk.InternalUseSenseApi
+object CaptureLaunchProbe {
+    class Launch internal constructor(private val launch: CaptureLaunch) {
+        val environment: com.usesense.sdk.UseSenseEnvironment get() = launch.config.environment
+        val callback: UseSenseCallback? get() = launch.callback
+    }
+
+    @JvmStatic
+    fun all(): List<Launch> = CaptureLaunches.allForTest().map(::Launch)
+
+    @JvmStatic
+    fun clear() = CaptureLaunches.clearForTest()
+}

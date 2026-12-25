@@ -23,6 +23,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import com.usesense.sdk.flows.FormField
 import com.usesense.sdk.flows.FormFieldType
 import com.usesense.sdk.ui.compose.USType
@@ -57,6 +60,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import com.usesense.sdk.ui.illustration.UseSenseIllustration
+import com.usesense.sdk.ui.illustration.UseSenseIllustrations
 
 /**
  * Form surface state. Validation / coercion stays in the flow runner (single
@@ -97,6 +102,27 @@ class FormState(val fields: List<FormField>, serverErrors: Map<String, String> =
     var notice by mutableStateOf<String?>(null)
     var secondaryAction by mutableStateOf<SecondaryAction?>(null)
 
+    /**
+     * A photo uploading for this form (UPLOAD-v1): the inline card, shown in
+     * place of [secondaryAction] while set. Never gates the continue button
+     * beyond [waitingText]'s short wait.
+     */
+    class UploadCard(
+        val item: com.usesense.sdk.upload.UploadItem<*>?,
+        val copy: com.usesense.sdk.flows.UploadCopy,
+        val preview: androidx.compose.ui.graphics.ImageBitmap?,
+        val title: String?,
+        val kindNoun: String,
+        val retakeText: String,
+        val onRetake: () -> Unit,
+        val onCancel: () -> Unit,
+    )
+
+    var upload by mutableStateOf<UploadCard?>(null)
+
+    /** Said above the continue button while it waits for an upload ("Finishing your uploads"). */
+    var waitingText by mutableStateOf<String?>(null)
+
     /** Raw value the runner validates/coerces: Boolean for checkbox, String otherwise. */
     fun raw(field: FormField): Any =
         if (field.type == FormFieldType.CHECKBOX) booleans[field.key] ?: false else values[field.key] ?: ""
@@ -114,6 +140,8 @@ fun FormScreen(
     brandColor: Color? = null,
     title: String = "A few details",
     continueText: String = "Continue",
+    /** A core illustration name (UseSenseIllustrations) above the title; null for none (a long form stays clear). */
+    illustration: String? = null,
 ) {
     UseSenseTheme {
         val colors = UseSenseTheme.colors
@@ -121,17 +149,30 @@ fun FormScreen(
         USScreenScaffold(
             modifier = modifier,
             footer = {
-                USButton(
-                    text = continueText,
-                    onClick = onContinue,
-                    variant = USButtonVariant.Primary,
-                    size = USButtonSize.Large,
-                    loading = state.isBusy,
-                )
+                Column {
+                    state.waitingText?.let { waiting ->
+                        Text(
+                            waiting,
+                            style = USType.body.copy(fontSize = 13.sp),
+                            color = colors.mutedForeground,
+                            modifier = Modifier
+                                .padding(bottom = 8.dp)
+                                .semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                    }
+                    USButton(
+                        text = continueText,
+                        onClick = onContinue,
+                        variant = USButtonVariant.Primary,
+                        size = USButtonSize.Large,
+                        loading = state.isBusy,
+                    )
+                }
             },
         ) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                 Spacer(Modifier.height(4.dp))
+                if (illustration != null) UseSenseIllustration(illustration)
                 Text(title, style = USType.h2.copy(fontSize = 24.sp), color = colors.foreground)
                 state.statusLine?.let { status ->
                     Spacer(Modifier.height(14.dp))
@@ -169,7 +210,22 @@ fun FormScreen(
                     Text(notice, style = USType.body.copy(fontSize = 13.sp), color = colors.criticalText)
                 }
                 Spacer(Modifier.height(18.dp))
-                state.secondaryAction?.let { secondary ->
+                val card = state.upload
+                if (card != null) {
+                    com.usesense.sdk.ui.compose.components.UploadInlineCard(
+                        item = card.item,
+                        copy = card.copy,
+                        preview = card.preview,
+                        fileName = card.title,
+                        kindNoun = card.kindNoun,
+                        onCancel = card.onCancel,
+                        onRetake = card.onRetake,
+                        retakeText = card.retakeText,
+                        showRetakeWhenDone = true,
+                    )
+                    Spacer(Modifier.height(18.dp))
+                }
+                if (card == null) state.secondaryAction?.let { secondary ->
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()

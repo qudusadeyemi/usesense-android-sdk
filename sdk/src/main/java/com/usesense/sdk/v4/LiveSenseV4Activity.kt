@@ -88,6 +88,10 @@ class LiveSenseV4Activity : ComponentActivity() {
     private lateinit var previewView: PreviewView
     private lateinit var promptView: ZoomPromptView
     private lateinit var statusText: TextView
+    /** The upload bar (UPLOAD-v1): real bytes to 85%, then the checking ease. */
+    private lateinit var uploadBar: android.widget.ProgressBar
+    private val uploadCopy by lazy { com.usesense.sdk.flows.UploadCopy.current() }
+    private var announcedStep = -1
 
     private val motion = ZoomMotionController()
     private lateinit var chain: HashChainBuilder
@@ -199,9 +203,21 @@ class LiveSenseV4Activity : ComponentActivity() {
                 gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             }
         }
+        uploadBar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 1000
+            progress = 0
+            visibility = android.view.View.GONE
+            importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            request.brandPrimaryColor?.let { progressTintList = android.content.res.ColorStateList.valueOf(it) }
+            layoutParams = FrameLayout.LayoutParams(MATCH, WRAP).apply {
+                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                setMargins(48, 0, 48, 96)
+            }
+        }
         root.addView(previewView)
         root.addView(promptView)
         root.addView(statusText)
+        root.addView(uploadBar)
         return root
     }
 
@@ -439,19 +455,66 @@ class LiveSenseV4Activity : ComponentActivity() {
                 val signer = V4ChainSigner(keyManager)
                 val sig = withContext(Dispatchers.Default) { signer.sign(terminal) }
 
-                val verdict = withContext(Dispatchers.IO) {
-                    V4UploadClient.upload(
-                        request = request,
-                        mp4 = mp4,
-                        frameHashes = chain.frameHashes(),
-                        terminalHashHex = terminalHex,
-                        signatureB64 = sig.signatureB64,
-                        publicKeySpkiB64 = sig.publicKeySpkiB64,
-                        assuranceLevel = sig.assuranceLevel,
-                        stats = motion.stats(),
-                        onSignalsUploaded = { V4Bridge.dispatchPhase(V4Phase.COMPLETING) },
-                    )
+                // The capture goes through the shared upload queue (UPLOAD-v1): real
+                // progress, retries on no response, 5xx and 429 with one
+                // idempotency key, and a pause while offline.
+                runOnUiThread { showSending(0f) }
+                val queue = com.usesense.sdk.upload.UploadQueue(
+                    scope,
+                    connectivity = com.usesense.sdk.upload.UploadConnectivity.of(applicationContext),
+                )
+                val stats = motion.stats()
+                // Video: a budget of max(300 s, bytes at 16 KB/s) and a 60 s idle timeout.
+                // The java.net timeouts sit at the budget, so only the queue ends a send,
+                // and never re-sends one the server is already checking.
+                val videoPolicy = com.usesense.sdk.upload.UploadPolicy.forVideo(mp4.size.toLong())
+                val budgetMs = videoPolicy.totalTimeoutMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                val transport = V4TransportTimeouts(uploadMs = budgetMs, readMs = budgetMs)
+                val item = queue.enqueue(
+                    kind = com.usesense.sdk.upload.UploadKind.VIDEO,
+                    itemPolicy = videoPolicy,
+                    prepare = { mp4 },
+                    send = { bytes ->
+                        val call = this
+                        V4UploadClient.uploadSignals(
+                            request = request,
+                            mp4 = bytes,
+                            frameHashes = chain.frameHashes(),
+                            terminalHashHex = terminalHex,
+                            signatureB64 = sig.signatureB64,
+                            publicKeySpkiB64 = sig.publicKeySpkiB64,
+                            assuranceLevel = sig.assuranceLevel,
+                            stats = stats,
+                            timeouts = transport,
+                            idempotencyKey = call.idempotencyKey,
+                            onProgress = { sent, total ->
+                                call.progress(sent, total)
+                                if (total > 0) runOnUiThread { showSending(sent.toFloat() / total) }
+                            },
+                            onConnection = { conn -> call.onCancel { runCatching { conn.disconnect() } } },
+                        )
+                    },
+                )
+                when (val outcome = item.await()) {
+                    is com.usesense.sdk.upload.UploadOutcome.Success -> Unit
+                    is com.usesense.sdk.upload.UploadOutcome.Failed -> throw outcome.error
+                    is com.usesense.sdk.upload.UploadOutcome.NeedsRetake -> throw IllegalStateException("v4_upload_refused:${outcome.reason}")
+                    com.usesense.sdk.upload.UploadOutcome.Cancelled -> throw kotlinx.coroutines.CancellationException("v4 upload cancelled")
                 }
+                V4Bridge.dispatchPhase(V4Phase.COMPLETING)
+                val checkingSince = SystemClock.elapsedRealtime()
+                val ticker = launch(Dispatchers.Main) {
+                    while (true) {
+                        showChecking(SystemClock.elapsedRealtime() - checkingSince)
+                        kotlinx.coroutines.delay(100)
+                    }
+                }
+                val verdict = try {
+                    withContext(Dispatchers.IO) { V4UploadClient.fetchResult(request) }
+                } finally {
+                    ticker.cancel()
+                }
+                runOnUiThread { setBar(1f) }
                 V4Bridge.dispatchPhase(V4Phase.COMPLETED)
                 V4Bridge.dispatchSuccess(verdict)
                 finish()
@@ -460,6 +523,29 @@ class LiveSenseV4Activity : ComponentActivity() {
                 V4Bridge.dispatchFailure(t)
                 finish()
             }
+        }
+    }
+
+    private fun showSending(fraction: Float) {
+        statusText.text = uploadCopy.sending(com.usesense.sdk.flows.UploadCopy.SCAN)
+        setBar(com.usesense.sdk.upload.UploadProgress.sheetSending(fraction))
+    }
+
+    private fun showChecking(ms: Long) {
+        statusText.text = "Verifying"
+        setBar(com.usesense.sdk.upload.UploadProgress.sheetChecking(ms))
+    }
+
+    private fun setBar(value: Float) {
+        uploadBar.visibility = android.view.View.VISIBLE
+        uploadBar.progress = (value.coerceIn(0f, 1f) * 1000).toInt()
+        val percent = (value.coerceIn(0f, 1f) * 100).toInt()
+        uploadBar.contentDescription = "${statusText.text}, $percent%"
+        val step = com.usesense.sdk.upload.UploadProgress.announceStep(percent)
+        if (step > announcedStep && step > 0) {
+            announcedStep = step
+            @Suppress("DEPRECATION")
+            runCatching { uploadBar.announceForAccessibility("$step%") }
         }
     }
 

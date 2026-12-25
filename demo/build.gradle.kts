@@ -1,7 +1,15 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+// Push (DemoPush): the demo's Firebase app, read from local.properties.
+val demoLocal = Properties().apply {
+    rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+}
+fun firebase(key: String) = "\"${demoLocal.getProperty("demo.firebase.$key", "")}\""
 
 android {
     namespace = "com.usesense.demo"
@@ -13,6 +21,13 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0.0"
+
+        // Push (DemoPush): the demo's Firebase app, from local.properties so the
+        // demo builds without one (no push token then).
+        buildConfigField("String", "FIREBASE_APP_ID", firebase("appId"))
+        buildConfigField("String", "FIREBASE_PROJECT_ID", firebase("projectId"))
+        buildConfigField("String", "FIREBASE_API_KEY", firebase("apiKey"))
+        buildConfigField("String", "FIREBASE_SENDER_ID", firebase("senderId"))
     }
 
     buildTypes {
@@ -38,14 +53,20 @@ android {
 
     buildFeatures {
         viewBinding = true
+        buildConfig = true
     }
 }
 
 dependencies {
     implementation(project(":sdk"))
 
-    // The door scan (Human at Address Phase 2b) is an optional module. Build the demo
-    // with it by passing -PdemoDoorScan=true; without it the door step takes photos.
+    // Human at Address is an optional module: the address, location, check-in, door
+    // and visit steps, background observation and the address progress screen.
+    // DemoActivity registers it (AddressCheck.register()).
+    implementation(project(":sdk-address"))
+
+    // The door scan (Human at Address Phase 2b) is a further optional module. Build the
+    // demo with it by passing -PdemoDoorScan=true; without it the door step takes photos.
     if (providers.gradleProperty("demoDoorScan").orNull == "true") {
         implementation(project(":sdk-ar"))
     }
@@ -58,6 +79,10 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
+
+    // Push for the address prompts (DemoPush): hosted push and the test relay.
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-messaging")
 
     // Mock server for demo mode
     implementation("com.squareup.okhttp3:mockwebserver:4.12.0")

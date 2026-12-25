@@ -885,8 +885,9 @@ internal class UseSenseSession(
      * Never makes a key and never throws.
      */
     private suspend fun deviceKeySignature(digest: String): BindingV2Evidence.AndroidDeviceSignature? = try {
-        com.usesense.sdk.address.AddressDeviceKey.sign(com.usesense.sdk.address.AddressStore(context), null, digest)
-            ?.let { BindingV2Evidence.AndroidDeviceSignature(it.keyId, it.signature) }
+        // The key lives in the address module (ai.usesense:sdk-address); without it there is none.
+        com.usesense.sdk.flows.FlowRunnerExtensions.deviceSignature(context, digest)
+            ?.let { (keyId, signature) -> BindingV2Evidence.AndroidDeviceSignature(keyId, signature) }
     } catch (e: CancellationException) {
         throw e
     } catch (_: Throwable) {

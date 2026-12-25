@@ -6,6 +6,52 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Human at Address moves to its own module, `ai.usesense:sdk-address`
+
+- Everything Human at Address now lives in the optional module
+  `ai.usesense:sdk-address`, published with the SDK at the same version: the
+  location, address, check-in, door, observation and agent visit steps, "This
+  is wrong", background observation, the progress screen, reminders and deep
+  links. The core `ai.usesense:sdk` carries none of its code, manifest entries
+  (screens, receivers, the photo `FileProvider`, the camera `<queries>`) or
+  dependencies (Play services location, WorkManager). An app that verifies no
+  addresses adds nothing.
+- Register the module at app start: `AddressCheck.configure(context)` does it,
+  or `AddressCheck.register()`. Registered, the runner announces the address
+  capabilities and shows those steps exactly as before. Not registered, it
+  announces none and treats those steps as unsupported; the server sends a
+  plain form for an address step.
+- Renamed to match iOS: `UseSenseAddress` is now `AddressCheck`, and
+  `UseSenseAddressCallback` is `AddressCheckCallback`. Human at Address is
+  unreleased, so no released API changes.
+- `ai.usesense:sdk-ar` (the door scan) now depends on `sdk-address`, where the
+  door step and its `DoorScanProvider` hook live.
+- The face upload's binding v2 `android_device` signature comes from the
+  module's device key through the same registration; without the module the
+  binding block is exactly as it was without a registered key.
+
+### Human at Address: the address vision check on door and frontage photos
+
+- Upload answers (the run's `/documents`, the window's `frontage-uploads`)
+  are read for `vision: {class, confidence, blurred, faces, plates, signboard?}`.
+- 422 `not_checked:frontage_blur` and `interior_image`: that photo is dropped
+  and taken again, with `door.retake.blur_failed` or `door.retake.interior`.
+  503 `vision_unavailable`: every photo is kept and `door.vision_unavailable`
+  asks to try again in a few minutes; never a failure of the step. The
+  location step's optional building photo says the same and the step goes on.
+- A door outcome `retake` (a shop without its shop front, DR-19) shows
+  `door.retake.shop_front` and offers the photos again.
+- A scan keyframe refused for itself asks for a new scan, with photos offered
+  instead; an outage keeps the scan for "Send again".
+- DR-16: the photo and scan result screens say what the check saw: the class
+  in plain words, a door number or signboard read, and "Faces and number
+  plates were blurred." only when every image's answer says `blurred: true`.
+  With the check off nothing is said about it.
+- The new strings are keys of the address copy group (`door.retake.*`,
+  `door.vision_unavailable`, `door.vision.*`).
+- Size: `ai.usesense:sdk` release AAR 21,915,056 bytes (+31 KB on the
+  Phases 3 to 5 build).
+
 ### Human at Address Phases 3 to 5: visits, disputes, refresh and re-entry
 
 - **Agent visit screen** (`visit` capture kind, capability `agent_visit_v1`,
@@ -121,7 +167,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   not observe.
 - **New dependencies**: `com.google.android.gms:play-services-location:21.3.0`
   and `androidx.work:work-runtime-ktx:2.9.1` (kotlin-stdlib stays 2.0.21).
-- **Call `UseSenseAddress.configure(context)` in `Application.onCreate`** so the
+- **Call `AddressCheck.configure(context)` in `Application.onCreate`** so the
   module re-registers after a cold start or a reboot. New: `status(context)`,
   `open(activity, callback)`, `handleNotification(intent)`, `stop(context)`.
   The Phase 1 calls are unchanged.
@@ -141,7 +187,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   a 20-minute countdown once the person opens the check-in.
 - `PendingAction.CaptureCheckIn` gains `unannounced`, `expiresAtMs` and
   `windowId` (defaulted, so existing calls compile).
-- `UseSenseAddress.stop(context)` returns at once and does its work off the
+- `AddressCheck.stop(context)` returns at once and does its work off the
   calling thread. `open(activity, callback)` called while an earlier callback
   still waits resolves that earlier callback with a null status (superseded)
   instead of dropping it.
@@ -173,8 +219,8 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   it. Without it nothing is shown and nothing fails. To open address prompts from links, set your
   organisation's deep link scheme in the dashboard, add an intent filter
   for `<that scheme>://prompt` to one of your activities, call
-  `UseSenseAddress.configure("<that scheme>")` once and pass intents to
-  `UseSenseAddress.handle`. There is no shared `usesense-address` scheme.
+  `AddressCheck.configure("<that scheme>")` once and pass intents to
+  `AddressCheck.handle`. There is no shared `usesense-address` scheme.
   See README, Address prompts and reminders.
 
 ### Source-breaking
@@ -247,7 +293,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   records the consent for its purpose, with the locale sent without
   Unicode extensions. The door screen makes no claim that photos are
   blurred (copy `door_capture.v2`).
-- **Address module** (`com.usesense.sdk.address.UseSenseAddress`): opens the
+- **Address module** (`com.usesense.sdk.address.AddressCheck`): opens the
   reminder link on the organisation's own scheme (`configure`; links on any
   other scheme are ignored, and the exchange sends the scheme) and swaps
   its one-time code for the
@@ -278,7 +324,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   release still link).
 - Public API: `PendingAction.CaptureAddress`, `CaptureCheckIn` (`toolId`,
   `attestationNonce`, `attestationNonceExpiresAtMs`),
-  `CaptureDoor` (`toolId`, `minPhotos`, `maxPhotos`), `AddressCaptureConfig`, and `UseSenseAddress` (`configure`,
+  `CaptureDoor` (`toolId`, `minPhotos`, `maxPhotos`), `AddressCaptureConfig`, and `AddressCheck` (`configure`,
   `handle`, `open`, `isActive`, `clear`).
 
 ### Fixed

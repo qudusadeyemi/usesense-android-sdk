@@ -62,6 +62,8 @@ android {
         // integrators) can link against it. Flutter is unaffected either way.
         apiVersion = "2.0"
         languageVersion = "2.0"
+        // The module-to-module API the optional modules use (sdk-address, sdk-ar).
+        freeCompilerArgs += "-opt-in=com.usesense.sdk.InternalUseSenseApi"
     }
 
     buildFeatures {
@@ -278,15 +280,6 @@ dependencies {
     // Play Integrity
     implementation("com.google.android.play:integrity:1.4.0")
 
-    // Human at Address background observation (spec 8.1, 8.5): fused location,
-    // geofencing and Activity Recognition, and WorkManager for the periodic
-    // floor, the bursts and the uploads. Neither raises kotlin-stdlib above
-    // 2.0.x (SDK-2): the resolved stdlib stays 2.0.21 (checked with
-    // :sdk:dependencies). work 2.9.1, not 2.10: 2.10 needs Kotlin 1.9+ metadata
-    // readers only, but also compileSdk 35 in every consumer.
-    implementation("com.google.android.gms:play-services-location:21.3.0")
-    implementation("androidx.work:work-runtime-ktx:2.9.1")
-
     // MediaPipe FaceMesh (v4.1: 3D liveness / Geometric Coherence)
     implementation("com.google.mediapipe:tasks-vision:0.20230731")
 
@@ -324,7 +317,6 @@ dependencies {
     // Fragment) on the JVM: configuration changes, back press, permissions.
     testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation("androidx.test:core-ktx:1.6.1")
-    testImplementation("androidx.work:work-testing:2.9.1")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")
 }
